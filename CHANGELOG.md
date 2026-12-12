@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share Claude usage checks per profile and respect provider retry delays across turns and manual refreshes. Usage throttling leaves Claude turns available.
+
 - Ask Claude Code to renew expired OAuth access before turns and during live usage checks. Resume the conversation with a fresh worker when the profile token changes.
 
 - Keep managed Git metadata scoped to the agent checkout when agents work in other repositories.

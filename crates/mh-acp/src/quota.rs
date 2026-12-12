@@ -111,6 +111,7 @@ pub struct QuotaTracker {
     prefs: RwLock<HashMap<String, AdapterQuotaPrefs>>,
     turns: RwLock<HashMap<String, Vec<TurnUsageEntry>>>,
     live_cache: RwLock<HashMap<String, CachedLiveQuota>>,
+    claude_usage: claude::UsageCache,
 }
 
 fn quota_http(proxy: Option<&str>) -> reqwest::Client {
@@ -196,6 +197,7 @@ impl QuotaTracker {
             prefs: RwLock::new(HashMap::new()),
             turns: RwLock::new(HashMap::new()),
             live_cache: RwLock::new(HashMap::new()),
+            claude_usage: Default::default(),
         }
     }
 
@@ -433,6 +435,7 @@ impl QuotaTracker {
                 }
                 "claude_local" => {
                     probe_claude_live(
+                        &self.claude_usage,
                         &http,
                         "https://api.anthropic.com/api/oauth/usage",
                         now,

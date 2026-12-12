@@ -130,10 +130,7 @@ async fn prepare_turn_with(
         let env = crate::profile::adapter_network_and_identity_env(adapter);
         current = renew(&current, now, profile, &env, resolve_cli).await?;
     }
-    ring::digest::digest(&ring::digest::SHA256, current.token.as_bytes())
-        .as_ref()
-        .try_into()
-        .ok()
+    current.fingerprint()
 }
 
 pub(super) fn claude_profile(adapter: &AdapterConfig) -> Option<&Path> {
@@ -155,6 +152,13 @@ struct ClaudeOAuth {
 }
 
 impl ClaudeOAuth {
+    fn fingerprint(&self) -> Option<[u8; 32]> {
+        ring::digest::digest(&ring::digest::SHA256, self.token.as_bytes())
+            .as_ref()
+            .try_into()
+            .ok()
+    }
+
     fn can_refresh(&self, now: i64) -> bool {
         self.has_refresh_token && self.refresh_expires_at.is_none_or(|expiry| expiry > now)
     }
@@ -178,7 +182,101 @@ impl ClaudeOAuth {
     }
 }
 
+// The adapter cache can be cleared after turns, by settings, or by a manual
+// refresh. Enforce the provider's request budget separately at the profile.
+#[derive(Default)]
+pub(super) struct UsageCache {
+    profiles: Mutex<HashMap<PathBuf, Arc<Mutex<UsageState>>>>,
+}
+
+#[derive(Default)]
+struct UsageState {
+    cached: Option<CachedLiveQuota>,
+    fingerprint: Option<[u8; 32]>,
+    backoff_ms: i64,
+}
+
+impl UsageCache {
+    async fn profile(&self, profile: Option<&Path>) -> Arc<Mutex<UsageState>> {
+        let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude").unwrap_or_default();
+        let key = dunce::canonicalize(&dir).unwrap_or(dir);
+        self.profiles.lock().await.entry(key).or_default().clone()
+    }
+}
+
+impl UsageState {
+    fn lookup(&self, now: i64, credentials: &ClaudeOAuth) -> Option<(LiveProbeOutcome, i64)> {
+        let cached = self.cached.as_ref()?;
+        let remaining = cached
+            .ttl_ms
+            .saturating_sub(now.saturating_sub(cached.fetched_at_ms));
+        // Rotation can invalidate account data, but must never bypass a 429.
+        (remaining > 0 && (self.backoff_ms > 0 || self.fingerprint == credentials.fingerprint()))
+            .then(|| (cached.outcome.clone(), remaining))
+    }
+
+    fn record(
+        &mut self,
+        now: i64,
+        credentials: &ClaudeOAuth,
+        outcome: LiveProbeOutcome,
+        ttl_ms: i64,
+    ) -> (LiveProbeOutcome, i64) {
+        self.fingerprint = credentials.fingerprint();
+        self.cached = Some(CachedLiveQuota {
+            fetched_at_ms: now,
+            ttl_ms,
+            outcome: outcome.clone(),
+        });
+        (outcome, ttl_ms)
+    }
+
+    fn throttle(
+        &mut self,
+        now: i64,
+        credentials: &ClaudeOAuth,
+        headers: &reqwest::header::HeaderMap,
+    ) -> (LiveProbeOutcome, i64) {
+        self.backoff_ms = (self.backoff_ms * 2).clamp(RATE_LIMIT_CACHE_TTL_MS, 60 * 60 * 1000);
+        let ttl = headers
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| retry_after_ms(value, now))
+            .unwrap_or_default()
+            .max(self.backoff_ms);
+        let until = chrono::DateTime::from_timestamp_millis(now.saturating_add(ttl))
+            .map(|time| time.format("%H:%M UTC").to_string())
+            .unwrap_or_else(|| "the provider allows requests".into());
+        // Usage throttling must never mark Claude itself unavailable for turns.
+        self.record(
+            now,
+            credentials,
+            LiveProbeOutcome {
+                status_note: Some(format!(
+                    "Claude usage API rate-limited. Checks paused until {until}."
+                )),
+                source: Some(QuotaSource::Unavailable),
+                ..Default::default()
+            },
+            ttl,
+        )
+    }
+}
+
+fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
+    if let Ok(seconds) = value.trim().parse::<u64>() {
+        return i64::try_from(seconds).ok()?.checked_mul(1000);
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(
+        chrono::DateTime::<chrono::Utc>::from(date)
+            .timestamp_millis()
+            .saturating_sub(now),
+    )
+}
+
 pub(super) async fn probe_claude_live(
+    cache: &UsageCache,
     http: &reqwest::Client,
     endpoint: &str,
     now: i64,
@@ -186,11 +284,16 @@ pub(super) async fn probe_claude_live(
     env: &[(String, String)],
     resolve_cli: impl FnOnce() -> Option<PathBuf>,
 ) -> (LiveProbeOutcome, i64) {
+    let profile_cache = cache.profile(profile).await;
+    let mut usage = profile_cache.lock().await;
     let mut resolve_cli = Some(resolve_cli);
     let credentials = read_claude_oauth_credentials(profile).await;
     let has_subscription_credentials = credentials.is_some();
     if let Some(mut credentials) = credentials {
         loop {
+            if let Some(hit) = usage.lookup(now, &credentials) {
+                return hit;
+            }
             let rejected = if credentials
                 .access_expires_at
                 .is_some_and(|expiry| expiry <= now)
@@ -206,22 +309,15 @@ pub(super) async fn probe_claude_live(
             {
                 match response.status() {
                     reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                        return (
-                            LiveProbeOutcome {
-                                plan_label: credentials.plan.as_deref().map(format_plan_label),
-                                status_note: Some(
-                                    "Anthropic usage API rate-limited (cached 10m)".into(),
-                                ),
-                                source: Some(QuotaSource::Unavailable),
-                                ..Default::default()
-                            },
-                            RATE_LIMIT_CACHE_TTL_MS,
-                        );
+                        return usage.throttle(now, &credentials, response.headers());
                     }
                     reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => true,
                     status if status.is_success() => {
                         if let Ok(json) = response.json::<Value>().await {
-                            return (
+                            usage.backoff_ms = 0;
+                            return usage.record(
+                                now,
+                                &credentials,
                                 parse_claude_usage_json(&json, credentials.plan.as_deref()),
                                 LIVE_QUOTA_CACHE_TTL_MS,
                             );
@@ -419,6 +515,119 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn usage_retry_after_accepts_http_dates_and_ignores_invalid_delays() {
+        assert_eq!(
+            retry_after_ms("Thu, 01 Jan 1970 00:20:00 GMT", 15_000),
+            Some(1_185_000)
+        );
+        assert_eq!(retry_after_ms("invalid", 0), None);
+        assert_eq!(retry_after_ms("18446744073709551615", 0), None);
+    }
+
+    #[tokio::test]
+    async fn usage_coalesces_requests_and_respects_backoff_across_token_rotation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".credentials.json");
+        std::fs::write(&file, r#"{"accessToken":"fixture"}"#).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            for status in [
+                "200 OK",
+                "429 Too Many Requests\r\nRetry-After: 900",
+                "429 Too Many Requests",
+                "200 OK",
+                "429 Too Many Requests",
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await.unwrap();
+            }
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let cache = UsageCache::default();
+        let probe = |now| {
+            probe_claude_live(&cache, &http, &endpoint, now, Some(dir.path()), &[], || {
+                panic!("a usage limit is not an auth failure")
+            })
+        };
+        let (first, second) = tokio::join!(probe(0), probe(0));
+        for (outcome, _) in [first, second, probe(45_001).await] {
+            assert_eq!(outcome.source, Some(QuotaSource::LiveProbe));
+        }
+        let (limited, ttl) = probe(300_000).await;
+        assert_eq!(ttl, 900_000);
+        assert_eq!(limited.rate_limited_until, None);
+        assert!(limited.status_note.unwrap().contains("00:20 UTC"));
+        std::fs::write(&file, r#"{"accessToken":"rotated"}"#).unwrap();
+        assert_eq!(probe(1_199_999).await.1, 1);
+        assert_eq!(probe(1_200_000).await.1, 1_200_000);
+        assert_eq!(
+            probe(2_400_000).await.0.source,
+            Some(QuotaSource::LiveProbe)
+        );
+        assert_eq!(probe(2_700_000).await.1, RATE_LIMIT_CACHE_TTL_MS);
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn manual_and_post_turn_refreshes_share_limits_only_within_a_profile() {
+        let tracker = QuotaTracker::new();
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".credentials.json"),
+            r#"{"accessToken":"fixture","expiresAt":1}"#,
+        )
+        .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let profile = tracker.claude_usage.profile(Some(dir.path())).await;
+        let credentials = read_claude_oauth_credentials(Some(dir.path()))
+            .await
+            .unwrap();
+        profile
+            .lock()
+            .await
+            .throttle(now, &credentials, &Default::default());
+        for id in ["primary", "another-adapter"] {
+            tracker
+                .configure_launch_profile(
+                    id,
+                    &AdapterConfig {
+                        quota_provider: "claude_local".into(),
+                        profile_dir: Some(dir.path().join(".")),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            for lookup in [QuotaLookup::Refresh, QuotaLookup::Live] {
+                tracker.invalidate_if_stale(id, 0).await;
+                let snap = tracker.snapshot_inner(id, "claude_local", lookup).await;
+                assert!(snap.status_note.unwrap().contains("Checks paused"));
+                assert_eq!(snap.rate_limited_until, None);
+            }
+        }
+        assert!(
+            tracker
+                .claude_usage
+                .profile(Some(other.path()))
+                .await
+                .lock()
+                .await
+                .cached
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn parallel_turns_and_usage_share_native_rotation_for_the_selected_profile() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -502,8 +711,9 @@ move /Y replacement .credentials.json
             .unwrap();
         let env = crate::profile::adapter_network_and_identity_env(&adapter);
         let resolve = || Some(cli.clone());
+        let cache = UsageCache::default();
         let ((usage, _), a, b) = tokio::join!(
-            probe_claude_live(&http, &endpoint, 20_000, Some(&dir), &env, resolve),
+            probe_claude_live(&cache, &http, &endpoint, 20_000, Some(&dir), &env, resolve),
             prepare_turn_with(&adapter, resolve),
             prepare_turn_with(&adapter, resolve),
         );
@@ -555,6 +765,7 @@ move /Y replacement .credentials.json
             .unwrap();
             let mut attempted = false;
             let (outcome, _) = probe_claude_live(
+                &UsageCache::default(),
                 &http,
                 "http://127.0.0.1:1",
                 20_000,
@@ -616,11 +827,16 @@ move /Y replacement .credentials.json
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
-        let (outcome, _) =
-            probe_claude_live(&http, &endpoint, 20_000, Some(dir.path()), &[], || {
-                panic!("already rotated")
-            })
-            .await;
+        let (outcome, _) = probe_claude_live(
+            &UsageCache::default(),
+            &http,
+            &endpoint,
+            20_000,
+            Some(dir.path()),
+            &[],
+            || panic!("already rotated"),
+        )
+        .await;
         assert!(matches!(outcome.source, Some(QuotaSource::LiveProbe)));
         fixture.await.unwrap();
     }

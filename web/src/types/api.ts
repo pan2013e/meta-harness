@@ -531,6 +531,7 @@ export interface AdapterProbeStatus {
   resolved_command: string | null;
   auth_detected: boolean;
   profile_signed_in?: boolean;
+  profile_email?: string;
   auth_required?: boolean;
   auth_hint: string;
   strengths: string[];

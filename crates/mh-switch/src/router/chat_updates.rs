@@ -165,5 +165,94 @@ pub(super) fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_
         let suffix = if images.len() == 1 { "" } else { "s" };
         return format!("Shared {} image{suffix}.", images.len()).into();
     }
-    message.content.as_str().into()
+    condense_reply_quotes(&message.content)
+}
+
+// Characters of a replied-to message that agents receive. The chat keeps the
+// longer excerpt, and agents can read the whole message with chat_read_messages.
+const REPLY_QUOTE_CHARS: usize = 150;
+
+fn reply_quote_source(line: &str) -> Option<&str> {
+    let source = line.strip_prefix("> ")?.trim_end();
+    let (handle, seq) = source.strip_prefix('@')?.split_once(" · #")?;
+    (!handle.is_empty()
+        && handle
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !seq.is_empty()
+        && seq.chars().all(|c| c.is_ascii_digit()))
+    .then_some(seq)
+}
+
+/// Shorten composer Reply quotes (`> @handle · #seq` followed by quoted lines)
+/// for agent context. Other quotes, such as selected text, stay intact.
+pub(super) fn condense_reply_quotes(content: &str) -> std::borrow::Cow<'_, str> {
+    if !content
+        .lines()
+        .any(|line| reply_quote_source(line).is_some())
+    {
+        return content.into();
+    }
+    let mut out = Vec::new();
+    let mut lines = content.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(seq) = reply_quote_source(line) else {
+            out.push(line.to_string());
+            continue;
+        };
+        out.push(line.trim_end().to_string());
+        let mut quoted = Vec::new();
+        while let Some(next) = lines.next_if(|next| next.starts_with('>')) {
+            let text = next.strip_prefix('>').unwrap_or(next).trim();
+            if !text.is_empty() {
+                quoted.push(text);
+            }
+        }
+        let text = quoted.join(" ");
+        let text = text.strip_suffix('…').unwrap_or(&text);
+        if text.chars().count() > REPLY_QUOTE_CHARS {
+            let cut: String = text.chars().take(REPLY_QUOTE_CHARS).collect();
+            out.push(format!(
+                "> {}… (full text: chat message {seq})",
+                cut.trim_end()
+            ));
+        } else if !text.is_empty() {
+            out.push(format!("> {text}"));
+        }
+    }
+    out.join("\n").into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::condense_reply_quotes;
+
+    #[test]
+    fn reply_quotes_keep_the_source_and_a_short_excerpt() {
+        let long = "word ".repeat(80);
+        let content =
+            format!("Please do this\n\n> @claude · #2252\n> {long}\n>\n> second paragraph…");
+        let condensed = condense_reply_quotes(&content);
+        let quote = condensed.lines().nth(3).unwrap();
+        assert!(condensed.starts_with("Please do this\n\n> @claude · #2252\n> word word"));
+        assert!(
+            quote.ends_with("… (full text: chat message 2252)"),
+            "{quote}"
+        );
+        assert!(quote.chars().count() < 200, "{quote}");
+        assert_eq!(condensed.lines().count(), 4);
+    }
+
+    #[test]
+    fn short_replies_and_other_quotes_are_unchanged() {
+        let short = "Thanks\n\n> @codex · #12\n> Done.";
+        assert_eq!(condense_reply_quotes(short), short);
+        let selection = format!("> {}\n\nWhy?", "selected text ".repeat(40));
+        assert!(matches!(
+            condense_reply_quotes(&selection),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let lookalike = "> @not a handle · #12\n> body";
+        assert_eq!(condense_reply_quotes(lookalike), lookalike);
+    }
 }

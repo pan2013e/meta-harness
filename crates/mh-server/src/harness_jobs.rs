@@ -316,9 +316,17 @@ pub async fn start(
     let mut activated = None;
     let adapter_env = mh_acp::adapter_network_and_identity_env(&adapter);
     let command = match request.kind {
-        Operation::SignOut => cli_logout_command(&adapter)
-            .await
-            .map_err(|cause| error(StatusCode::BAD_REQUEST, cause.to_string()))?,
+        Operation::SignOut => {
+            if state.auth.workspace_root.is_some() && adapter.profile_dir.is_none() {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "The managed harness profile is unavailable.",
+                ));
+            }
+            cli_logout_command(&adapter)
+                .await
+                .map_err(|cause| error(StatusCode::BAD_REQUEST, cause.to_string()))?
+        }
         Operation::SignIn => {
             if state.auth.workspace_root.is_some() || adapter.profile_dir.is_none() {
                 let profile =

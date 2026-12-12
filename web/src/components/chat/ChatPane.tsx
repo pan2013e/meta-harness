@@ -619,7 +619,7 @@ export function ChatPane() {
                 </span>
                 <div className="flex gap-2">
                   <Button variant="primary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>
-                    Continue (+{activeSession?.max_hops ?? 6} hops)
+                    Continue (+{activeSession?.max_hops ?? 12} hops)
                   </Button>
                   <Button size="sm" onClick={() => void stopAll()}>Stop</Button>
                 </div>

@@ -708,3 +708,9 @@ body { margin: 0; }
 }
 .workspace-tab-strip[data-fade-start="true"] { --tab-fade-start: 12px; }
 .workspace-tab-strip[data-fade-end="true"] { --tab-fade-end: 12px; }
+
+/* JetBrains Mono ships programming ligatures. They stay off unless Appearance > Code
+   ligatures is on, so diffs and commands show the characters actually typed. */
+:root:not([data-code-ligatures="on"]) :where(code, pre, kbd, samp, .font-mono) {
+  font-variant-ligatures: none;
+}

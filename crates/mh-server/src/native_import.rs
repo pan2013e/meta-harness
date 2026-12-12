@@ -155,21 +155,34 @@ fn hidden_from_import(state: &AppState, session: &NativeSession) -> bool {
     let canonical = dunce::canonicalize(path).ok();
     let paths = &state.switch.app_paths;
     let is_internal_path = |path: &Path| {
-        let portable = path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase();
-        let components = portable.split('/').collect::<Vec<_>>();
-        let managed_checkout = components
-            .windows(2)
-            .any(|pair| pair == [".meta-harness", "worktrees"]);
         let under = |root: &Path| {
             path.starts_with(root)
                 || dunce::canonicalize(root).is_ok_and(|root| path.starts_with(root))
         };
-        managed_checkout || under(&paths.data_dir) || under(&paths.workspaces_dir)
+        under(&paths.data_dir) || under(&paths.workspaces_dir) || in_managed_checkout(path)
     };
     is_internal_path(path) || canonical.as_deref().is_some_and(is_internal_path)
+}
+
+fn in_managed_checkout(path: &Path) -> bool {
+    for ancestor in path.ancestors() {
+        if ancestor
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "_integration" || name.starts_with("_exec_"))
+            && ancestor
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|dir| dir.ends_with(".meta-harness/worktrees"))
+        {
+            return true;
+        }
+        // A separate repository nested inside a checkout has its own native history.
+        if ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    false
 }
 
 async fn target(

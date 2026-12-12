@@ -87,6 +87,8 @@ function formatBytes(bytes: number): string {
 export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
   const checkMessageSpelling = useAppStore((state) => state.checkMessageSpelling);
   const setCheckMessageSpelling = useAppStore((state) => state.setCheckMessageSpelling);
+  const codeLigatures = useAppStore((state) => state.codeLigatures);
+  const setCodeLigatures = useAppStore((state) => state.setCodeLigatures);
   const remote = useAppStore((state) => state.remoteAccess);
   const [conversationHarness, setConversationHarness] = useState<string | null>(null);
   const section = useAppStore((state) => state.settingsSection);
@@ -862,6 +864,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     <p className="text-xs text-ink-muted">
                       Applies immediately to the Monaco file editor and diff viewer.
                     </p>
+                    <SettingRow htmlFor="code-ligatures" label="Code ligatures"
+                      description="Join symbols such as => and != into single glyphs in code, diffs and the editor. The terminal always shows plain characters.">
+                      <Switch id="code-ligatures" checked={codeLigatures}
+                        className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onChange={setCodeLigatures} />
+                    </SettingRow>
                     <pre
                       role="region"
                       aria-label="Editor font size preview"
@@ -869,7 +876,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       className="overflow-x-auto rounded-md border border-line bg-inset px-3 py-2 font-mono leading-relaxed text-ink-soft"
                       style={{ fontSize: `${editorFontSize}px` }}
                     >
-                      <code>{`const workbench = { radius: "6px", fontSize: ${editorFontSize} };\nreturn workbench;`}</code>
+                      <code>{`const workbench = { radius: "6px", fontSize: ${editorFontSize} };\nconst ready = (size) => size !== 0 && size >= 10;`}</code>
                     </pre>
                     <div className="flex items-center justify-between gap-4 border-t border-line/70 pt-3">
                       <div className="space-y-0.5">
@@ -942,6 +949,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           signedIn={probe.profile_signed_in}
                           hasSavedProfile={savedProfiles.includes(probe.adapter_id)}
                           offersDeviceCode={adapter?.quota_provider === "codex_local"}
+                          offersSignOut={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "")}
                           offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
                           header={
                             <div className="flex items-start gap-3">
@@ -957,7 +965,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                     <Badge>{quota.plan_label}</Badge>
                                   )}
                                 </div>
-                                <p className="mt-0.5 text-xs text-ink-muted">{probe.auth_hint}</p>
+                                <p className="mt-0.5 wrap-break-word text-xs text-ink-muted">{probe.profile_email ?? probe.auth_hint}</p>
                                 {!remote && adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
                               </div>
                               <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>

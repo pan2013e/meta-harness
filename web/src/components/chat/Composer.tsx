@@ -54,6 +54,8 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 12;
 const MAX_FILES = 12;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 40 * 1024 * 1024;
 
 function encodeFile(file: File): Promise<ChatImageInput> {
   return new Promise((resolve, reject) => {
@@ -265,12 +267,16 @@ export const Composer = memo(function Composer({
       setError(`Attach up to ${MAX_IMAGES} images and ${MAX_FILES} other files.`);
       return;
     }
-    if (files.some((file) => file.size > MAX_IMAGE_BYTES || (!file.size && IMAGE_TYPES.includes(file.type)))) {
-      setError("Each attachment must be at most 5 MiB.");
+    if (files.some((file) => IMAGE_TYPES.includes(file.type) && (!file.size || file.size > MAX_IMAGE_BYTES))) {
+      setError("Each image must be at most 5 MiB.");
       return;
     }
-    if (otherFiles.reduce((total, file) => total + file.size, 0) > 15 * 1024 * 1024) {
-      setError("File attachments can total up to 15 MiB.");
+    if (files.some((file) => !IMAGE_TYPES.includes(file.type) && file.size > MAX_FILE_BYTES)) {
+      setError("Each file must be at most 20 MiB.");
+      return;
+    }
+    if (otherFiles.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_FILE_BYTES) {
+      setError("Files can total up to 40 MiB.");
       return;
     }
     const added = files.map((file) => ({ file, url: URL.createObjectURL(file) }));

@@ -1,18 +1,18 @@
 use super::*;
 
 use std::io::ErrorKind;
-use std::sync::{Arc, LazyLock, Weak};
-use tokio::sync::{Mutex, OnceCell};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::{Mutex, watch};
 
 // Claude Code owns rotation. "auth status" can exit before a refresh finishes.
 // Start the restricted CLI with an empty input stream so it completes startup
 // without a prompt, a model request, project settings, or a saved conversation.
 // Only the subsequent credential read determines whether rotation succeeded.
-async fn run_native_refresh(
+fn spawn_native_refresh(
     cli: &Path,
     profile: Option<&Path>,
     env: &[(String, String)],
-) -> std::io::Result<()> {
+) -> std::io::Result<(tokio::process::Child, tempfile::TempDir)> {
     let scratch = tempfile::tempdir()?;
     let mut cmd = cli_process(cli);
     crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
@@ -41,22 +41,54 @@ async fn run_native_refresh(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true);
+        // The detached owner below reaps the child. Dropping it must not kill
+        // a refresh between token rotation and the credential write.
+        .kill_on_drop(false);
     // Keep the ordinary profile implicit for the default macOS Keychain entry.
     let configured = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|path| !path.is_empty());
     if let Some(path) = profile.or_else(|| configured.as_deref().map(Path::new)) {
-        let path = tokio::fs::canonicalize(path).await?;
+        let path = std::fs::canonicalize(path)?;
         cmd.env("CLAUDE_CONFIG_DIR", dunce::simplified(&path));
     }
-    let mut child = cmd.spawn()?;
-    let _guard = ProcessTreeGuard::attach(&child);
-    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
-        Ok(Ok(status)) if status.success() => {}
-        Ok(_) => tracing::debug!("Claude Code credential refresh failed"),
-        Err(_) => tracing::debug!("Claude Code credential refresh timed out"),
-    }
-    // Even a nonzero exit can have rotated the profile before termination.
-    Ok(())
+    Ok((cmd.spawn()?, scratch))
+}
+
+// How long a caller waits before continuing with the current credentials.
+const REFRESH_WAIT: Duration = Duration::from_secs(10);
+// Hard stop for a refresh that never exits. A rotation that has started
+// normally completes well before this, so termination here is a last resort.
+const REFRESH_LIMIT: Duration = Duration::from_secs(90);
+
+// Run the refresh in a task that outlives its callers. A turn startup deadline,
+// Stop, or a dropped quota request only stops waiting. Killing Claude Code after
+// the server rotates the refresh token but before the profile write would leave
+// a revoked token on disk and force the user to sign in again.
+fn supervise_refresh(
+    mut child: tokio::process::Child,
+    scratch: tempfile::TempDir,
+    done: watch::Sender<bool>,
+) {
+    tokio::spawn(async move {
+        let guard = ProcessTreeGuard::attach(&child);
+        match tokio::time::timeout(REFRESH_LIMIT, child.wait()).await {
+            Ok(Ok(status)) if status.success() => {}
+            Ok(Ok(status)) => {
+                tracing::debug!(%status, "Claude Code credential refresh exited unsuccessfully");
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "Could not wait for Claude Code credential refresh")
+            }
+            Err(_) => {
+                tracing::warn!("Claude Code credential refresh did not exit. Stopping it");
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
+        drop(guard);
+        drop(scratch);
+        // Even a nonzero exit can have rotated the profile before termination.
+        let _ = done.send(true);
+    });
 }
 
 async fn profile_key(dir: PathBuf) -> PathBuf {
@@ -67,9 +99,10 @@ async fn profile_key(dir: PathBuf) -> PathBuf {
 }
 
 // A quota request and several members can all notice the same expiry. Share
-// just the in-flight operation, never the credentials or a failed result.
-type RefreshAttempt = OnceCell<Result<(), ErrorKind>>;
-type Refreshes = Mutex<HashMap<PathBuf, Weak<RefreshAttempt>>>;
+// just the in-flight refresh, never the credentials or a failed result. The
+// supervising task holds the only sender, so an entry lives exactly as long as
+// its Claude Code process.
+type Refreshes = Mutex<HashMap<PathBuf, watch::Receiver<bool>>>;
 static REFRESHES: LazyLock<Refreshes> = LazyLock::new(Mutex::default);
 
 async fn renew(
@@ -81,31 +114,36 @@ async fn renew(
 ) -> Result<Option<ClaudeOAuth>, ErrorKind> {
     let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude").ok_or(ErrorKind::NotFound)?;
     let key = profile_key(dir).await;
-    let refresh = {
+    let mut done = {
         let mut active = REFRESHES.lock().await;
-        active.retain(|_, entry| entry.strong_count() > 0);
-        let entry = active.entry(key).or_default();
-        entry.upgrade().unwrap_or_else(|| {
-            let cell = Arc::new(OnceCell::new());
-            *entry = Arc::downgrade(&cell);
-            cell
-        })
-    };
-    (*refresh
-        .get_or_init(|| async {
+        active.retain(|_, done| !*done.borrow() && done.has_changed().is_ok());
+        if let Some(done) = active.get(&key) {
+            Some(done.clone())
+        } else {
             // A native session may already have rotated the token or signed out.
-            if let Some(current) = read_claude_oauth_credentials(profile).await
-                && current.token == previous.token
-                && current.can_refresh(now)
-            {
-                let cli = resolve_cli().ok_or(ErrorKind::NotFound)?;
-                run_native_refresh(&cli, profile, env)
-                    .await
-                    .map_err(|error| error.kind())?;
+            match read_claude_oauth_credentials(profile).await {
+                Some(current) if current.token == previous.token && current.can_refresh(now) => {
+                    let cli = resolve_cli().ok_or(ErrorKind::NotFound)?;
+                    let (child, scratch) =
+                        spawn_native_refresh(&cli, profile, env).map_err(|error| error.kind())?;
+                    let (sender, done) = watch::channel(false);
+                    supervise_refresh(child, scratch, sender);
+                    active.insert(key, done.clone());
+                    Some(done)
+                }
+                _ => None,
             }
-            Ok(())
-        })
-        .await)?;
+        }
+    };
+    if let Some(done) = done.as_mut()
+        && tokio::time::timeout(REFRESH_WAIT, done.wait_for(|finished| *finished))
+            .await
+            .is_err()
+    {
+        tracing::debug!(
+            "Claude Code credential refresh is still running. Continuing without waiting"
+        );
+    }
     Ok(read_claude_oauth_credentials(profile).await)
 }
 
@@ -551,6 +589,60 @@ fn extract_claude_oauth_from_json(raw: &str) -> Option<ClaudeOAuth> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Stop or a startup deadline drops the waiting turn. The CLI must still
+    // finish writing the rotated credentials it has already received.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_caller_does_not_interrupt_native_rotation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"old","expiresAt":1,"refreshToken":"fixture"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("replacement"),
+            r#"{"claudeAiOauth":{"accessToken":"renewed","expiresAt":4102444800000,"refreshToken":"rotated"}}"#,
+        )
+        .unwrap();
+        let cli = root.path().join("claude");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\ncd \"$CLAUDE_CONFIG_DIR\"\necho called >> calls\nsleep 1\nmv replacement .credentials.json\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter = AdapterConfig {
+            quota_provider: "claude_local".into(),
+            profile_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(200),
+            prepare_turn_with(&adapter, || Some(cli.clone())),
+        )
+        .await;
+        assert!(cancelled.is_err(), "the caller should stop waiting first");
+
+        // A second turn during the rotation joins it instead of starting another.
+        let joined = prepare_turn_with(&adapter, || panic!("refresh already running")).await;
+        let renewed = read_claude_oauth_credentials(Some(&dir)).await.unwrap();
+        assert_eq!(renewed.token, "renewed");
+        assert_eq!(joined, renewed.fingerprint());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
 
     #[tokio::test]
     async fn missing_refresh_cli_reports_a_safe_error_and_preserves_the_token() {

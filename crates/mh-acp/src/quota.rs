@@ -1,4 +1,5 @@
 mod claude;
+mod profile_account;
 pub(crate) use claude::prepare_claude_turn;
 use claude::probe_claude_live;
 
@@ -40,6 +41,8 @@ pub struct AdapterProbeStatus {
     pub auth_detected: bool,
     #[serde(default)]
     pub profile_signed_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_email: Option<String>,
     #[serde(default)]
     pub auth_required: bool,
     pub auth_hint: String,
@@ -1121,9 +1124,15 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
         let command = resolve_adapter_command(cfg);
         let agy = command.as_ref().is_ok_and(|(command, _)| is_agy(command));
         let profile = cfg.profile_dir.as_deref();
+        let codex_profile = profile.or_else(|| {
+            cfg.extra_env
+                .get("CODEX_HOME")
+                .filter(|value| !value.is_empty())
+                .map(Path::new)
+        });
         let (auth_detected, profile_signed_in, auth_hint) = match cfg.quota_provider.as_str() {
             "codex_local" => {
-                let has_oauth = codex_credentials_present(profile);
+                let has_oauth = codex_credentials_present(codex_profile);
                 let has_key = codex_api_key_present();
                 (
                     has_oauth || has_key,
@@ -1174,6 +1183,15 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
             Ok((command, _)) => (Some(command), auth_hint.into()),
             Err(error) => (None, error.to_string()),
         };
+        let profile_email = if profile_signed_in {
+            match cfg.quota_provider.as_str() {
+                "codex_local" => profile_account::codex_email(codex_profile),
+                "claude_local" => profile_account::claude_email(claude::claude_profile(cfg)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         results.push(AdapterProbeStatus {
             adapter_id: id.clone(),
             display_name: cfg.display_name.clone(),
@@ -1182,6 +1200,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
             resolved_command: resolved,
             auth_detected,
             profile_signed_in,
+            profile_email,
             auth_required: !auth_detected
                 && matches!(cfg.quota_provider.as_str(), "codex_local" | "claude_local"),
             auth_hint,

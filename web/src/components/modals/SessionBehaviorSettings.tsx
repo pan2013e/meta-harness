@@ -14,6 +14,7 @@ const guidanceOptions = [
   { value: "queue", label: "Queue after the current turn" },
   { value: "interrupt", label: "Interrupt the addressed agent" },
 ] as const;
+const DEFAULT_MAX_HOPS = 12;
 
 export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced }: {
   session: Session;
@@ -24,7 +25,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
   const [saving, setSaving] = useState(false);
   const project = useAppStore((state) => state.projects.find((item) => item.id === session.project_id));
   const minHops = Math.min(2, session.max_hops);
-  const maxHops = Math.max(16, session.max_hops);
+  const maxHops = Math.max(32, session.max_hops);
   const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch" |
     "max_hops" | "workspace_backend_override" | "check_command_override">>) => {
     setSaving(true);
@@ -38,13 +39,13 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
     }
   };
 
-  const changed = Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== 6)
+  const changed = Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== DEFAULT_MAX_HOPS)
     + Number(!!session.workspace_backend_override) + Number(session.check_command_override != null);
   if (advanced) return <>
     <AdvancedSettings section="session" focusField="session-guidance"
       changed={changed}
       reset={changed ? () => void update({
-        guidance_mode: "queue", max_hops: 6,
+        guidance_mode: "queue", max_hops: DEFAULT_MAX_HOPS,
         ...(session.isolation_mode === "worktree_per_member" && {
           workspace_backend_override: null, check_command_override: null,
         }),

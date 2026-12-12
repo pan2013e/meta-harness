@@ -31,12 +31,13 @@ function signInLinks(output: string): string[] {
   });
 }
 
-export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfile, offersSignIn, offersDeviceCode, updates, header }: {
+export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfile, offersSignIn, offersSignOut, offersDeviceCode, updates, header }: {
   adapterId: string;
   profile?: string | null;
   signedIn?: boolean;
   hasSavedProfile?: boolean;
   offersSignIn?: boolean;
+  offersSignOut?: boolean;
   offersDeviceCode?: boolean;
   updates?: { displayName: string; check?: VersionCheck };
   header?: ReactNode;
@@ -48,7 +49,7 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
   useEffect(() => setVersionCheck(checkedVersion), [checkedVersion]);
   const version = versionCheck?.version;
   const [operation, setOperation] = useState<HarnessOperation | null>(null);
-  const [working, setWorking] = useState(false);
+  const [working, setWorking] = useState<HarnessOperation["kind"] | "profile" | "cancel" | "code" | null>(null);
   const [signInMenu, setSignInMenu] = useState(false);
   const [code, setCode] = useState("");
   const selectProfile = useAppStore((state) => state.selectHarnessProfile);
@@ -72,23 +73,18 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
       try {
         const { operation: next } = await api.harnessOperation(adapterId);
         if (!active) return;
-        if (next?.status !== "completed") setOperation(next);
+        setOperation(next);
         if (next?.status === "failed") {
           notifyInApp(`${operationLabels[next.kind]} failed for @${adapterId}.`, "error");
         }
         if (next?.status === "completed") {
           notifyInApp(`${operationLabels[next.kind]} completed for @${adapterId}.`, "success");
           setCode("");
-          try {
-            if (next.kind !== "sign_in" && showsUpdates) {
-              const checked = await api.checkHarnessVersion(adapterId);
-              if (active) setVersionCheck(checked);
-            }
-          } catch (cause) {
-            if (active) setVersionCheck({ version: null });
-            throw cause;
-          } finally {
-            if (active) setOperation(next);
+          if (showsUpdates && (next.kind === "upgrade" || next.kind === "upgrade_wrapper")) {
+            void api.checkHarnessVersion(adapterId).then(setVersionCheck).catch((cause: unknown) => {
+              setVersionCheck({ version: null });
+              reportInAppError(cause);
+            });
           }
           void useAppStore.getState().refreshQuotasLive();
         }
@@ -101,18 +97,18 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
     return () => { active = false; window.clearInterval(timer); };
   }, [adapterId, running, showsUpdates]);
 
-  const run = async (action: () => Promise<void>) => {
-    setWorking(true);
+  const run = async (kind: NonNullable<typeof working>, action: () => Promise<void>) => {
+    setWorking(kind);
     try {
       await action();
     } catch (cause) {
       reportInAppError(cause);
     } finally {
-      setWorking(false);
+      setWorking(null);
     }
   };
 
-  const start = (kind: HarnessOperation["kind"], loginMode?: "device_code") => run(async () => {
+  const start = (kind: HarnessOperation["kind"], loginMode?: "device_code") => run(kind, async () => {
     setSignInMenu(false);
     const { operation } = await api.startHarnessOperation(adapterId, kind, loginMode);
     setCode("");
@@ -120,7 +116,6 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
   });
 
   const accountOperation = operation?.kind === "sign_in" || operation?.kind === "sign_out";
-  const canSignOut = offersDeviceCode || adapterId === "claude";
   const visibleOperation = operation && (showsUpdates ? !accountOperation : accountOperation || running);
   if (showsUpdates ? !versionCheck && !visibleOperation : !offersSignIn && (imageManaged || !hasSavedProfile) && !running) return header ?? null;
   const switchAccount = async () => {
@@ -161,7 +156,8 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
               event.currentTarget.querySelector("button")?.focus();
             }
           }}>
-            <Button variant={signedIn ? "secondary" : "primary"} size="sm" loading={working} disabled={running}
+            <Button variant={signedIn ? "secondary" : "primary"} size="sm"
+              loading={working === "sign_in" || (running && operation.kind === "sign_in")} disabled={running || working !== null}
               aria-expanded={offersDeviceCode ? signInMenu : undefined}
               onClick={() => signInMenu ? setSignInMenu(false) : void switchAccount()}>
               {signedIn ? "Switch account…" : imageManaged ? "Sign in" : "Sign in to separate profile"}
@@ -176,14 +172,16 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
             )}
           </div>
         )}
-        {offersSignIn && signedIn && canSignOut && (
-          <Button variant="ghost" size="sm" disabled={working || running} onClick={() => void signOut()}>Sign out</Button>
+        {signedIn && offersSignOut && (
+          <Button variant="ghost" size="sm" loading={working === "sign_out" || (running && operation.kind === "sign_out")}
+            disabled={working !== null || running} onClick={() => void signOut()}>Sign out</Button>
         )}
         {!imageManaged && hasSavedProfile && (
-          <Button size="sm" disabled={working || running}
-            onClick={() => void run(async () => {
+          <Button size="sm" loading={working === "profile"} disabled={working !== null || running}
+            onClick={() => void run("profile", async () => {
               await selectProfile(adapterId, profile ? "default" : "separate");
               setOperation(null);
+              notifyInApp(profile ? "Using the default CLI profile." : "Using the saved separate profile.", "success");
             })}>
             {profile ? "Use default CLI profile" : "Use saved separate profile"}
           </Button>
@@ -197,12 +195,14 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
           </div>
         )}
         {!imageManaged && version?.wrapper?.can_upgrade && (
-          <Button size="sm" loading={working || (running && operation.kind === "upgrade_wrapper")} disabled={running} onClick={() => void start("upgrade_wrapper")}>
+          <Button size="sm" loading={working === "upgrade_wrapper" || (running && operation.kind === "upgrade_wrapper")}
+            disabled={running || working !== null} onClick={() => void start("upgrade_wrapper")}>
             Update ACP wrapper
           </Button>
         )}
         {!imageManaged && version?.can_upgrade && (
-          <Button size="sm" loading={working || (running && operation.kind === "upgrade")} disabled={running} onClick={() => void start("upgrade")}>
+          <Button size="sm" loading={working === "upgrade" || (running && operation.kind === "upgrade")}
+            disabled={running || working !== null} onClick={() => void start("upgrade")}>
             Upgrade CLI
           </Button>
         )}
@@ -215,8 +215,8 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
               {operationLabels[operation.kind]} · {operation.status}
             </span>
             {!running && <IconButton icon={X} label="Dismiss operation result" onClick={() => setOperation(null)} />}
-            {running && <Button size="sm" loading={working}
-              onClick={() => void run(async () => { await api.cancelHarnessOperation(adapterId); })}>Cancel</Button>}
+            {running && <Button size="sm" loading={working === "cancel"} disabled={working !== null}
+              onClick={() => void run("cancel", async () => { await api.cancelHarnessOperation(adapterId); })}>Cancel</Button>}
           </div>
           {links.map((link, index) => <a className="block text-brand-ink underline" key={link} href={link} target="_blank" rel="noreferrer noopener">
             {index === 0 ? "Open provider sign-in" : "Open alternate sign-in link"}
@@ -232,13 +232,16 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
                 aria-label={authorization ? "Authorization code or callback URL" : "Provider authorization code"}
                 type="password"
                 autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
                 placeholder={authorization ? "Paste code or callback URL" : "Authorization code, if requested"}
                 className="mh-input w-auto flex-1"
               />
-              <Button size="sm" loading={working} disabled={!code.trim()}
-                onClick={() => void run(async () => {
+              <Button size="sm" loading={working === "code"} disabled={!code.trim() || working !== null}
+                onClick={() => void run("code", async () => {
                   await api.sendHarnessSignInInput(adapterId, code);
                   setCode("");
                   if (authorization) setOperation((current) => current ? { ...current, accepts_input: false } : current);

@@ -766,6 +766,16 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
         snapshot.hop_paused = { chain_id: "review", hops_used: 6, max_hops: 6, pending_targets: ["codex"], handoff: ["demo-approved", 3] };
         await route.fulfill({ response, json: snapshot });
       });
+      const paused = "Claude usage API rate-limited. Checks paused until 12:20 UTC.";
+      await context.route("**/api/quotas**", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.quotas = body.quotas.map(quota => quota.adapter_id !== "claude" ? quota : {
+          ...quota, windows: [], window_5h_remaining_pct: null, weekly_remaining_pct: null,
+          rate_limited_until: null, source: "unavailable", status_note: paused,
+        });
+        await route.fulfill({ response, json: body });
+      });
       await context.route("**/api/adapters/*/version", route => route.fulfill({ json: { version: {
         installed: "0.120.0", published: "0.121.0", can_sign_in: true, can_upgrade: false,
         wrapper: { installed: "0.12.0", published: "0.13.0", can_upgrade: true, bundled_cli: true },
@@ -798,6 +808,12 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
       await dialog.getByRole("button", { name: "Harnesses & models", exact: true }).click();
+      const throttle = dialog.getByText(paused, { exact: true });
+      await throttle.waitFor();
+      await throttle.evaluate(note => note.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.evaluate(() => document.fonts.ready);
+      await take(page, mobile ? "74-mobile-claude-usage.png" : "73-claude-usage.png", "Claude usage check paused", "Settings", viewport,
+        "The usage meter shows when checks can resume while Claude stays available for turns.");
       const card = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Codex", exact: true }) });
       await card.getByRole("button", { name: "Check CLI version" }).click();
       const update = card.getByRole("button", { name: "Update ACP wrapper" });

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.6.1
+
+### Fixed
+
+- Ask Claude Code to renew expiring OAuth access before turns and during live usage checks. When the selected profile rotates its token, resume the conversation with a fresh worker.
+- Share Claude usage checks across adapters using the same profile. Honor provider retry delays across turns and manual refreshes while keeping Claude available for chat.
+
 ## 2.6.0
 
 ### Added

@@ -8,5 +8,6 @@ Each version directory contains a desktop and mobile record of the release UI, c
 - [v2.4.0](v2.4.0/README.md) · unpublished candidate
 - [v2.4.1](v2.4.1/README.md)
 - [v2.6.0](v2.6.0/README.md)
+- [v2.6.1](v2.6.1/README.md)
 
 New releases add their own `vMAJOR.MINOR.PATCH` directory. See the [capture instructions](../../DEVELOPMENT.md#documentation-media).

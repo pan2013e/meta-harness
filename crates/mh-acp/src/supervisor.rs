@@ -72,6 +72,7 @@ pub struct ManagedMemberClient {
     fs_isolation: Option<crate::FsIsolationPolicy>,
     adapter_id: String,
     profile_dir: Option<PathBuf>,
+    claude_token_fingerprint: Option<[u8; 32]>,
     outbound_proxy: Option<String>,
     timezone: Option<String>,
     effective_timezone: Option<String>,
@@ -103,6 +104,14 @@ impl ManagedMemberClient {
         self.client
             .prompt_with_images(turn_id, text, images, listener, activity)
             .await
+    }
+}
+
+async fn startup_cancelled(signal: Option<watch::Receiver<u64>>) {
+    if let Some(mut signal) = signal {
+        let _ = signal.changed().await;
+    } else {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -286,7 +295,6 @@ impl AcpSupervisor {
             .as_ref()
             .and_then(|policy| policy.github.as_ref())
             .map(|github| github.generation);
-        let launch = self.github_launch.read().await;
         if github_generation.is_some()
             && (spec.effective_scope.has_restrictions() || fork_source.is_some())
         {
@@ -298,6 +306,18 @@ impl AcpSupervisor {
         if self.closed_sessions.read().await.contains(&spec.session_id) {
             return Err(AcpError::Cancelled);
         }
+        let startup_limit = tokio::time::Instant::now() + Duration::from_secs(60);
+        let deadline = spec
+            .startup_deadline
+            .map_or(startup_limit, |end| end.min(startup_limit));
+        let claude_token_fingerprint = tokio::select! {
+            biased;
+            _ = startup_cancelled(spec.startup_cancel.clone()) => return Err(AcpError::Cancelled),
+            result = tokio::time::timeout_at(deadline, crate::quota::prepare_claude_turn(&spec.adapter)) =>
+                result.map_err(|_| AcpError::Timeout("Checking Claude Code credentials".into()))?,
+        };
+        let launch = self.github_launch.read().await;
+        self.check_github_generation(github_generation)?;
         let key = (spec.session_id.clone(), spec.member_handle.clone());
         let proxy_generation = mh_core::outbound_proxy::generation();
         let effective_timezone = mh_core::outbound_proxy::effective_worker_time_zone(
@@ -317,6 +337,7 @@ impl AcpSupervisor {
                 && existing.fs_isolation == spec.fs_isolation
                 && existing.adapter_id == spec.adapter_id
                 && existing.profile_dir == spec.adapter.profile_dir
+                && existing.claude_token_fingerprint == claude_token_fingerprint
                 && existing.outbound_proxy == spec.adapter.outbound_proxy
                 && existing.timezone == spec.adapter.timezone
                 && existing.effective_timezone == effective_timezone
@@ -325,13 +346,11 @@ impl AcpSupervisor {
                 && existing.client.is_alive().await
             {
                 *existing.last_used.lock().await = Instant::now();
+                // Reused spawn specs can share the broker's rules lock.
+                let rules = spec.rules.read().await.clone();
                 existing
                     .client
-                    .update_turn_context(
-                        callbacks,
-                        spec.rules.read().await.clone(),
-                        spec.skill_read_roots,
-                    )
+                    .update_turn_context(callbacks, rules, spec.skill_read_roots)
                     .await;
                 return Ok(Arc::clone(existing));
             }
@@ -482,19 +501,9 @@ impl AcpSupervisor {
             debug!(adapter = %spec.adapter_id, initialize_ms, ready_ms = started.elapsed().as_millis(), "ACP session ready");
             Ok::<_, AcpError>(())
         };
-        let startup_limit = tokio::time::Instant::now() + Duration::from_secs(60);
-        let deadline = spec
-            .startup_deadline
-            .map_or(startup_limit, |deadline| deadline.min(startup_limit));
         let setup_result = tokio::select! {
             biased;
-            _ = async {
-                if let Some(mut signal) = spec.startup_cancel.clone() {
-                    let _ = signal.changed().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => Err(AcpError::Cancelled),
+            _ = startup_cancelled(spec.startup_cancel.clone()) => Err(AcpError::Cancelled),
             result = tokio::time::timeout_at(deadline, setup) => result.unwrap_or_else(|_| {
                 Err(AcpError::Timeout(format!(
                     "{} did not initialize an ACP session before the deadline",
@@ -519,6 +528,7 @@ impl AcpSupervisor {
             fs_isolation: spec.fs_isolation,
             adapter_id: spec.adapter_id,
             profile_dir: spec.adapter.profile_dir,
+            claude_token_fingerprint,
             outbound_proxy: spec.adapter.outbound_proxy,
             timezone: spec.adapter.timezone,
             effective_timezone,
@@ -881,6 +891,16 @@ impl AcpSupervisor {
             read_only,
             mut fs_isolation,
         } = prompt;
+        let deadline = tokio::time::Instant::now() + timeout;
+        if !initialize_only {
+            tokio::time::timeout_at(deadline, crate::quota::prepare_claude_turn(adapter))
+                .await
+                .map_err(|_| {
+                    AcpError::Timeout(
+                        "ephemeral prompt timed out during profile preparation".into(),
+                    )
+                })?;
+        }
         let (command, mut args) = resolve_adapter_command(adapter)?;
         crate::approval::apply_launch_mode(
             &command,
@@ -946,7 +966,7 @@ impl AcpSupervisor {
         )
         .await?;
         let listener = Arc::new(NoopStreamListener);
-        let res = tokio::time::timeout(timeout, async {
+        let res = tokio::time::timeout_at(deadline, async {
             let init = client.initialize().await?;
             let fork = &init.agent_capabilities.session_capabilities["fork"];
             let fork = init.agent_capabilities.load_session

@@ -13,6 +13,7 @@ mh-core = { workspace = true }
 mh-vfs = { workspace = true }
 ring = "0.17"
 hex = { workspace = true }
+httpdate = "1"
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

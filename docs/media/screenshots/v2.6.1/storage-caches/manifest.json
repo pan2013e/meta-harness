@@ -1,0 +1,140 @@
+{
+  "generatedAt": "2026-12-12T09:48:55.454Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/desktop-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "obsidian/desktop-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "obsidian/mobile-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "obsidian/mobile-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "tokyo-night/desktop-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "tokyo-night/desktop-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "tokyo-night/mobile-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "tokyo-night/mobile-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "catppuccin/desktop-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "catppuccin/desktop-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "catppuccin/mobile-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "catppuccin/mobile-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "daylight/desktop-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "daylight/desktop-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Cache size by tool and the configured limit."
+    },
+    {
+      "file": "daylight/mobile-storage.png",
+      "title": "Storage & data",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Shared downloads, their total size, and cleanup actions."
+    },
+    {
+      "file": "daylight/mobile-cache-details.png",
+      "title": "Shared dependency cache details",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Cache size by tool and the configured limit."
+    }
+  ]
+}

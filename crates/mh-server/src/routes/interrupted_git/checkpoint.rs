@@ -64,7 +64,7 @@ pub async fn checkpoint(
         let checkpoint = prepare_worktree_checkpoint(
             &verified,
             &engine.app_paths.data_dir,
-            &format!("turn_checkpoint_{}", uuid::Uuid::new_v4().simple()),
+            &format!("turn_cp_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]),
             &expected,
             "Checkpoint workspace changes",
             Some((member, use_user_identity)),

@@ -202,16 +202,23 @@ pub(super) fn available_recorded_handoff(
     identity: &Identity,
     stage: &Path,
 ) -> Result<Option<String>, AcpError> {
+    Ok(verified_handoff(identity, stage)?.map(|(_, oid)| oid))
+}
+
+pub(super) fn verified_handoff(
+    identity: &Identity,
+    stage: &Path,
+) -> Result<Option<(String, String)>, AcpError> {
     let Some(expected) = recorded_recovery_ref(stage)? else {
         return Ok(None);
     };
-    let Some((_, actual)) = handoff_ref(identity, stage)? else {
+    let Some((reference, actual)) = handoff_ref(identity, stage)? else {
         return Ok(None);
     };
     if actual != expected {
         return Err(git_error("The Git handoff recovery ref changed."));
     }
-    Ok(Some(actual))
+    Ok(Some((reference, actual)))
 }
 
 pub(super) fn retire_handoff_ref(stage: &Path, identity: &Identity) -> Result<(), AcpError> {

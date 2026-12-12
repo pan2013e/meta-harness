@@ -237,12 +237,31 @@ async fn select_change(
 ) -> Result<Change, AcpError> {
     let identity = &stage.identity;
     if let Some(paths) = &request.paths {
-        // Start from the base so a path already deleted in private HEAD can
-        // still be selected. Only requested paths are refreshed from disk.
-        text(view_command(identity, git, &["read-tree", &identity.base])).await?;
-        let mut add = view_command(identity, git, &["add", "-A", "--"]);
-        add.env("GIT_LITERAL_PATHSPECS", "1").args(paths);
-        text(add).await?;
+        // Keep files tracked by HEAD even if they match ignore rules. Skip
+        // only already-committed deletions when refreshing the selected paths.
+        text(view_command(identity, git, &["read-tree", "HEAD"])).await?;
+        let mut refresh = Vec::new();
+        for path in paths {
+            if std::fs::symlink_metadata(identity.checkout.join(path))
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                let listed = async |revision: &str| -> Result<bool, AcpError> {
+                    let mut command =
+                        view_command(identity, git, &["ls-tree", "-z", revision, "--"]);
+                    command.env("GIT_LITERAL_PATHSPECS", "1").arg(path);
+                    Ok(!checked_output(command.output().await?)?.is_empty())
+                };
+                if !listed("HEAD").await? && listed(&identity.base).await? {
+                    continue;
+                }
+            }
+            refresh.push(path);
+        }
+        if !refresh.is_empty() {
+            let mut add = view_command(identity, git, &["add", "-A", "--"]);
+            add.env("GIT_LITERAL_PATHSPECS", "1").args(refresh);
+            text(add).await?;
+        }
         let selected = text(view_command(identity, git, &["write-tree"])).await?;
         let mut reset = view_command(identity, git, &["read-tree", &identity.base]);
         text(reset).await?;

@@ -239,7 +239,10 @@ pub async fn restore_interrupted_worker_branch(
         return Ok(None);
     }
     check_recoverable(&identity, &source, &head, can_restore)?;
-    let git_dir = root.join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
+    let git_dir = root.join(format!(
+        "sealed-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..16]
+    ));
     init_repository(&identity, &git_dir).await?;
     seed_refs(&identity, &git_dir).await?;
     let original_exclude = optional_metadata(&identity.common.join("info/exclude"))?;

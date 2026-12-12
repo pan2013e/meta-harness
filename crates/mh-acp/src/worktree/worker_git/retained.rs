@@ -216,13 +216,6 @@ pub fn has_interrupted_stage(
     Ok(pending_stages(verified, data)?.contains(&stage))
 }
 
-fn worktree_only_recovery(stage: &Path, identity: &Identity) -> Result<Option<String>, AcpError> {
-    if stage_is_empty(stage, None).unwrap_or(false) {
-        return handoff::available_recorded_handoff(identity, stage);
-    }
-    Ok(None)
-}
-
 async fn describe_stage(
     stage: &Path,
     verified: &VerifiedCheckout,
@@ -296,8 +289,7 @@ pub(in crate::worktree) async fn preserve_stage(
             let Ok(identity) = identity_at(stage, Some(verified)) else {
                 return Ok(None);
             };
-            handoff::available_recorded_handoff(&identity, stage)?;
-            let recovery = handoff::handoff_ref(&identity, stage)?;
+            let recovery = handoff::verified_handoff(&identity, stage)?;
             if let Some((_, oid)) = &recovery {
                 let scratch_git = bundle.path().join("handoff-scratch");
                 init_repository(&identity, &scratch_git).await?;
@@ -322,13 +314,13 @@ pub(in crate::worktree) async fn preserve_stage(
             &bundle.path().join("recovery.json"),
             &serde_json::to_vec_pretty(&serde_json::json!({
                 "kind": "raw_interrupted_git", "turn_id": stage_id(stage)?, "session_id": session,
-                "checkout": verified.checkout(), "links": links, "handoff_recovery": recovery, "handoff_error": incomplete,
+                "checkout": verified.checkout(), "links": links, "handoff_recovery": recovery, "handoff_error": incomplete, "export_error": error.to_string(),
             }))?,
         )?;
         if let Some(reason) = incomplete {
             let path = super::super::archive::publish_recovery(bundle)?;
             return Err(git_error(format!(
-                "Raw files saved at {}. Checkout retained because handoff export failed: {reason}",
+                "Git export failed: {error}. Raw files saved at {}. Checkout retained because handoff export failed: {reason}",
                 path.display()
             )));
         }
@@ -375,8 +367,7 @@ async fn export_stage(
         roots.push_str(&managed);
         roots.push('\n');
     }
-    handoff::available_recorded_handoff(&identity, stage)?;
-    let recovery = handoff::handoff_ref(&identity, stage)?;
+    let recovery = handoff::verified_handoff(&identity, stage)?;
     if let Some((_, oid)) = &recovery {
         roots.push_str(oid);
         roots.push('\n');
@@ -480,7 +471,7 @@ pub async fn recover_interrupted_branch(
         return Err(git_error("No interrupted Git stage matches this turn."));
     }
     let identity = identity_at(&stage, Some(verified))?;
-    handoff::available_recorded_handoff(&identity, &stage)?;
+    let recovered = handoff::available_recorded_handoff(&identity, &stage)?;
     if apply {
         check_public_base(&identity, verified)?;
         if operation_pending(&snapshot_path(&stage)?)? {
@@ -489,12 +480,14 @@ pub async fn recover_interrupted_branch(
             ));
         }
         let previous = optional_metadata(&stage.join("retained"))?;
-        let recovered = worktree_only_recovery(&stage, &identity)?;
         let git_dir = if previous.is_some() && recovered.is_none() {
             snapshot_path(&stage)?
         } else {
             let source = snapshot_path(&stage)?;
-            let destination = stage.join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
+            let destination = stage.join(format!(
+                "sealed-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..16]
+            ));
             init_repository(&identity, &destination).await?;
             seed_refs(&identity, &destination).await?;
             materialize_snapshot(&identity, &source, &destination, false).await?;

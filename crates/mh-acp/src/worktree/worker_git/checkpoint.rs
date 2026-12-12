@@ -42,9 +42,8 @@ async fn fingerprint(
             .first()
             .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
     }) {
-        return Err(git_error(
-            "Cannot checkpoint files marked skip-worktree or assume-unchanged. Review their index flags first.",
-        ));
+        // This also makes a stale explicit offer fail its fingerprint check.
+        return Ok(None);
     }
     let index = text(view_command(identity, git, &["write-tree"])).await?;
     text(view_command(identity, git, &["add", "-A"])).await?;
@@ -96,6 +95,9 @@ pub async fn matching_worktree_recovery(
                     Some(observed) => observed,
                     None => current.insert(WorktreeFingerprint::capture(checkout).await?),
                 };
+                if observed.is_none() {
+                    continue;
+                }
                 observed.as_ref() == Some(&recorded)
             } else {
                 false
@@ -260,13 +262,7 @@ mod tests {
             ))
             .await
             .unwrap();
-            assert!(
-                fingerprint(&identity, &git)
-                    .await
-                    .unwrap_err()
-                    .to_string()
-                    .contains("index flags")
-            );
+            assert!(fingerprint(&identity, &git).await.unwrap().is_none());
             text(view_command(
                 &identity,
                 &git,

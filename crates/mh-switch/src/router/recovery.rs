@@ -38,7 +38,10 @@ impl SwitchEngine {
                 let prepared = prepare_worktree_checkpoint(
                     checkout,
                     data,
-                    &format!("turn_checkpoint_{}", uuid::Uuid::new_v4().simple()),
+                    &format!(
+                        "turn_cp_{}",
+                        &uuid::Uuid::new_v4().simple().to_string()[..16]
+                    ),
                     &fingerprint,
                     &format!("Recovered work from turn {previous}"),
                     Some((&member.handle, use_user_git_identity)),
@@ -74,13 +77,14 @@ impl SwitchEngine {
                                 diff_stat: report.diff_stat,
                             });
                         }
-                        self.after_integration_commit(
+                        self.schedule_check(
                             session,
                             chain_id,
                             work_cwd,
                             branch,
                             commit,
                             &member.handle,
+                            true,
                         )
                         .await;
                     }

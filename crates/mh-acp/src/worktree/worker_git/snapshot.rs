@@ -34,7 +34,7 @@ pub(super) async fn materialize_snapshot(
         .parent()
         .ok_or_else(|| git_error("Missing snapshot stage directory."))?;
     let scratch = tempfile::Builder::new()
-        .prefix("snapshot-objects-")
+        .prefix("snap-")
         .tempdir_in(stage_root)?;
     let scratch_git = scratch.path().join("git");
     init_repository(identity, &scratch_git).await?;

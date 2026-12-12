@@ -19,7 +19,7 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
         .upsert_project("Recovery fixture", root.to_str().unwrap(), true)
         .unwrap();
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(FIXTURE_TIMEOUT)
         .build()
         .unwrap();
     let opened = successful_ssh_json(

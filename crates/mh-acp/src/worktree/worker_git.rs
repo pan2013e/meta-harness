@@ -376,9 +376,10 @@ impl WorkerGitStage {
         source: &Path,
         inspect_other_branch: bool,
     ) -> Result<SealedWorkerGit, AcpError> {
-        let git_dir = self
-            .root
-            .join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
+        let git_dir = self.root.join(format!(
+            "sealed-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..16]
+        ));
         init_repository(&self.identity, &git_dir).await?;
         seed_refs(&self.identity, &git_dir).await?;
         let ignored_fetched_history =
@@ -536,10 +537,10 @@ impl SealedWorkerGit {
             Ok(scoped_file::open_read(&pack_path)?.metadata()?.len() > empty_length)
         })
         .await?;
-        let validated = self
-            .stage
-            .root
-            .join(format!("validate-{}", uuid::Uuid::new_v4().simple()));
+        let validated = self.stage.root.join(format!(
+            "validate-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..16]
+        ));
         init_repository(identity, &validated).await?;
         let pack_id = if has_objects {
             let output = index_pack(
@@ -1293,6 +1294,37 @@ async fn init_repository(identity: &Identity, directory: &Path) -> Result<(), Ac
     ])
     .arg(directory);
     text(init).await?;
+    // Only carry simple conversion settings into the broker repository.
+    // Never copy includes, hooks, filters or other executable configuration.
+    let settings = common_command(
+        identity,
+        &[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^core\.(filemode|autocrlf|eol|symlinks)$",
+        ],
+    )
+    .output()
+    .await?;
+    if settings.status.code() != Some(1) {
+        let bytes = checked_output(settings)?;
+        let raw = String::from_utf8(bytes).map_err(io::Error::other)?;
+        let mut config = required_metadata(&directory.join("config"))?;
+        config.extend_from_slice(b"\n[core]\n");
+        for pair in raw.split_terminator('\0') {
+            let (key, value) = pair.split_once('\n').unwrap_or((pair, "true"));
+            let Some(name) = key.strip_prefix("core.") else {
+                continue;
+            };
+            if matches!(name, "filemode" | "autocrlf" | "eol" | "symlinks")
+                && value.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                config.extend_from_slice(format!("\t{name} = {value}\n").as_bytes());
+            }
+        }
+        scoped_file::replace(&directory.join("config"), &config)?;
+    }
     // Only the public repository supplies trusted boundaries. Never import a
     // worker fetch's shallow file into the broker's object walk.
     if let Some(boundary) = optional_metadata(&identity.common.join("shallow"))? {

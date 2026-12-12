@@ -65,6 +65,20 @@ trap finish EXIT
   printf 'fixture\n' > "$fixtures/repository/probe.txt"
   git -C "$fixtures/repository" add probe.txt
 
+  # sccache also creates a temporary startup-notification socket under TMPDIR.
+  # Start it with a short path, then run all tests with executable checkout-local
+  # fixtures. The cache directory and the server socket remain checkout-specific.
+  cache_ready=0
+  if command -v sccache >/dev/null && command -v rustc >/dev/null &&
+      [[ ${RUSTC_WRAPPER-unset} != "" && ${2:-} != env ]]; then
+    if TMPDIR=/tmp timeout 20s sccache rustc --version; then
+      cache_ready=1
+    else
+      echo "FAIL cache socket: $SCCACHE_SERVER_UDS" >&2
+      [[ ${1:-} == --probe ]] || exit 1
+    fi
+  fi
+
   case "${1:---check}" in
     --probe)
       echo "PASS executable fixtures: $fixtures"
@@ -74,10 +88,9 @@ trap finish EXIT
       failed=0
       if ! command -v sccache >/dev/null || ! command -v rustc >/dev/null; then
         echo "UNAVAILABLE cache socket: install sccache and Rust"
-      elif timeout 20s sccache rustc --version; then
+      elif (( cache_ready )); then
         echo "PASS cache socket: $SCCACHE_SERVER_UDS"
       else
-        echo "FAIL cache socket: $SCCACHE_SERVER_UDS" >&2
         failed=1
       fi
       if command -v python3 >/dev/null; then

@@ -27,6 +27,8 @@ import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { Disclosure, Select, Switch } from "../common/FormControls";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
+import { useSessionHopLimit } from "./useSessionHopLimit";
+import { updateAndReloadSession } from "../../store/sessionSlice";
 import { HarnessMaintenance, HarnessUpdates } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
@@ -108,8 +110,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const heading = useRef<HTMLHeadingElement>(null);
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
-  const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
-  const hopWrites = useRef(Promise.resolve());
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
   const [confirmRecovery, setConfirmRecovery] = useState<string | null>(null);
   const [discardingRecovery, setDiscardingRecovery] = useState(false);
@@ -197,33 +197,14 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     cleanupStorage: state.cleanupStorage,
   })));
 
-  const hopTimer = useRef<number | undefined>(undefined);
-  const saveHops = (draft: { id: string; value: number }) => {
-    window.clearTimeout(hopTimer.current);
-    hopTimer.current = undefined;
-    hopWrites.current = hopWrites.current.then(async () => {
-      try {
-        const { session } = await api.patchSession(draft.id, { max_hops: draft.value });
-        useAppStore.setState((state) => ({
-          activeSession: state.activeSession?.id === draft.id
-            ? { ...state.activeSession, max_hops: session.max_hops }
-            : state.activeSession,
-        }));
-      } catch (error) {
-        reportInAppError(error);
-      } finally {
-        setHopDraft((current) => current === draft ? null : current);
-      }
-    });
-  };
+  const { maxHops, setHops, flushHops } = useSessionHopLimit(activeSession);
   const closeSettings = () => {
-    if (hopDraft && hopTimer.current !== undefined) saveHops(hopDraft);
+    flushHops();
     if (["#project-check-command", "#session-guidance"].includes(window.location.hash)) {
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     }
     onClose();
   };
-  const maxHops = hopDraft && hopDraft.id === activeSession?.id ? hopDraft.value : activeSession?.max_hops;
 
   const showAppUpdates = remote || window.metaHarnessDesktop?.windowsStore ||
     (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || !!window.metaHarnessDesktop));
@@ -236,9 +217,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const visibleMembers = members.filter((m) =>
     readyAdapters.includes(m.adapter_id)
   );
-
-  useEffect(() => () => window.clearTimeout(hopTimer.current), []);
-
 
   useEffect(() => {
     page.current?.scrollTo?.(0, 0);
@@ -380,8 +358,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     if (!activeSession) return;
     const id = activeSession.id;
     try {
-      await change(id);
-      if (useAppStore.getState().activeSession?.id === id) await selectSession(id);
+      await updateAndReloadSession(useAppStore.getState, id, change);
     } catch (cause) {
       reportInAppError(cause);
     }
@@ -1090,12 +1067,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 ) : (
                   <>
                     <SessionBehaviorSettings key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
-                      onHopsChange={(value) => {
-                        const draft = { id: activeSession.id, value };
-                        setHopDraft(draft);
-                        window.clearTimeout(hopTimer.current);
-                        hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
-                      }} />
+                      onHopsChange={setHops} />
                     {readyAdapters.length > 0 && <section className="space-y-2.5">
                       <h2 className="settings-heading">
                         Session members
@@ -1236,12 +1208,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     </section>}
 
                     <SessionBehaviorSettings advanced key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
-                      onHopsChange={(value) => {
-                        const draft = { id: activeSession.id, value };
-                        setHopDraft(draft);
-                        window.clearTimeout(hopTimer.current);
-                        hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
-                      }} />
+                      onHopsChange={setHops} />
                       {permissionRules.length > 0 && (
                         <AdvancedSettings label="Approved commands">
                           {permissionRules.map((r) => (

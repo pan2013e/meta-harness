@@ -1,5 +1,66 @@
 use super::*;
 
+#[tokio::test]
+async fn stop_all_cancels_active_dispatch_and_drops_the_rest_of_the_batch() {
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(
+        http.post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"Stop dispatch","orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let mut events = engine.events_tx.subscribe();
+    let mut first = task_for(
+        "claude",
+        r#"[MOCK:PROGRESS text="Dispatch waiting"] [MOCK:SLEEP ms="60000"]"#,
+    );
+    let mut second = task_for("antigravity", "Must never start");
+    first.mode = "sequential".into();
+    second.mode = "sequential".into();
+    engine
+        .submit_orchestrator_dispatch(sid, "codex", "Prepare".into(), vec![first, second])
+        .await
+        .unwrap();
+    let runtime = engine.runtime(sid).await.unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let mh_core::WsEvent::TrajectoryEvent { event, .. } = events.recv().await.unwrap()
+                && event.payload["text"] == "Continuing work"
+            {
+                break;
+            }
+        }
+        http.post(format!("{base}/api/sessions/{sid}/cancel"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        while runtime
+            .chains
+            .lock()
+            .await
+            .values()
+            .any(|chain| chain.has_pending_turns())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let turns = engine.store.list_trajectories(sid, None, 10).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].member_handle, "claude");
+    assert_eq!(turns[0].status, mh_core::TurnStatus::Cancelled);
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
 async fn wait_for_reply(engine: &SwitchEngine, sid: &str, chain: &str) -> mh_core::ChatMessage {
     tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {

@@ -327,3 +327,246 @@ async fn direct_executor_settings_only_remember_choices_reported_by_acp() {
     engine.supervisor.shutdown_all().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
+    use mh_core::WsEvent;
+    let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    switch
+        .config
+        .write()
+        .await
+        .switch
+        .max_agent_hops_per_user_turn = 0;
+    for (title, should_continue, confirm_first) in [
+        ("Resume work", true, false),
+        ("Stop paused work", false, false),
+        ("Stop unconfirmed work", false, true),
+    ] {
+        let detail: Value = http
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({
+                "title": title,
+                "orchestrator_member": "codex",
+                "confirm_before_dispatch": confirm_first
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let session_id = detail["session"]["id"].as_str().unwrap();
+        let result = switch
+            .submit_orchestrator_dispatch(
+                session_id,
+                "codex",
+                "Check the work".into(),
+                vec![DispatchTaskSpec {
+                    access: Default::default(),
+                    target: "claude".into(),
+                    model: None,
+                    effort: None,
+                    task_brief: "Check the work".into(),
+                    mode: "parallel".into(),
+                }],
+            )
+            .await;
+        let status = || {
+            switch
+                .store
+                .list_messages(session_id, None, 50)
+                .unwrap()
+                .into_iter()
+                .find(|message| message.kind == MessageKind::DispatchCard)
+                .unwrap()
+                .metadata["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        if confirm_first {
+            let id = result.unwrap();
+            assert_eq!(status(), "awaiting_confirmation");
+            let mut events = switch.events_tx.subscribe();
+            switch.cancel_all_in_session(session_id).await;
+            assert_eq!(status(), "cancelled");
+            assert!((0..2).filter_map(|_| events.try_recv().ok()).any(|event| {
+                matches!(event, WsEvent::SwitchDispatchDecided {
+                    dispatch_id, status, ..
+                } if dispatch_id == id && status == "cancelled")
+            }));
+            assert!(matches!(
+                switch.confirm_dispatch(session_id, &id).await,
+                Err(SwitchError::NotFound(_))
+            ));
+            continue;
+        }
+        assert!(
+            matches!(
+                result,
+                Err(SwitchError::HopLimitReached { hops_used: 0, .. })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(status(), "paused");
+        let snapshot: Value = http
+            .get(format!("{base}/api/sessions/{session_id}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snapshot["hop_paused"]["pending_targets"], json!(["claude"]));
+        assert_eq!(snapshot["hop_paused"]["max_hops"], 0);
+
+        if should_continue {
+            switch
+                .continue_chain(session_id, "chain_mcp", 6)
+                .await
+                .unwrap();
+            assert_eq!(status(), "dispatched");
+        } else {
+            switch.cancel_all_in_session(session_id).await;
+            assert_eq!(status(), "cancelled");
+        }
+        switch.cancel_all_in_session(session_id).await;
+        switch.supervisor.shutdown_session(session_id).await;
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn restart_keeps_dispatch_confirmation_actionable_and_resumes_only_on_request() {
+    use mh_core::{SenderKind, TurnStatus};
+    use mh_store::{NewMessageParams, StartTrajectoryParams};
+    let (base, before, server, _temp, paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({
+            "title":"Restart recovery", "isolation_mode":"shared_cwd",
+            "orchestrator_member":"codex", "confirm_before_dispatch":true,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let dispatch = before
+        .submit_orchestrator_dispatch(
+            sid,
+            "codex",
+            "Run after confirmation".into(),
+            vec![task_for(
+                "claude",
+                r#"[MOCK:REPLY text="Confirmed after restart"]"#,
+            )],
+        )
+        .await
+        .unwrap();
+    let turn = before
+        .store
+        .start_trajectory(StartTrajectoryParams {
+            turn_id: None,
+            session_id: sid.into(),
+            member_handle: "codex".into(),
+            adapter_id: "codex".into(),
+            model: None,
+            effort: None,
+            worktree_branch: None,
+        })
+        .unwrap();
+    let segment = before.store.append_message(NewMessageParams {
+        id: None, session_id: sid.into(), chain_id: "pre-restart".into(), parent_msg_id: None,
+        sender_kind: SenderKind::Member, sender_id: "codex".into(), recipients: vec![],
+        kind: MessageKind::Text, content: "Saved progress".into(), turn_id: Some(turn.turn_id.clone()),
+        metadata: json!({"streaming":true,"resume_brief":r#"[MOCK:REPLY text="Resumed after restart"]"#}),
+    }).unwrap();
+    server.abort();
+    let _ = server.await;
+    drop(before);
+
+    let store = Store::open(&paths.db_path()).unwrap();
+    let report = store.reconcile_startup_state().unwrap();
+    assert_eq!(
+        (
+            report.failed_turns,
+            report.interrupted_messages,
+            report.failed_dispatches
+        ),
+        (1, 1, 0)
+    );
+    let (base, engine, server) = serve_test_store(paths, store).await;
+    let interrupted = engine.store.get_message(&segment.id).unwrap();
+    assert_eq!(interrupted.metadata["error"], true);
+    assert_eq!(interrupted.metadata["interrupted"], true);
+    assert_eq!(interrupted.content, "Saved progress");
+    let turns = engine.store.list_trajectories(sid, None, 10).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].status, TurnStatus::Failed);
+    assert!(turns[0].finished_at.is_some());
+    assert_eq!(engine.supervisor.active_process_count().await, 0);
+    for handle in ["codex", "claude"] {
+        assert!(
+            engine
+                .supervisor
+                .get_discovered_options(sid, handle)
+                .await
+                .is_empty()
+        );
+    }
+    let confirm = format!("{base}/api/sessions/{sid}/dispatches/{dispatch}/confirm");
+    let (first, second) = tokio::join!(http.post(&confirm).send(), http.post(&confirm).send());
+    let mut statuses = [
+        first.unwrap().status().as_u16(),
+        second.unwrap().status().as_u16(),
+    ];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 404]);
+    http.post(format!(
+        "{base}/api/sessions/{sid}/messages/{}/resume",
+        segment.id
+    ))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let messages = engine.store.list_messages(sid, None, 20).unwrap();
+            if ["Confirmed after restart", "Resumed after restart"]
+                .iter()
+                .all(|text| {
+                    messages.iter().any(|message| {
+                        message.content == *text && message.metadata["turn_complete"] == true
+                    })
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let workers = engine
+        .store
+        .list_trajectories(sid, Some("claude"), 10)
+        .unwrap();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0].status, TurnStatus::Completed);
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}

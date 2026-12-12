@@ -6,16 +6,21 @@ mod prompt;
 mod publish_pr;
 use prompt::{INTERACTIVE_QUESTIONS, PromptScope};
 mod consult;
+mod dispatch;
 mod ephemeral;
 mod memory_curation;
 mod plans;
 mod scheduled_follow_ups;
+mod turn_acp;
+mod turn_workspace;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock as SyncRwLock};
 use std::time::Duration;
+use turn_acp::{AcpTurnInput, ReadyAcpTurn};
+use turn_workspace::{PreparedTurnWorkspace, TurnWorkspaceInput};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -28,14 +33,12 @@ use mh_acp::{
     commit_worktree_if_dirty, get_head_sha, get_session_diff_summary, init_git_repo,
     integrate_member_turn,
     worktree::{
-        ScopedWorkspaceBaseline, VerifiedCheckout, capture_scoped_workspace,
-        merge_published_member, revert_out_of_scope, revert_out_of_scope_in_view,
-        verify_managed_checkout,
+        ScopedWorkspaceBaseline, VerifiedCheckout, merge_published_member, revert_out_of_scope,
+        revert_out_of_scope_in_view, verify_managed_checkout,
         worker_git::{
-            WorkerGitStage, WorktreeFingerprint, interrupted_worker_branch,
-            matching_worktree_recovery, prepare_worktree_checkpoint,
-            reconcile_retained_publication, remove_consumed_worktree_stage,
-            restore_interrupted_worker_branch,
+            WorkerGitStage, WorktreeFingerprint, matching_worktree_recovery,
+            prepare_worktree_checkpoint, reconcile_retained_publication,
+            remove_consumed_worktree_stage,
         },
     },
 };
@@ -1434,16 +1437,6 @@ impl SwitchEngine {
             .collect()
     }
 
-    async fn validate_dispatch_targets<'a>(
-        &self,
-        session_id: &str,
-        targets: impl IntoIterator<Item = &'a str>,
-    ) -> Result<(), SwitchError> {
-        let members = self.store.list_members(session_id)?;
-        let available = self.available_members(&members).await;
-        validate_available_targets(targets, &available)
-    }
-
     /// Posts a user message and initiates routing (either explicit `@mentions` in parallel
     /// or the configured Orchestrator).
     pub async fn handle_user_message(
@@ -2237,335 +2230,6 @@ impl SwitchEngine {
         })?
     }
 
-    pub async fn submit_orchestrator_dispatch(
-        self: &Arc<Self>,
-        session_id: &str,
-        caller: &str,
-        rationale: String,
-        dispatches: Vec<DispatchTaskSpec>,
-    ) -> Result<String, SwitchError> {
-        self.submit_dispatch(session_id, caller, rationale, dispatches, None)
-            .await
-    }
-
-    pub(crate) async fn submit_dispatch(
-        self: &Arc<Self>,
-        session_id: &str,
-        caller: &str,
-        rationale: String,
-        mut dispatches: Vec<DispatchTaskSpec>,
-        turn: Option<&ActiveMemberTurn>,
-    ) -> Result<String, SwitchError> {
-        let session = self.store.get_session(session_id)?;
-        // Resolve once so the card, the persisted confirmation and the eventual
-        // executor all agree, including after a restart or hop-limit pause.
-        let direct = self.store.direct_settings(session_id)?;
-        for dispatch in &mut dispatches {
-            dispatch.target = dispatch.target.trim().trim_start_matches('@').to_string();
-            if let Some(selection) = direct.get(&dispatch.target) {
-                dispatch.model.clone_from(&selection.model);
-                dispatch.effort.clone_from(&selection.effort);
-            }
-            dispatch.access = std::mem::take(&mut dispatch.access)
-                .validate()
-                .map_err(|error| SwitchError::Validation(error.to_string()))?;
-        }
-        self.validate_dispatch_targets(
-            session_id,
-            dispatches.iter().map(|task| task.target.as_str()),
-        )
-        .await?;
-        let chain_id = if let Some(turn) = turn {
-            self.require_active_mcp_turn(session_id, caller, Some(turn))
-                .await?
-                .chain_id
-        } else {
-            self.active_chain_for_member(session_id, caller).await
-        };
-        let rt = self.runtime(session_id).await?;
-        let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
-        let _task = rt.chain_task(&chain_id, max_hops).await?;
-        // Serialize publication with Stop All so a cancelled turn cannot leave a
-        // newly actionable card behind after its chain has been stopped.
-        let chains = rt.chains.lock().await;
-        if chains.get(&chain_id).is_some_and(|chain| chain.cancelled)
-            || turn.is_some_and(|turn| turn.cancellation.has_changed().unwrap_or(true))
-        {
-            return Err(SwitchError::Cancelled);
-        }
-        if turn.is_some() {
-            rt.orchestrator_dispatched_turn
-                .lock()
-                .await
-                .insert(chain_id.clone());
-        }
-
-        let dispatch_id = format!("dsp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-        let status = if session.confirm_before_dispatch {
-            "awaiting_confirmation"
-        } else {
-            "pending"
-        };
-
-        let recipients: Vec<String> = dispatches.iter().map(|d| d.target.clone()).collect();
-        let card = self.store.append_message(NewMessageParams {
-            id: None,
-            session_id: session_id.to_string(),
-            chain_id: chain_id.clone(),
-            parent_msg_id: None,
-            sender_kind: SenderKind::Orchestrator,
-            sender_id: caller.to_string(),
-            recipients,
-            kind: MessageKind::DispatchCard,
-            content: rationale.clone(),
-            turn_id: None,
-            metadata: json!({
-                "dispatch_id": dispatch_id,
-                "status": status,
-                "dispatches": dispatches,
-            }),
-        })?;
-        let pending = PendingDispatch {
-            dispatch_id: dispatch_id.clone(),
-            message_id: card.id.clone(),
-            chain_id: chain_id.clone(),
-            caller: caller.to_string(),
-            rationale,
-            dispatches: dispatches.clone(),
-        };
-
-        if session.confirm_before_dispatch {
-            rt.pending_dispatches
-                .lock()
-                .await
-                .insert(dispatch_id.clone(), pending.clone());
-        }
-        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
-            message: card.clone(),
-        });
-        let _ = self.events_tx.send(WsEvent::SwitchDispatchDecided {
-            session_id: session_id.to_string(),
-            dispatch_id: dispatch_id.clone(),
-            message_id: card.id.clone(),
-            status: status.into(),
-            rationale: pending.rationale.clone(),
-            dispatches: dispatches.clone(),
-        });
-        drop(chains);
-
-        if !session.confirm_before_dispatch {
-            self.launch_dispatch_tasks(session_id, pending).await?;
-        }
-
-        Ok(dispatch_id)
-    }
-
-    pub async fn confirm_dispatch(
-        self: &Arc<Self>,
-        session_id: &str,
-        dispatch_id: &str,
-    ) -> Result<(), SwitchError> {
-        let (_, pending, _task) = self
-            .take_dispatch_decision(session_id, dispatch_id, "pending")
-            .await?;
-        self.launch_dispatch_tasks(session_id, pending).await
-    }
-
-    async fn take_dispatch_decision(
-        &self,
-        session_id: &str,
-        dispatch_id: &str,
-        status: &str,
-    ) -> Result<(ChatMessage, PendingDispatch, Option<ChainTask>), SwitchError> {
-        let session = self.store.get_session(session_id)?;
-        if session.archived_at.is_some() {
-            return Err(SwitchError::Cancelled);
-        }
-        let rt = self.runtime(session_id).await?;
-        let mut chains = rt.chains.lock().await;
-        let mut pending_dispatches = rt.pending_dispatches.lock().await;
-        let (card, payload) = self
-            .store
-            .take_awaiting_dispatch(session_id, dispatch_id, status)?
-            .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
-        let pending = pending_dispatches
-            .remove(dispatch_id)
-            .unwrap_or_else(|| PendingDispatch {
-                dispatch_id: payload.dispatch_id,
-                message_id: card.id.clone(),
-                chain_id: card.chain_id.clone(),
-                caller: card.sender_id.clone(),
-                rationale: card.content.clone(),
-                dispatches: payload.dispatches,
-            });
-        let task = (status == "pending").then(|| {
-            chains
-                .entry(pending.chain_id.clone())
-                .or_insert_with(|| ChainState::new(&pending.chain_id, session.max_hops.max(1)))
-                .reserve()
-        });
-        Ok((card, pending, task))
-    }
-
-    fn update_dispatch_status(
-        &self,
-        pending: &PendingDispatch,
-        status: &str,
-    ) -> Result<(), SwitchError> {
-        let updated = self.store.update_message(
-            &pending.message_id,
-            &pending.rationale,
-            Some(json!({
-                "dispatch_id": pending.dispatch_id,
-                "status": status,
-                "dispatches": pending.dispatches,
-            })),
-        )?;
-        self.publish_dispatch_status(updated, pending, status);
-        Ok(())
-    }
-
-    fn publish_dispatch_status(
-        &self,
-        message: ChatMessage,
-        pending: &PendingDispatch,
-        status: &str,
-    ) {
-        let session_id = message.session_id.clone();
-        let _ = self
-            .events_tx
-            .send(WsEvent::ChatMessageCompleted { message });
-        let _ = self.events_tx.send(WsEvent::SwitchDispatchDecided {
-            session_id,
-            dispatch_id: pending.dispatch_id.clone(),
-            message_id: pending.message_id.clone(),
-            status: status.into(),
-            rationale: pending.rationale.clone(),
-            dispatches: pending.dispatches.clone(),
-        });
-    }
-
-    pub async fn cancel_dispatch(
-        &self,
-        session_id: &str,
-        dispatch_id: &str,
-    ) -> Result<(), SwitchError> {
-        let (message, pending, _) = self
-            .take_dispatch_decision(session_id, dispatch_id, "cancelled")
-            .await?;
-        self.publish_dispatch_status(message, &pending, "cancelled");
-        Ok(())
-    }
-
-    async fn launch_dispatch_tasks(
-        self: &Arc<Self>,
-        session_id: &str,
-        pending: PendingDispatch,
-    ) -> Result<(), SwitchError> {
-        self.enqueue_dispatch_batch(
-            session_id,
-            &pending.chain_id,
-            pending
-                .dispatches
-                .iter()
-                .cloned()
-                .map(QueuedDispatch::from)
-                .collect(),
-            std::slice::from_ref(&pending),
-        )
-        .await
-    }
-
-    async fn enqueue_dispatch_batch(
-        self: &Arc<Self>,
-        session_id: &str,
-        chain_id: &str,
-        dispatches: Vec<QueuedDispatch>,
-        cards: &[PendingDispatch],
-    ) -> Result<(), SwitchError> {
-        let result = async {
-            let runtime = self.runtime(session_id).await?;
-            let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
-            let task = runtime.chain_task(chain_id, max_hops).await?;
-            self.validate_dispatch_targets(
-                session_id,
-                dispatches
-                    .iter()
-                    .map(|dispatch| dispatch.spec.target.as_str()),
-            )
-            .await?;
-            self.try_consume_hop(session_id, chain_id, dispatches.clone(), cards, None)
-                .await?;
-            Ok(task)
-        }
-        .await;
-        let status = match &result {
-            Ok(_) => Some("dispatched"),
-            Err(SwitchError::Cancelled) => Some("cancelled"),
-            Err(SwitchError::HopLimitReached { .. }) => None,
-            Err(_) => Some("failed"),
-        };
-        if let Some(status) = status {
-            for card in cards {
-                self.update_dispatch_status(card, status)?;
-            }
-        }
-        let task = result?;
-
-        let mut sequential = Vec::new();
-        for QueuedDispatch { spec, peer_message } in dispatches {
-            if spec.mode == "sequential" {
-                sequential.push(spec);
-            } else {
-                let engine = Arc::clone(self);
-                let sid = session_id.to_string();
-                let cid = chain_id.to_string();
-                let target = spec.target.clone();
-                let queued = task.clone();
-                tokio::spawn(async move {
-                    let _task = queued;
-                    let context =
-                        peer_message.map_or(TurnContext::FollowUp, TurnContext::PeerHandoff);
-                    match engine
-                        .execute_member_turn_with_context(
-                            &sid,
-                            &cid,
-                            spec,
-                            TurnPurpose::AgentDispatch,
-                            context,
-                        )
-                        .await
-                    {
-                        Ok(_) | Err(SwitchError::Cancelled) => {}
-                        Err(error) => {
-                            warn!(%error, session_id = %sid, chain_id = %cid, target = %target, "spawned dispatch turn failed");
-                        }
-                    }
-                });
-            }
-        }
-
-        if !sequential.is_empty() {
-            let engine = Arc::clone(self);
-            let sid = session_id.to_string();
-            let cid = chain_id.to_string();
-            tokio::spawn(async move {
-                let _task = task;
-                for spec in sequential {
-                    if engine
-                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        }
-
-        Ok(())
-    }
-
     async fn try_consume_hop(
         &self,
         session_id: &str,
@@ -3005,37 +2669,6 @@ impl SwitchEngine {
         self.publish_session_activity(session_id).await;
     }
 
-    fn cancel_persisted_dispatches(&self, session_id: &str) -> bool {
-        match self.store.cancel_awaiting_dispatches(session_id) {
-            Ok(messages) => {
-                for message in messages {
-                    if let Ok(payload) = serde_json::from_value::<mh_store::PendingDispatchPayload>(
-                        message.metadata.clone(),
-                    ) {
-                        let pending = PendingDispatch {
-                            dispatch_id: payload.dispatch_id,
-                            message_id: message.id.clone(),
-                            chain_id: message.chain_id.clone(),
-                            caller: message.sender_id.clone(),
-                            rationale: message.content.clone(),
-                            dispatches: payload.dispatches,
-                        };
-                        self.publish_dispatch_status(message, &pending, "cancelled");
-                    } else {
-                        let _ = self
-                            .events_tx
-                            .send(WsEvent::ChatMessageCompleted { message });
-                    }
-                }
-                true
-            }
-            Err(error) => {
-                warn!(%error, "Could not cancel awaiting dispatch cards");
-                false
-            }
-        }
-    }
-
     async fn cancel_permissions(
         &self,
         session_id: &str,
@@ -3381,276 +3014,45 @@ impl SwitchEngine {
             let turn_role = rt.enter_turn_role(&task.target, &purpose);
 
             let workspace_start = std::time::Instant::now();
-            let (work_cwd, work_branch) = if let Some(parent) = &side_parent {
-                (self.session_workspace(parent).await?, None)
-            } else {
-                self.prepare_member_cwd(
-                    &session,
-                    &project_root,
-                    &mut member,
-                    is_orchestrator_context || access.read_only,
-                )
-                .await?
-            };
-            if matches!(purpose, TurnPurpose::SketchboardPlan)
-                && let Some(branch) = session.integration_branch.as_deref()
-            {
-                mh_acp::worktree::sync_member_worktree(&work_cwd, branch).await?;
-            }
-            let temporary_checkout = side_parent.is_none()
-                && access.read_only
-                && uses_integration
-                && ((!is_orchestrator_context && !member.access.read_only)
-                    || previous_cwd
-                        .as_deref()
-                        .map(Path::new)
-                        .is_some_and(|previous| previous != dunce::simplified(&work_cwd))
-                    || (member.worktree_branch.is_some() && member.worktree_branch != work_branch));
-            let managed_local = session.isolation_mode == IsolationMode::WorktreePerMember
-                && !mh_acp::ssh_worktrees::is_remote(&project_root);
-            let visible_turn = !matches!(
-                purpose,
-                TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
-            );
-            let (mut fs_isolation, checked_workspace) = self
-                .prepare_worker_fs_policy(
-                    side_parent.as_ref().unwrap_or(&session),
-                    &project_root,
-                    &work_cwd,
-                    access.read_only || !visible_turn,
-                )
-                .await?;
-            self.configure_agent_development(
-                fs_isolation.as_mut(),
-                session_id,
-                &member.handle,
-                &purpose,
-                &access,
-            )
-            .await?;
-            let mut verified = if managed_local {
-                let checkout = match checked_workspace {
-                    Some(checkout) => checkout,
-                    None => verify_turn_checkout(&project_root, &work_cwd).await?,
-                };
-                checkout.require_managed_head()?;
-                Some(checkout)
-            } else {
-                None
-            };
-            if integration_write {
-                let unfinished_merge = if let Some(checkout) = &verified {
-                    tokio::fs::try_exists(checkout.git_dir().join("MERGE_HEAD")).await?
-                } else {
-                    mh_acp::worktree::worktree_has_merge(&work_cwd).await?
-                };
-                if unfinished_merge {
-                    return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
-                }
-            }
-            let resume_git = context.private_git();
-            let turn_id = match &context {
-                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
-                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
-            };
-            let use_user_git_identity = session
-                .project_id
-                .as_deref()
-                .map(|project| self.store.get_project(project))
-                .transpose()?
-                .is_some_and(|project| project.use_user_git_identity);
-            let private_git = cfg!(target_os = "linux")
-                && fs_isolation.is_some()
-                && !access.read_only
-                && visible_turn;
-            let recovered_worktree = if let Some(checkout) = verified.as_ref()
-                && private_git
-                && resume_git.is_none()
-                && !access.has_restrictions()
-            {
-                self.recover_failed_worktree(
-                    checkout,
-                    &session,
+            let PreparedTurnWorkspace {
+                work_cwd,
+                work_branch,
+                temporary_checkout,
+                managed_local,
+                visible_turn,
+                fs_isolation,
+                verified,
+                turn_id,
+                recovered_worktree,
+                protected_baseline,
+                current_private_resume,
+                restored_branch,
+                worker_git_stage,
+            } = self
+                .prepare_turn_workspace(TurnWorkspaceInput {
+                    session_id,
                     chain_id,
+                    session: &session,
+                    member: &mut member,
+                    side_parent: side_parent.as_ref(),
+                    project_root: &project_root,
+                    previous_cwd: previous_cwd.as_deref(),
+                    purpose: &purpose,
+                    context: &context,
+                    access: &access,
+                    is_orchestrator_context,
+                    uses_integration,
                     integration_write,
-                    &member,
-                    use_user_git_identity,
-                    &project_root,
-                    &work_cwd,
-                    &rt,
+                    runtime: &rt,
+                    workspace_runtime,
                     epoch_at_start,
-                    &cancellation,
-                )
-                .await?
-                .map(|(previous, refreshed)| {
-                    verified = Some(refreshed);
-                    previous
+                    cancellation: &cancellation,
                 })
-            } else {
-                None
-            };
-            // An existing worktree may have been recorded with an alias in its parent path.
+                .await?;
+
             let scope_cwd = verified
                 .as_ref()
                 .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
-            let private_checkout = verified.as_ref().filter(|_| private_git);
-            if let Some(recovery) = resume_git
-                && (private_checkout
-                    .is_none_or(|checkout| checkout.checkout() != recovery.checkout)
-                    || (access.has_restrictions() && !recovery.scoped))
-            {
-                return Err(self.private_resume_error(
-                    recovery,
-                    "The previous turn's private checkout is unavailable.",
-                ));
-            }
-            let scratch = self.app_paths.data_dir.join("tmp");
-            let mut recovery_material = None;
-            #[cfg(target_os = "linux")]
-            let isolated_side_chat = side_parent.is_some()
-                && mh_acp::signal_scope::workers_scoped()
-                && fs_isolation
-                    .as_ref()
-                    .is_some_and(|policy| policy.read_only_workspace);
-            #[cfg(not(target_os = "linux"))]
-            let isolated_side_chat = false;
-            let protected_baseline = if let Some(recovery) =
-                resume_git.filter(|resume| resume.scoped)
-            {
-                let checkout = private_checkout.ok_or_else(|| {
-                    self.private_resume_error(
-                        recovery,
-                        "The original checkout could not be verified.",
-                    )
-                })?;
-                let retained = rt
-                    .retained_private_baselines
-                    .lock()
-                    .await
-                    .get(&recovery.baseline_id)
-                    .cloned();
-                if let Some(baseline) = retained
-                    && recovery.member_access == member.access
-                {
-                    Some(baseline)
-                } else if let Some(head) = &recovery.clean_head {
-                    Some(Arc::new(
-                        ScopedWorkspaceBaseline::from_clean_verified_checkout(
-                            checkout, head, &scratch,
-                        )
-                        .await
-                        .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?,
-                    ))
-                } else {
-                    return Err(self.private_resume_error(
-                        recovery,
-                        "The original rollback baseline or write scope is unavailable.",
-                    ));
-                }
-            } else if isolated_side_chat {
-                // Landlock and broker policy keep this checkout read-only from initialization onward.
-                None
-            } else if access.read_only && uses_integration {
-                // Concurrent readers must restore from the same pre-turn snapshot.
-                // A nested consult can use it without waiting for the caller's turn.
-                let mut shared = workspace_runtime.read_only_scope.lock().await;
-                if let Some(baseline) = shared.upgrade() {
-                    Some(baseline)
-                } else {
-                    let baseline =
-                        Arc::new(capture_scoped_workspace(scope_cwd, &access, &scratch).await?);
-                    *shared = Arc::downgrade(&baseline);
-                    Some(baseline)
-                }
-            } else if access.has_restrictions()
-                || (private_checkout.is_some() && resume_git.is_none())
-            {
-                let mut baseline = capture_scoped_workspace(scope_cwd, &access, &scratch).await?;
-                if visible_turn && access.has_restrictions() && private_checkout.is_some() {
-                    recovery_material = baseline.retain_recovery().await?;
-                }
-                Some(Arc::new(baseline))
-            } else {
-                None
-            };
-            let current_private_resume = private_checkout.map(|checkout| {
-                let mut recovery = resume_git.cloned().unwrap_or_else(|| PrivateTurnResume {
-                    stage_id: turn_id.clone(),
-                    baseline_id: turn_id.clone(),
-                    checkout: checkout.checkout().to_owned(),
-                    initially_dirty: protected_baseline
-                        .as_ref()
-                        .is_some_and(|baseline| baseline.initially_dirty()),
-                    scoped: access.has_restrictions(),
-                    member_access: member.access.clone(),
-                    clean_head: protected_baseline
-                        .as_ref()
-                        .and_then(|baseline| baseline.clean_head())
-                        .map(str::to_owned),
-                    recovery_material,
-                });
-                recovery.stage_id.clone_from(&turn_id);
-                recovery
-            });
-            let mut restored_branch = None;
-            let worker_git_stage = if let (Some(checkout), Some(policy)) =
-                (private_checkout, fs_isolation.as_mut())
-            {
-                let data = &self.app_paths.data_dir;
-                if let Some(recovery) = resume_git
-                    && interrupted_worker_branch(checkout, data, &recovery.stage_id)?
-                {
-                    self.supervisor
-                        .stop_member_for_git_recovery(session_id, &member.handle)
-                        .await?;
-                    restored_branch = restore_interrupted_worker_branch(
-                        checkout,
-                        data,
-                        session_id,
-                        &recovery.stage_id,
-                        !recovery.initially_dirty && !recovery.scoped && !uses_integration,
-                    )
-                    .await
-                    .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
-                }
-                let stage = WorkerGitStage::prepare_with_github_origin(
-                    checkout,
-                    &self.app_paths.data_dir,
-                    &turn_id,
-                    resume_git
-                        .filter(|_| restored_branch.is_none())
-                        .map(|recovery| recovery.stage_id.as_str()),
-                    policy.github.is_some(),
-                )
-                .await
-                .map_err(|error| match resume_git {
-                    Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
-                    None => SwitchError::Acp(error),
-                })?;
-                stage
-                    .configure_author(&member.handle, use_user_git_identity)
-                    .await
-                    .map_err(|error| match resume_git {
-                        Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
-                        None => SwitchError::Acp(error),
-                    })?;
-                policy.worker_git = Some(stage.launch_policy());
-                if let (Some(recovery), Some(baseline)) =
-                    (&current_private_resume, &protected_baseline)
-                    && visible_turn
-                    && recovery.scoped
-                {
-                    rt.retained_private_baselines
-                        .lock()
-                        .await
-                        .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
-                    rt.private_baseline_revision.fetch_add(1, Ordering::Release);
-                }
-                Some(stage)
-            } else {
-                None
-            };
-
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
             let has_mcp_bridge = !mcp_url.is_empty();
@@ -3825,154 +3227,34 @@ impl SwitchEngine {
                 rules,
             };
 
-            let launch = || async {
-                if preserve_fork {
-                    self.supervisor
-                        .resume_forked_member(spawn_spec.clone(), callbacks.clone())
-                        .await
-                } else {
-                    self.supervisor
-                        .get_or_spawn(spawn_spec.clone(), callbacks.clone())
-                        .await
-                }
-            };
             let pre_head_sha = if let Some(checkout) = &verified {
                 Some(checkout.head().to_owned())
             } else {
                 get_head_sha(&work_cwd).await
             };
             let workspace_ready_ms = workspace_start.elapsed().as_millis();
-            let launch_start = std::time::Instant::now();
-            let mut launched = launch().await;
-            for delay in [Duration::from_secs(1), Duration::from_secs(3)] {
-                let Err(error) = &launched else {
-                    break;
-                };
-                if !error.can_retry_startup()
-                    || tokio::time::Instant::now() + delay >= startup_deadline
-                {
-                    break;
-                }
-                callbacks
-                    .record_trajectory_event(
-                        &turn_id,
-                        TrajectoryEventKind::Thought,
-                        json!({
-                            "kind": "network", "text": "Retrying the harness connection.",
-                            "detail": error.to_string(),
-                        }),
-                    )
-                    .await;
-                tokio::select! {
-                    biased;
-                    _ = cancellation.changed() => { launched = Err(AcpError::Cancelled); break; }
-                    () = tokio::time::sleep(delay) => {}
-                }
-                launched = launch().await;
-            }
-            let managed = match launched {
-                Ok(m) => m,
-                Err(e) => {
-                    stream_listener
-                        .finish_failed_turn(&turn_id, &e, "startup")
-                        .await?;
-                    if matches!(e, AcpError::Cancelled) {
-                        return Err(SwitchError::Cancelled);
-                    }
-                    return Err(e.into());
-                }
-            };
-
-            tracing::debug!(adapter = %member.adapter_id, workspace_ready_ms, acp_ready_ms = launch_start.elapsed().as_millis(), "Harness startup timings");
-            *managed.active_turn_id.write().await = Some(turn_id.clone());
-
-            let adapter_pref = self
-                .store
-                .get_adapter_model_pref(&member.adapter_id)
-                .ok()
-                .flatten();
-            let wanted_model = task
-                .model
-                .as_deref()
-                .or(member.active_model.as_deref())
-                .or_else(|| {
-                    adapter_pref
-                        .as_ref()
-                        .and_then(|p| p.default_model.as_deref())
-                });
-            let wanted_model = if matches!(purpose, TurnPurpose::MemoryCuration)
-                && task.model.as_deref() == Some("harness_default")
-            {
-                None
-            } else {
-                wanted_model
-            };
-            let wanted_effort = match &purpose {
-                TurnPurpose::MemoryCuration => task.effort.as_deref(),
-                _ => task
-                    .effort
-                    .as_deref()
-                    .or(member.active_effort.as_deref())
-                    .or_else(|| {
-                        adapter_pref
-                            .as_ref()
-                            .and_then(|p| p.default_effort.as_deref())
-                    }),
-            };
-
-            let model_default_effort = if let Some(model) = wanted_model
-                && wanted_effort.is_none()
-            {
-                self.supervisor
-                    .model_default_effort(&member.adapter_id, model)
-                    .await
-            } else {
-                None
-            };
-            let configure = managed.client.apply_model_and_effort(
-                wanted_model,
-                wanted_effort,
-                model_default_effort.as_deref(),
-            );
-            let configure_limit = tokio::time::Instant::now() + Duration::from_secs(10);
-            let configured = tokio::select! {
-                biased;
-                _ = cancellation.changed() => Err(AcpError::Cancelled),
-                result = tokio::time::timeout_at(deadline.map_or(configure_limit, |end| end.min(configure_limit)), configure)
-                    => result.map_err(|_| AcpError::Timeout("Configuring the harness".into())),
-            };
-            let configured = configured.and_then(|configured| {
-                if matches!(purpose, TurnPurpose::MemoryCuration)
-                    && wanted_model.is_some()
-                    && configured.0.is_none()
-                {
-                    Err(AcpError::ModelUnavailable(
-                        "The harness did not accept the memory curation model.".into(),
-                    ))
-                } else {
-                    Ok(configured)
-                }
-            });
-            let (applied_model, applied_effort) = match configured {
-                Ok(configured) => configured,
-                Err(error) => {
-                    *managed.active_turn_id.write().await = None;
-                    self.supervisor
-                        .retire_member(session_id, &member.handle)
-                        .await;
-                    stream_listener
-                        .finish_failed_turn(&turn_id, &error, "configuration")
-                        .await?;
-                    if matches!(error, AcpError::Cancelled) {
-                        return Err(SwitchError::Cancelled);
-                    }
-                    return Err(error.into());
-                }
-            };
-
-            let (reported_model, reported_effort) = managed.client.current_model_and_effort().await;
-            let effective_model = reported_model.as_deref().or(applied_model.as_deref());
-            let effective_effort = reported_effort.as_deref().or(applied_effort.as_deref());
+            let ReadyAcpTurn {
+                family,
+                managed,
+                effective_model,
+                effective_effort,
+            } = self
+                .start_acp_turn(AcpTurnInput {
+                    spawn_spec: &spawn_spec,
+                    preserve_fork,
+                    startup_deadline,
+                    deadline,
+                    cancellation: &mut cancellation,
+                    stream_listener: &stream_listener,
+                    turn_id: &turn_id,
+                    member: &member,
+                    task: &task,
+                    purpose: &purpose,
+                    workspace_ready_ms,
+                })
+                .await?;
+            let effective_model = effective_model.as_deref();
+            let effective_effort = effective_effort.as_deref();
             if visible_turn
                 && handoffs.is_empty()
                 && (task.model.is_some() || task.effort.is_some())
@@ -4283,7 +3565,6 @@ impl SwitchEngine {
             if prompt_res.is_ok() && rt.turn_cancelled(&turn).await {
                 prompt_res = Err(AcpError::Cancelled);
             }
-            let family = TokenizerFamily::for_model(effective_model.or(wanted_model));
             drop(turn_role);
             *managed.active_turn_id.write().await = None;
             self.close_questions(session_id, Some(&turn_id)).await;
@@ -4728,7 +4009,9 @@ impl SwitchEngine {
                     let recovery_turn_id = if restored_during_turn {
                         turn_id.as_str()
                     } else {
-                        resume_git.map_or(turn_id.as_str(), |previous| previous.stage_id.as_str())
+                        context
+                            .private_git()
+                            .map_or(turn_id.as_str(), |previous| previous.stage_id.as_str())
                     };
                     if let Some(recovered) = off_branch.or(restored_branch) {
                         stream_listener.git_notice(
@@ -4830,33 +4113,6 @@ impl SwitchEngine {
                 }
             }
         })
-    }
-
-    async fn prepare_member_cwd(
-        &self,
-        session: &Session,
-        project_root: &Path,
-        member: &mut SessionMember,
-        is_orchestrator_context: bool,
-    ) -> Result<(PathBuf, Option<String>), SwitchError> {
-        if session.isolation_mode == IsolationMode::SharedCwd {
-            return Ok((project_root.to_path_buf(), None));
-        }
-
-        let int = self
-            .restore_integration_checkout(session, project_root)
-            .await?;
-
-        if is_orchestrator_context {
-            return Ok((int.1, Some(int.0)));
-        }
-
-        let m_wt = self
-            .ensure_executor_checkout(session, project_root, &int.0, &member.handle)
-            .await?;
-        member.worktree_branch = Some(m_wt.branch.clone());
-        member.worktree_path = Some(dunce::simplified(&m_wt.path).to_string_lossy().into_owned());
-        Ok((m_wt.path, Some(m_wt.branch)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6111,9 +5367,10 @@ mod reclamation_tests {
             &Default::default(),
         )
         .unwrap();
-        let baseline = capture_scoped_workspace(&root, &scope, &temp.path().join("scratch"))
-            .await
-            .unwrap();
+        let baseline =
+            mh_acp::worktree::capture_scoped_workspace(&root, &scope, &temp.path().join("scratch"))
+                .await
+                .unwrap();
         let runtime = engine.runtime(&session.id).await.unwrap();
         runtime
             .wait_for_graph

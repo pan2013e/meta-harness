@@ -291,7 +291,7 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "orchestrator_dispatch",
-            "description": "Configure executor model/reasoning effort and dispatch one or more tasks into executor worktrees.",
+            "description": "Dispatch tasks to executor worktrees. Each member's last direct user turn takes precedence over proposed model and effort in this chat.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

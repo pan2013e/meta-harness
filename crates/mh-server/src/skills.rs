@@ -15,7 +15,7 @@ use mh_core::{
 use mh_store::SkillStateRow;
 use mh_switch::{
     BUILTIN_META_HARNESS_DOCS_ID, SwitchError, project_skill_state_key,
-    read_skill_file_from_summary, reset_builtin_skill,
+    read_skill_file_from_summary,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -263,6 +263,12 @@ pub async fn update_skill_content(
             ),
         ));
     };
+    if existing.source == SkillSource::Builtin {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "Built-in skill files are read-only.",
+        ));
+    }
     if existing.source == SkillSource::Project {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
@@ -368,14 +374,11 @@ pub async fn patch_skill(
     Ok(Json(json!({ "skill": updated })))
 }
 
-pub async fn reset_skill_handler(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> ApiResult<Value> {
-    let _mutation = state.switch.skill_mutations.lock().await;
-    let skill = reset_builtin_skill(&state.switch.app_paths, &state.switch.store, &id)
-        .map_err(map_skill_switch_err)?;
-    Ok(Json(json!({ "skill": skill })))
+pub async fn reset_skill_handler() -> ApiResult<Value> {
+    Err(err_resp(
+        StatusCode::FORBIDDEN,
+        "Built-in skill files are read-only.",
+    ))
 }
 
 pub async fn delete_skill(
@@ -387,7 +390,7 @@ pub async fn delete_skill(
     if slug == BUILTIN_META_HARNESS_DOCS_ID {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
-            "The preinstalled Meta-Harness Docs skill can be disabled or reset, not uninstalled.",
+            "The preinstalled Meta-Harness Docs skill can be disabled in Settings.",
         ));
     }
 

@@ -137,6 +137,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const name = handle.replace(/^@+/, "");
     return catalogs[members.find((member) => member.handle === name)?.adapter_id ?? name];
   };
+  const orchestrator = useChatStore(state => state.activeSession?.orchestrator_member);
+  const replyHandle = message.sender_kind === "orchestrator" && message.sender_id === orchestrator
+    ? "orchestrator" : message.sender_id;
+  const dispatched = message.metadata.dispatched === true;
   const failedCheckCommit = useChatStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useChatStore((state) => {
@@ -507,6 +511,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                   <span>Orchestrator</span>
                 </span>
               )}
+              {message.sender_kind === "member" && (dispatched || message.sender_id === orchestrator) &&
+                <span className="text-xs text-ink-muted">{dispatched ? "Dispatched executor" : "Executor"}</span>}
               {model && (
                 <span className="text-xs text-ink-muted">
                   <ModelLabel catalog={modelCatalog(message.sender_id)} model={model} />
@@ -564,8 +570,15 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
                 <GitFork className="h-4 w-4" />
               </Button>}
-              {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${message.sender_id}`}
-                className={messageActionClass} onClick={() => onReply(message.sender_id)}>
+              {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${replyHandle}`}
+                className={messageActionClass} onClick={() => {
+                  onReply(replyHandle);
+                  if (dispatched || (message.sender_kind === "orchestrator" && replyHandle !== "orchestrator")) {
+                    const source = `@${message.sender_id} · #${message.seq}`;
+                    const excerpt = message.content.length > 600 ? message.content.slice(0, 600) + "…" : message.content;
+                    onQuote?.(message.session_id, `${source}\n${excerpt}`, source);
+                  }
+                }}>
                 <Reply className="h-4 w-4" />
               </Button>}
               {messageMenuButton}

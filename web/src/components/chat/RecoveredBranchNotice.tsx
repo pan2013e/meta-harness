@@ -11,8 +11,9 @@ export function RecoveredBranchNotice({ message, turn }: { message: ChatMessage;
   const [busy, setBusy] = useState(false);
   const canDecide = useChatStore(state =>
     message.metadata.forked_history !== true &&
-    state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
-    !state.messages.some(item => item.metadata.off_branch_decision_for === turn));
+    state.activeSession?.id === message.session_id && state.activeSession.archived_at == null);
+  const resolved = useChatStore(state => state.messages.some(item => item.metadata.off_branch_decision_for === turn));
+  if (resolved) return null;
   const decide = async (apply: boolean) => {
     if (apply && !await confirm({
       title: "Bring recovered changes into the session?",

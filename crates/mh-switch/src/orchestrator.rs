@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use mh_acp::QuotaTracker;
 use mh_core::{AppConfig, DiscoveredConfigOption, SessionMember};
-use mh_store::Store;
+use mh_store::{Store, StoreError};
 
 /// Builds a compact (<250-token) `<orchestrator_telemetry>` context header injected into
 /// Orchestrator turns so it can pick executor, model, and reasoning effort intelligently.
@@ -14,7 +14,12 @@ pub async fn build_orchestrator_telemetry_block(
     members: &[SessionMember],
     discovered_options: &[(String, Vec<DiscoveredConfigOption>)],
     user_query: &str,
-) -> String {
+) -> Result<String, StoreError> {
+    let direct = members
+        .first()
+        .map(|member| store.direct_settings(&member.session_id))
+        .transpose()?
+        .unwrap_or_default();
     let snapshots = quota.cached_snapshots(config).await;
     let jobs = project_id
         .and_then(|pid| store.recall_jobs(pid, Some(user_query), 5).ok())
@@ -27,13 +32,22 @@ pub async fn build_orchestrator_telemetry_block(
 
     out.push_str("  <members>\n");
     for m in members {
+        let selection = direct.get(&m.handle);
+        let (model, effort, source) = match selection {
+            Some(settings) => (
+                settings.model.as_deref(),
+                settings.effort.as_deref(),
+                " user_selected=true",
+            ),
+            None => (m.active_model.as_deref(), m.active_effort.as_deref(), ""),
+        };
         out.push_str(&format!(
-            "    - handle=@{} adapter={} available=true role={:?} model={} effort={}\n",
+            "    - handle=@{} adapter={} available=true role={:?} model={} effort={}{source}\n",
             m.handle,
             m.adapter_id,
             m.role,
-            m.active_model.as_deref().unwrap_or("default"),
-            m.active_effort.as_deref().unwrap_or("default"),
+            model.unwrap_or("default"),
+            effort.unwrap_or("default"),
         ));
     }
     out.push_str("  </members>\n");
@@ -110,14 +124,14 @@ pub async fn build_orchestrator_telemetry_block(
     out.push_str(
         "  <instructions>\n\
          For trivial questions or repo lookups, answer directly. \
-         For coding work, call `orchestrator_dispatch` choosing only members with available=true, with `model` and `effort` \
+         For coding work, call `orchestrator_dispatch` choosing only members with available=true, retaining the listed model and effort for user_selected=true. For other members choose `model` and `effort` \
          (`low` for simple edits, `medium` for features/tests, `high` for complex architecture/debugging; \
          avoid adapters with exhausted=true or remaining quota < 15%). \
          Use your own harness brand's executor member if it is the strongest fit.\n\
          </instructions>\n",
     );
     out.push_str("</orchestrator_telemetry>\n");
-    out
+    Ok(out)
 }
 
 pub fn build_conflict_escalation_prompt(

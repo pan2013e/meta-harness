@@ -38,6 +38,14 @@ impl SwitchEngine {
             SenderKind::Member
         };
 
+        // An orchestrator can delegate by direct handoff as well as by card.
+        // Explicit overrides in the current chain still take priority at launch.
+        let direct = if sender_kind == SenderKind::Orchestrator && !target_handles.is_empty() {
+            self.store.direct_settings(session_id)?
+        } else {
+            HashMap::new()
+        };
+
         let mut message = None;
         self.with_active_mcp_turn(session_id, caller, turn, || {
             message = Some(self.store.append_message(NewMessageParams {
@@ -68,9 +76,13 @@ impl SwitchEngine {
                 .map(|target| QueuedDispatch {
                     spec: DispatchTaskSpec {
                         access: Default::default(),
+                        model: direct
+                            .get(&target)
+                            .and_then(|settings| settings.model.clone()),
+                        effort: direct
+                            .get(&target)
+                            .and_then(|settings| settings.effort.clone()),
                         target,
-                        model: None,
-                        effort: None,
                         task_brief: String::new(),
                         mode: "parallel".into(),
                     },

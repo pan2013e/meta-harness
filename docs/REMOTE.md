@@ -203,23 +203,22 @@ docker compose --profile share up --no-build -d app share egress-proxy
 
 ### Per-account proxy, timezone, and locale
 
+Docker uses one profile per built-in harness at `profiles/<adapter-id>` under the Meta-Harness data directory. This is the former separate profile location. Docker overrides `profile_dir` for these harnesses and replaces the Antigravity `--gemini-dir` and `--app-data-dir` arguments with managed paths. Custom adapters using manual quotas keep their existing configuration. If you previously used the default CLI profile or a custom path, choose **Sign in** under **Settings → Harnesses**. Existing credentials stay in their original location.
+
 When managing separate provider accounts on one container (for example with Mihomo listeners on ports `7891`–`7893`), configure each adapter in `/home/node/.config/meta-harness/harnesses.toml` (or `--config`):
 
 ```toml
 [adapters.claude]
-profile_dir = "profiles/claude"
 outbound_proxy = "socks5h://egress-proxy:7891"
 timezone = "America/New_York"
 locale = "en_US.UTF-8"
 
 [adapters.codex]
-profile_dir = "profiles/codex"
 outbound_proxy = "socks5h://egress-proxy:7892"
 timezone = "America/Los_Angeles"
 locale = "en_US.UTF-8"
 
 [adapters.antigravity]
-profile_dir = "profiles/antigravity"
 outbound_proxy = "socks5h://egress-proxy:7893"
 timezone = "UTC"
 locale = "C.UTF-8"

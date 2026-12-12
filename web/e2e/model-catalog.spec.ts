@@ -61,9 +61,9 @@ test("updates only the requested ACP wrapper and rechecks its version", async ({
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  await dialog.getByRole("button", { name: "Harnesses & models" }).click();
-  const card = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Claude", exact: true }) });
-  await card.getByRole("button", { name: "Check CLI version" }).click();
+  await dialog.getByRole("button", { name: "About", exact: true }).click();
+  await dialog.getByRole("button", { name: "Check all CLIs and ACP wrappers" }).click();
+  const card = dialog.getByRole("heading", { name: "Claude", exact: true }).locator("..");
   await expect(card.getByText(/ACP wrapper · Installed 1.4.0/)).toBeVisible();
   await expect(card.getByRole("button", { name: "Upgrade CLI" })).toBeEnabled();
   await card.getByRole("button", { name: "Update ACP wrapper" }).click();

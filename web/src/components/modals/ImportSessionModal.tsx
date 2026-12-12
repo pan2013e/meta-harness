@@ -226,7 +226,7 @@ function ImportInspector({ row, projects, busy, onBusy, onValid, onImported }: {
         <input id="native-session-title" className="mh-input w-full" value={title} required disabled={busy}
           onChange={(event) => setTitle(event.currentTarget.value)} />
         <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-ink-muted">
-          <span>{roster[0].name}</span><span>{labels[row.profile]}</span><span>{row.message_count} messages</span>
+          <span>{roster[0].name}</span>{!remote && <span>{labels[row.profile]}</span>}<span>{row.message_count} messages</span>
           <span>{row.step_count} Turn Steps</span>
           {preview && <span className={preview.native_fork_available ? "text-pos" : "text-ink-muted"}>
             {preview.native_fork_available ? "Native fork available" : "Transcript copy (fresh context)"}

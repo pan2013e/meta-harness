@@ -1,3 +1,5 @@
+import { IconButton } from "../common/IconButton";
+import { X } from "lucide-react";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useRef, useState } from "react";
@@ -6,7 +8,7 @@ import { api, ApiError } from "../../api/client";
 import { copyPlainText } from "../../desktop";
 import type { GitHubLoginStatus, GitHubLoginTicket, GitHubSettings as Settings } from "../../types/api";
 import { useAppStore } from "../../store/useAppStore";
-import { Disclosure } from "../common/FormControls";
+import { Disclosure, Switch } from "../common/FormControls";
 import { HelpBubble } from "../common/HelpBubble";
 
 const DEVICE_URL = "https://github.com/login/device";
@@ -302,25 +304,13 @@ export function GitHubSettings() {
             )}
           </div>
           {remote && (
-            <button
-              type="button"
-              role="switch"
-              aria-label="Allow container agents to use GitHub"
-              aria-checked={agentAccessEnabled}
-              aria-describedby={scope}
+            <Switch
+              ariaLabel="Allow container agents to use GitHub"
+              checked={agentAccessEnabled}
+              ariaDescribedBy={scope}
               disabled={locked || !settings?.agents.available || settings.agents.revocation_pending || (!connected && !agentAccessEnabled)}
-              onClick={() => { setNotice(""); setConfirmation(agentAccessEnabled ? "disable" : "enable"); }}
-              className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-md transition-colors disabled:opacity-45 ${
-                agentAccessEnabled ? "bg-brand hover:bg-brand-hover" : "bg-line-strong hover:bg-ink-muted/60"
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
-                  agentAccessEnabled ? "translate-x-[16px]" : "translate-x-[2px]"
-                }`}
-              />
-            </button>
+              onChange={() => { setNotice(""); setConfirmation(agentAccessEnabled ? "disable" : "enable"); }}
+            />
           )}
         </div>
         {remote && (confirmation === "enable" || confirmation === "disable") && (
@@ -374,12 +364,14 @@ export function GitHubSettings() {
     {notice && (
       <p role="status" className="flex items-center gap-2 rounded-lg border border-pos/30 bg-pos-soft/60 px-3 py-2 text-xs text-pos">
         <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <span>{notice}</span>
+        <span className="flex-1">{notice}</span>
+        <IconButton icon={X} label="Dismiss GitHub notice" onClick={() => setNotice("")} />
       </p>
     )}
     {error && (
       <p role="alert" className="break-words rounded-lg border border-neg/30 bg-neg-soft/60 px-3 py-2 text-xs text-neg">
         {error}
+        <IconButton icon={X} label="Dismiss GitHub error" onClick={() => setError("")} />
       </p>
     )}
   </div>;

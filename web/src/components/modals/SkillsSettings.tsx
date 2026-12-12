@@ -19,7 +19,6 @@ import {
   GitBranch,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Trash2,
 } from "lucide-react";
@@ -206,19 +205,6 @@ export function SkillsSettings() {
     });
   };
 
-  const handleResetBuiltin = async (id: string) => {
-    await runAction(async () => {
-      const res = await api.resetSkill(id);
-      await refreshSkills();
-      if (expandedId === id) {
-        const refreshed = await api.getSkillDetail(id, { projectId: activeProjectId });
-        setDetail(refreshed.detail);
-        setDraftContent(refreshed.detail.content);
-      }
-      notifyInApp(`Restored /${res.skill.id} to built-in version.`, "success");
-    });
-  };
-
   const handleUninstall = async (id: string) => {
     await runAction(async () => {
       try {
@@ -285,11 +271,11 @@ export function SkillsSettings() {
               key={`${skill.source}:${skill.id}`}
               className="settings-card space-y-2"
             >
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-semibold text-sm text-ink">{skill.name}</h3>
-                    <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-xs font-semibold text-skill">
+                    <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-xs font-semibold text-skill [overflow-wrap:anywhere]">
                       /{skill.id}
                     </span>
                     <span className={`rounded-sm border px-2 py-0.2 text-2xs font-medium ${badge.cls}`}>
@@ -307,7 +293,7 @@ export function SkillsSettings() {
                       {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
                     </span>
                     {skill.origin && skill.origin !== "embedded" && (
-                      <Tooltip asChild text={skill.origin}><span className="truncate max-w-sm select-text font-mono" >
+                      <Tooltip asChild text={skill.origin}><span className="min-w-0 max-w-full truncate select-text font-mono" >
                         {skill.origin}
                       </span></Tooltip>
                     )}
@@ -341,18 +327,7 @@ export function SkillsSettings() {
                 <div className="flex items-center gap-2">
                   {skill.source === "git" && skill.origin && <Button size="sm" type="button" className={actionClass} disabled={busy}
                     onClick={() => void checkGitUpdate(skill.id)}>Check for updates</Button>}
-                  {skill.source === "builtin" && skill.builtin_modified && (
-                    <Button size="sm"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleResetBuiltin(skill.id)}
-                      className="inline-flex items-center gap-1 rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      <span>Reset to built-in</span>
-                    </Button>
-                  )}
-
+                  {skill.source === "builtin" && <span className="text-xs text-ink-muted">Read-only</span>}
                   {canDelete &&
                     (confirmUninstallId === skill.id ? (
                       <div className="inline-flex items-center gap-1.5">
@@ -424,12 +399,12 @@ export function SkillsSettings() {
                       <textarea
                         aria-label={detail.file_path}
                         rows={11}
-                        readOnly={isProject || busy}
+                        readOnly={!canDelete || busy}
                         {...technicalInput} value={draftContent}
                         onChange={(e) => setDraftContent(e.target.value)}
                         className="w-full rounded-md border border-line bg-app p-2.5 font-mono text-xs text-ink leading-relaxed focus:outline-none focus:border-brand"
                       />
-                      {!isProject && (
+                      {canDelete && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate select-text font-mono text-2xs text-ink-muted">
                             {detail.skill.skill_dir}/{detail.file_path}

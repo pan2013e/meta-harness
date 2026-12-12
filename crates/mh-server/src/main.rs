@@ -362,6 +362,7 @@ async fn run(
         mh_acp::signal_scope::enable_for_workers().context(
             "Remote worker signal isolation requires Linux Landlock ABI 6+ (Linux 6.12+), enabled and permitted by the container runtime"
         )?;
+        mh_server::harness_jobs::container_profiles(&mut cfg, &paths.data_dir)?;
         remote_root = Some(root);
     }
     let open_browser = remote_root.is_none()

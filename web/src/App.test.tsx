@@ -22,7 +22,7 @@ import { MemoryModal } from "./components/modals/MemoryModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { SharedAntigravityUsage } from "./components/modals/SharedAntigravityUsage";
-import { HarnessMaintenance } from "./components/modals/HarnessMaintenance";
+import { HarnessMaintenance, HarnessUpdates } from "./components/modals/HarnessMaintenance";
 import { AboutUpdates } from "./components/modals/AboutUpdates";
 import { NetworkSettings } from "./components/modals/NetworkSettings";
 import { SettingsBackup } from "./components/modals/SettingsBackup";
@@ -33,9 +33,9 @@ import { cleanWorktreePath, groupTrajectoryEvents } from "./components/drawer/tr
 import { TrajectoryRow } from "./components/drawer/TrajectoryRow";
 import { terminalDirectory } from "./components/chat/terminalPaths";
 import { api, WsHubClient } from "./api/client";
-import { composerDraftKey, useAppStore } from "./store/useAppStore";
+import { composerDraftKey, createAppStore, useAppStore } from "./store/useAppStore";
 import { notifyInApp, useInAppNotifications } from "./inAppNotifications";
-import type { ChatMessage, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
+import type { ChatMessage, HarnessOperation, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
 
 const testSession: Session = {
   id: "test-chat", title: "Test chat", project_id: null, isolation_mode: "shared_cwd",
@@ -153,6 +153,38 @@ it("offers browser and device-code sign-in from one Codex control", async () => 
   expect(screen.getByRole("button", { name: "Sign in with browser" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Use device code" }));
   await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
+});
+
+it("keeps a running CLI upgrade cancellable after a failed check and reopening updates", async () => {
+  useAppStore.setState({ probes: [{
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [],
+  }] });
+  let operation: HarnessOperation | null = null;
+  vi.spyOn(api, "harnessOperation").mockImplementation(async () => ({ operation }));
+  vi.spyOn(api, "checkHarnessVersion")
+    .mockResolvedValueOnce({ version: { installed: "1.0.0", published: "2.0.0", can_upgrade: true, can_sign_in: false } })
+    .mockRejectedValue(new Error("This harness is undergoing maintenance."));
+  vi.spyOn(api, "startHarnessOperation").mockImplementation(async () => {
+    operation = { kind: "upgrade", status: "running", output: "Updating CLI", accepts_input: false };
+    return { operation };
+  });
+  const cancel = vi.spyOn(api, "cancelHarnessOperation").mockResolvedValue({ cancelled: true });
+
+  const { unmount } = render(<HarnessUpdates />);
+  const check = () => fireEvent.click(screen.getByRole("button", { name: "Check all CLIs and ACP wrappers" }));
+  check();
+  fireEvent.click(await screen.findByRole("button", { name: "Upgrade CLI" }));
+  await screen.findByText("CLI upgrade · running");
+  check();
+  await screen.findByText("Version check failed");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled).toBe(false);
+
+  unmount();
+  render(<HarnessUpdates />);
+  expect(await screen.findByText("CLI upgrade · running")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith("codex"));
 });
 
 it("requires a detected sign-in in the Docker composer", () => {
@@ -285,11 +317,11 @@ it("opens the mention picker before the shared sign-in refresh completes", async
   selection?.addRange(range);
   fireEvent.input(editor);
 
-  expect(screen.getByRole("button", { name: /@codex/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^@codex/ })).toBeTruthy();
   const refreshing = useAppStore.getState().refreshHarnessProbes();
   await act(async () => { finish(); await refreshing; });
   expect(probe).toHaveBeenCalledOnce();
-  expect(screen.getByRole("button", { name: /@codex/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^@codex/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /@claude/ })).toBeNull();
 });
 
@@ -1089,14 +1121,46 @@ it("retries a failed welcome-screen send in the same session", async () => {
       sender_kind: "user", sender_id: "user", recipients: [], kind: "text", content: "Hello",
       turn_id: null, metadata: {}, created_at: 0,
     } });
-  const { sendMessage } = useAppStore.getState();
+  const { sendMessage, updateComposerDraft } = useAppStore.getState();
+  const settings = { orchestrator_member: "claude", confirm_before_dispatch: true, permission_policy: "require_approval" as const };
+  const patch = vi.spyOn(api, "patchSession").mockResolvedValue({ session });
+  updateComposerDraft("welcome:", () => ({ settings }));
+  expect(create).not.toHaveBeenCalled();
+  expect(patch).not.toHaveBeenCalled();
   await expect(sendMessage("Hello")).rejects.toThrow("Connection lost");
   expect(selectSession).not.toHaveBeenCalled();
   expect(useAppStore.getState().sessions).toEqual([]);
   await sendMessage("Hello");
   expect(create).toHaveBeenCalledTimes(1);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining(settings));
+  expect(patch).toHaveBeenCalledExactlyOnceWith(session.id, settings);
+  expect(useAppStore.getState().composerDrafts["welcome:"]?.settings).toBeUndefined();
   expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
   expect(selectSession).toHaveBeenCalledExactlyOnceWith(session.id);
+});
+
+it.each([undefined, 4])("applies the hop limit %s on first-send retry", async (maxHops) => {
+  const session = { ...testSession, max_hops: 11 };
+  const store = createAppStore();
+  store.setState({ selectSession: vi.fn().mockResolvedValue(undefined) });
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [] });
+  const patch = vi.spyOn(api, "patchSession").mockImplementation(async (_id, settings) => ({
+    session: { ...session, max_hops: settings.max_hops ?? 2 },
+  }));
+  const post = vi.spyOn(api, "postMessage")
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValueOnce({ message: { ...cachedChatMessage, session_id: session.id } });
+  const { sendMessage, updateComposerDraft } = store.getState();
+  const key = composerDraftKey(undefined, null);
+  updateComposerDraft(key, () => ({ settings: { max_hops: 2 } }));
+  await expect(sendMessage("Hello")).rejects.toThrow("Connection lost");
+  expect(patch).toHaveBeenNthCalledWith(1, session.id, { max_hops: 2 });
+
+  updateComposerDraft(key, () => ({ settings: { max_hops: maxHops } }));
+  await sendMessage("Hello");
+  expect(create).toHaveBeenCalledOnce();
+  expect(patch).toHaveBeenNthCalledWith(2, session.id, { max_hops: maxHops ?? 11 });
+  expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
 });
 
 it("keeps a new session draft across tab switches without creating a sidebar entry", async () => {
@@ -1203,12 +1267,19 @@ it("shows a pending first message during workspace setup and restores a failed d
   const editor = screen.getByRole("textbox", { name: "Message group chat" });
   editor.textContent = "First prompt";
   fireEvent.input(editor);
+  const policy = screen.getByRole<HTMLButtonElement>("button", { name: "Approve for me, permission policy" });
+  fireEvent.click(policy);
+  const requireApproval = screen.getByRole<HTMLButtonElement>("button", { name: /^Require approval/ });
+  expect(requireApproval.disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(screen.getByText("Preparing workspace…")).toBeTruthy();
   expect(screen.getByText("First prompt")).toBeTruthy();
+  expect(policy.disabled).toBe(true);
+  expect(requireApproval.disabled).toBe(true);
   expect(post).not.toHaveBeenCalled();
   await act(async () => fail(new Error("Workspace creation failed")));
   expect(screen.queryByText("Preparing workspace…")).toBeNull();
+  expect(policy.disabled).toBe(false);
   expect(serializeMentionDom(editor)).toBe("First prompt");
 });
 
@@ -3047,14 +3118,9 @@ describe("UI primitives", () => {
       }],
     } });
     render(<Composer />);
-    fireEvent.click(screen.getByRole("button", { name: /^Context \d+% left/ }));
-    expect(await screen.findByText("17k / 475k")).toBeTruthy();
-    expect(screen.getByText("System & Persona")).toBeTruthy();
-    expect(screen.getByText("Meta-Harness")).toBeTruthy();
-    expect(screen.getByText("Unattributed harness context")).toBeTruthy();
-    expect(screen.queryByText(/Category estimates use visible context/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Help for Context usage" }));
-    expect(screen.getByText("Category estimates use visible context. The harness reports the total and window.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Context usage for .*4% used · 17k \/ 475k/ }));
+    expect(await screen.findByText(/Context usage · @/)).toBeTruthy();
+    expect(screen.queryByText("Unattributed harness context")).toBeNull();
   });
 
   it("follows mentions in the model menu and keeps effort overrides scoped to the recipient", async () => {
@@ -3746,7 +3812,7 @@ describe("UI primitives", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Inspect files" }));
     fireEvent.click(screen.getByRole("button", { name: "references/usage-and-workflows.md" }));
-    await screen.findByDisplayValue("# Usage and workflows");
+    expect((await screen.findByDisplayValue("# Usage and workflows") as HTMLTextAreaElement).readOnly).toBe(true);
     await act(async () => {
       finishSkillFile({ detail: { skill: builtinSkill, file_path: "SKILL.md", content: "# Meta-Harness Docs" } });
       await slowFile;
@@ -4021,7 +4087,7 @@ it("keeps project Files accessible when a local project has no active chats", as
   );
 });
 
-it("displays remaining subscription quota in the composer ring and drops to 0% on 429 cooldown", () => {
+it("keeps subscription quota out of the composer even during cooldown", () => {
   const codex = {
     adapter_id: "codex",
     display_name: "Codex",
@@ -4051,9 +4117,7 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
     },
   });
   const { rerender } = render(<Composer />);
-  const quotaButton = screen.getByRole("button", { name: /^Quota 78% left, subscription usage$/ });
-  expect(within(quotaButton).getByText("Quota 78% left")).toBeTruthy();
-
+  expect(screen.queryByRole("button", { name: /subscription usage/ })).toBeNull();
   useAppStore.setState({
     quotas: {
       codex: {
@@ -4072,8 +4136,7 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
     },
   });
   rerender(<Composer />);
-  const cooldownButton = screen.getByRole("button", { name: /^Quota 0% left, subscription usage$/ });
-  expect(within(cooldownButton).getByText("Quota 0% left")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /subscription usage/ })).toBeNull();
 });
 
 it("lets users choose which dark theme Follow system resolves to", () => {

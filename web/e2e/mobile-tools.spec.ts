@@ -172,3 +172,32 @@ test("dismisses touch help without releasing the control and keeps hover help ac
     await expect(help).toBeHidden();
   }
 });
+
+test("keeps the header and composer usable after resizing back to portrait", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("banner").getByRole("button", { name: "Orchestrator @codex" })).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const menu = page.getByRole("button", { name: "Workspace actions", exact: true });
+  if (hasTouch) await menu.tap(); else await menu.click();
+  await expect(page.getByRole("region", { name: "Workspace actions menu" })).toBeVisible();
+  await menu.click();
+  await page.getByRole("button", { name: /permission policy/ }).click();
+  await expect(page.getByText("Approval mode", { exact: true })).toBeVisible();
+  await page.mouse.click(12, 100);
+  await page.getByRole("button", { name: /Context usage for/ }).click();
+  await expect(page.getByText(/Context usage · @/)).toBeVisible();
+  await page.setViewportSize(size);
+});
+
+test("switches orchestrator from the workspace header", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const header = page.getByRole("banner");
+  const actions = header.getByRole("button", { name: "Workspace actions" });
+  if (await actions.isVisible()) await actions.click();
+  await header.getByRole("button", { name: "Orchestrator @codex", exact: true }).click();
+  await page.getByRole("menuitem", { name: "@claude", exact: true }).click();
+  await expect(header.getByRole("button", { name: "Orchestrator @claude", exact: true })).toBeVisible();
+});

@@ -364,7 +364,7 @@ export function Switch({
         disabled={disabled}
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
-        onChange={(event) => onChange(event.currentTarget.checked)}
+        onChange={(event) => { if (!disabled) onChange(event.currentTarget.checked); }}
         className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer appearance-none rounded-full opacity-0 disabled:cursor-not-allowed"
       />
       <span

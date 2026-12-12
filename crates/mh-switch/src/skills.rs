@@ -39,7 +39,7 @@ pub const BUILTIN_META_HARNESS_DOCS_FILES: &[(&str, &str)] = &[
 ];
 
 /// Materializes and upgrades the embedded `meta-harness-docs` skill inside `<data_dir>/skills/`
-/// without overwriting user-edited content or disabling user preferences.
+/// while keeping a backup of the previous tree and preserving the enabled preference.
 pub fn ensure_builtin_skills(paths: &AppPaths, store: &Store) {
     if let Err(err) = ensure_builtin_skills_inner(paths, store) {
         warn!("failed to synchronize built-in skills: {err}");
@@ -50,86 +50,50 @@ fn ensure_builtin_skills_inner(paths: &AppPaths, store: &Store) -> Result<(), Sw
     let embedded_hash = compute_skill_tree_hash(BUILTIN_META_HARNESS_DOCS_FILES);
     let skill_dir = builtin_skill_dir(paths)?;
     let state = store.get_skill_state(BUILTIN_META_HARNESS_DOCS_ID)?;
-    let now = chrono::Utc::now().timestamp_millis();
-
-    if !skill_dir.join("SKILL.md").is_file() {
-        write_embedded_skill_files(&skill_dir, BUILTIN_META_HARNESS_DOCS_FILES)?;
-        store.upsert_skill_state(&SkillStateRow {
-            state_key: BUILTIN_META_HARNESS_DOCS_ID.into(),
-            source: SkillSource::Builtin,
-            origin: Some("embedded".into()),
-            enabled: state.as_ref().is_none_or(|s| s.enabled),
-            builtin_hash: Some(embedded_hash),
-            updated_at: now,
-        })?;
-        return Ok(());
+    if disk_skill_tree_hash(&skill_dir).as_deref() != Some(embedded_hash.as_str()) {
+        install_builtin_skill(&skill_dir)?;
     }
-
-    let disk_hash = disk_skill_tree_hash(&skill_dir);
-    let should_auto_upgrade = match (&state, &disk_hash) {
-        (Some(row), Some(on_disk)) => {
-            row.builtin_hash.as_deref() == Some(on_disk.as_str()) && on_disk != &embedded_hash
-        }
-        _ => false,
-    };
-
-    if should_auto_upgrade {
-        write_embedded_skill_files(&skill_dir, BUILTIN_META_HARNESS_DOCS_FILES)?;
+    if state.as_ref().and_then(|row| row.builtin_hash.as_deref()) != Some(embedded_hash.as_str()) {
         store.upsert_skill_state(&SkillStateRow {
             state_key: BUILTIN_META_HARNESS_DOCS_ID.into(),
             source: SkillSource::Builtin,
             origin: Some("embedded".into()),
-            enabled: state.as_ref().is_none_or(|s| s.enabled),
+            enabled: state.as_ref().is_none_or(|row| row.enabled),
             builtin_hash: Some(embedded_hash),
-            updated_at: now,
-        })?;
-    } else if state.is_none() {
-        store.upsert_skill_state(&SkillStateRow {
-            state_key: BUILTIN_META_HARNESS_DOCS_ID.into(),
-            source: SkillSource::Builtin,
-            origin: Some("embedded".into()),
-            enabled: true,
-            builtin_hash: Some(embedded_hash),
-            updated_at: now,
+            updated_at: chrono::Utc::now().timestamp_millis(),
         })?;
     }
 
     Ok(())
 }
 
-/// Restores a built-in skill directory cleanly to its embedded binary contents.
-pub fn reset_builtin_skill(
-    paths: &AppPaths,
-    store: &Store,
-    skill_id: &str,
-) -> Result<SkillSummary, SwitchError> {
-    if !skill_id.eq_ignore_ascii_case(BUILTIN_META_HARNESS_DOCS_ID) {
-        return Err(SwitchError::NotFound(format!(
-            "unknown built-in skill: {skill_id}"
-        )));
-    }
-    let skill_dir = builtin_skill_dir(paths)?;
-    if skill_dir.exists() {
-        std::fs::remove_dir_all(&skill_dir)?;
-    }
-    write_embedded_skill_files(&skill_dir, BUILTIN_META_HARNESS_DOCS_FILES)?;
-    let embedded_hash = compute_skill_tree_hash(BUILTIN_META_HARNESS_DOCS_FILES);
-    let existing_enabled = store
-        .get_skill_state(BUILTIN_META_HARNESS_DOCS_ID)?
-        .is_none_or(|row| row.enabled);
-    store.upsert_skill_state(&SkillStateRow {
-        state_key: BUILTIN_META_HARNESS_DOCS_ID.into(),
-        source: SkillSource::Builtin,
-        origin: Some("embedded".into()),
-        enabled: existing_enabled,
-        builtin_hash: Some(embedded_hash),
-        updated_at: chrono::Utc::now().timestamp_millis(),
-    })?;
+fn install_builtin_skill(skill_dir: &Path) -> std::io::Result<()> {
+    let staging = tempfile::Builder::new()
+        .prefix(".meta-harness-docs-backup-")
+        .tempdir_in(skill_dir.parent().expect("built-in skill root"))?;
+    let replacement = staging.path().join("bundled");
+    write_embedded_skill_files(&replacement, BUILTIN_META_HARNESS_DOCS_FILES)?;
 
-    let all = list_skills_with_roots(paths, store, None, None)?;
-    all.into_iter()
-        .find(|s| s.id == BUILTIN_META_HARNESS_DOCS_ID)
-        .ok_or_else(|| SwitchError::NotFound("meta-harness-docs missing after reset".into()))
+    // Move the prior tree as a unit, including files omitted by the skill scanner.
+    let backup = staging.path().join(BUILTIN_META_HARNESS_DOCS_ID);
+    let had_previous = match std::fs::rename(skill_dir, &backup) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    if let Err(error) = std::fs::rename(&replacement, skill_dir) {
+        if had_previous && let Err(restore_error) = std::fs::rename(&backup, skill_dir) {
+            let _ = staging.keep();
+            warn!(path = %backup.display(), %restore_error, "Built-in skill backup retained after failed installation");
+        }
+        return Err(error);
+    }
+    if had_previous {
+        let _ = staging.keep();
+        tracing::info!(path = %backup.display(), "Backed up previous built-in skill files");
+    }
+
+    Ok(())
 }
 
 fn builtin_skill_dir(paths: &AppPaths) -> Result<PathBuf, SwitchError> {
@@ -516,13 +480,75 @@ pub fn session_skill_read_roots(skills: &[SkillSummary]) -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     #[test]
+    fn startup_reinstalls_the_bundled_skill_and_preserves_the_edited_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            workspaces_dir: tmp.path().join("workspaces"),
+        };
+        let store = Store::open_in_memory().unwrap();
+        ensure_builtin_skills_inner(&paths, &store).unwrap();
+        store
+            .set_skill_enabled(
+                BUILTIN_META_HARNESS_DOCS_ID,
+                SkillSource::Builtin,
+                None,
+                false,
+            )
+            .unwrap();
+        let active = builtin_skill_dir(&paths).unwrap();
+        let variant = "# Local edits\n\nUser guide.\n";
+        let removed = BUILTIN_META_HARNESS_DOCS_FILES[1].0;
+        std::fs::write(active.join("SKILL.md"), variant).unwrap();
+        std::fs::write(active.join(".notes"), [0, 255]).unwrap();
+        std::fs::remove_file(active.join(removed)).unwrap();
+
+        ensure_builtin_skills_inner(&paths, &store).unwrap();
+        ensure_builtin_skills_inner(&paths, &store).unwrap();
+
+        let siblings = std::fs::read_dir(paths.skills_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".meta-harness-docs-backup-")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(siblings.len(), 1);
+        let backup = siblings[0].join(BUILTIN_META_HARNESS_DOCS_ID);
+        assert_eq!(
+            std::fs::read_to_string(backup.join("SKILL.md")).unwrap(),
+            variant
+        );
+        assert_eq!(std::fs::read(backup.join(".notes")).unwrap(), [0, 255]);
+        assert!(!backup.join(removed).exists());
+        assert!(!active.join(".notes").exists());
+        for (path, content) in BUILTIN_META_HARNESS_DOCS_FILES {
+            assert_eq!(
+                std::fs::read_to_string(active.join(path)).unwrap(),
+                *content
+            );
+        }
+        let listed = list_skills_with_roots(&paths, &store, None, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, BUILTIN_META_HARNESS_DOCS_ID);
+        assert!(!listed[0].enabled);
+        assert!(!listed[0].builtin_modified);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn skill_discovery_stays_inside_the_configured_roots() {
+        use std::os::unix::fs::symlink;
+
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
         let outside = tmp.path().join("elsewhere");

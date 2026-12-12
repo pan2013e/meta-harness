@@ -41,18 +41,18 @@ describe("GitHub settings", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Apply Git HTTPS helpers" })); });
     expect(setup).toHaveBeenCalledOnce();
 
-    const access = screen.getByRole("switch", { name: "Allow container agents to use GitHub" });
-    expect(access.getAttribute("aria-checked")).toBe("false");
+    const access = screen.getByRole<HTMLInputElement>("switch", { name: "Allow container agents to use GitHub" });
+    expect(access.checked).toBe(false);
     fireEvent.click(access);
     expect(toggle).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Enable agent access" })); });
     expect(toggle).toHaveBeenCalledWith(true);
-    expect(access.getAttribute("aria-checked")).toBe("true");
+    expect(access.checked).toBe(true);
 
     fireEvent.click(access);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Turn off agent access" })); });
     expect(toggle).toHaveBeenLastCalledWith(false);
-    expect(access.getAttribute("aria-checked")).toBe("false");
+    expect(access.checked).toBe(false);
     expect((access as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Waiting for existing agent services to stop/)).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
@@ -117,7 +117,7 @@ describe("GitHub settings", () => {
     let deliver!: (value: typeof ticket) => void;
     vi.spyOn(api, "startGithubLogin").mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
     const first = render(<GitHubSettings />);
-    const access = screen.getByRole<HTMLButtonElement>("switch", { name: "Allow container agents to use GitHub" });
+    const access = screen.getByRole<HTMLInputElement>("switch", { name: "Allow container agents to use GitHub" });
     expect(access.disabled).toBe(true);
     fireEvent.click(access);
     expect(screen.queryByRole("button", { name: "Enable agent access" })).toBeNull();

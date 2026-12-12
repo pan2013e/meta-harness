@@ -61,6 +61,13 @@ pub(super) struct PromptOverhead {
     pub(super) telemetry: String,
 }
 
+pub(super) type ComposedPrompt = (
+    String,
+    Vec<SkillSummary>,
+    PromptOverhead,
+    Vec<(String, i64)>,
+);
+
 fn turn_instructions(
     handle: &str,
     is_orchestrator: bool,
@@ -115,12 +122,7 @@ impl SwitchEngine {
         task_brief: &str,
         purpose: &TurnPurpose,
         scope: PromptScope<'_>,
-    ) -> (
-        String,
-        Vec<SkillSummary>,
-        PromptOverhead,
-        Vec<(String, i64)>,
-    ) {
+    ) -> Result<ComposedPrompt, mh_store::StoreError> {
         let mut buf = turn_instructions(
             &member.handle,
             purpose.is_orchestrator_turn(),
@@ -135,7 +137,7 @@ impl SwitchEngine {
             buf.push_str(&member.persona_prompt);
             buf.push('\n');
             buf.push_str(task_brief);
-            return (
+            return Ok((
                 buf,
                 Vec::new(),
                 PromptOverhead {
@@ -143,7 +145,7 @@ impl SwitchEngine {
                     telemetry: String::new(),
                 },
                 Vec::new(),
-            );
+            ));
         }
         if let Some(parent) = &session.side_chat_parent_id {
             buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
@@ -182,6 +184,9 @@ impl SwitchEngine {
             && !matches!(purpose, TurnPurpose::MemoryCuration)
         {
             buf.push_str("Use chat_send_message to wake a peer for a handoff, or peer_consult when you need a synchronous answer; @handles in final replies are displayed only. Use call_mcp_tool with ServerName meta-harness-switch and ToolName chat_send_message if needed. Recheck after a prior tool error and report a failed delivery explicitly.\n");
+        }
+        if member.adapter_id == "antigravity" && matches!(purpose, TurnPurpose::MemoryCuration) {
+            buf.push_str("<meta_harness_context>For memory tools use call_mcp_tool with ServerName meta-harness-switch and ToolName memory_curate_job to save the supplied source turn. Pass the exact turn_id and member_handle from the request in Arguments. Verify the tool result before reporting success. If there is no durable information, reply only SKIP.</meta_harness_context>\n");
         }
         let mut activated_summaries = Vec::new();
 
@@ -274,7 +279,7 @@ impl SwitchEngine {
         match purpose {
             TurnPurpose::OrchestratorTriage => {
                 let cfg = self.config.read().await.clone();
-                let mut members = self.store.list_members(&session.id).unwrap_or_default();
+                let mut members = self.store.list_members(&session.id)?;
                 let available = self.available_members(&members).await;
                 members.retain(|member| available.contains(&member.handle));
                 let mut opts = Vec::new();
@@ -294,7 +299,7 @@ impl SwitchEngine {
                     &opts,
                     task_brief,
                 )
-                .await;
+                .await?;
                 buf.push_str(&telemetry);
                 accounting.telemetry = telemetry;
                 buf.push_str(task_brief);
@@ -316,6 +321,6 @@ impl SwitchEngine {
             }
         }
 
-        (buf, activated_summaries, accounting, whiteboard_cursors)
+        Ok((buf, activated_summaries, accounting, whiteboard_cursors))
     }
 }

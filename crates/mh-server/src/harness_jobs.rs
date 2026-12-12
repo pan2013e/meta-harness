@@ -74,6 +74,26 @@ pub(crate) fn managed_profile(data_dir: &Path, id: &str) -> Option<PathBuf> {
     .then(|| data_dir.join("profiles").join(id))
 }
 
+pub fn container_profiles(config: &mut AppConfig, data_dir: &Path) -> std::io::Result<()> {
+    for (id, adapter) in &mut config.adapters {
+        if !matches!(
+            adapter.quota_provider.as_str(),
+            "codex_local" | "claude_local" | "google_local"
+        ) {
+            continue;
+        }
+        let path = managed_profile(data_dir, id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid harness profile name",
+            )
+        })?;
+        std::fs::create_dir_all(&path)?;
+        mh_acp::set_container_profile(adapter, path);
+    }
+    Ok(())
+}
+
 pub fn restore_profiles(config: &mut AppConfig, data_dir: &Path) {
     for (id, adapter) in &mut config.adapters {
         if adapter.profile_dir.is_none()
@@ -109,6 +129,12 @@ pub async fn select_profile(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<SelectProfile>,
 ) -> ApiResult<Value> {
+    if state.auth.workspace_root.is_some() {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Container profiles are managed automatically.",
+        ));
+    }
     let current = state
         .switch
         .config
@@ -288,7 +314,7 @@ pub async fn start(
     let adapter_env = mh_acp::adapter_network_and_identity_env(&adapter);
     let command = match request.kind {
         Operation::SignIn => {
-            if adapter.profile_dir.is_none() {
+            if state.auth.workspace_root.is_some() || adapter.profile_dir.is_none() {
                 let profile =
                     managed_profile(&state.switch.app_paths.data_dir, &id).ok_or_else(|| {
                         error(StatusCode::BAD_REQUEST, "Invalid harness profile name")
@@ -583,7 +609,7 @@ async fn run_operation(
             Ok(()) => {
                 job.snapshot.status = "completed";
                 if kind == Operation::SignIn {
-                    "Signed in to the separate profile.".into()
+                    "Sign-in completed.".into()
                 } else {
                     "Upgrade command completed.".into()
                 }
@@ -870,5 +896,27 @@ mod tests {
         assert_eq!(cfg.adapters["claude"].profile_dir.as_ref(), Some(&explicit));
         assert_eq!(cfg.adapters["antigravity"].profile_dir, None);
         assert!(managed_profile(root.path(), "../outside").is_none());
+        std::fs::write(codex.join(DEFAULT_PROFILE_MARKER), "").unwrap();
+        container_profiles(&mut cfg, root.path()).unwrap();
+        for (id, adapter) in cfg.adapters {
+            let expected = managed_profile(root.path(), &id).unwrap();
+            assert!(expected.is_dir());
+            assert_eq!(adapter.profile_dir, Some(expected));
+        }
+    }
+
+    #[test]
+    fn container_preserves_custom_manual_adapter_without_a_managed_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config: AppConfig =
+            toml::from_str("[adapters.custom]\ncommand = 'custom-acp'\nargs = ['acp']").unwrap();
+        container_profiles(&mut config, root.path()).unwrap();
+
+        let adapter = &config.adapters["custom"];
+        assert_eq!(adapter.command, "custom-acp");
+        assert_eq!(adapter.args, ["acp"]);
+        assert_eq!(adapter.quota_provider, "manual");
+        assert!(adapter.profile_dir.is_none());
+        assert!(!managed_profile(root.path(), "custom").unwrap().exists());
     }
 }

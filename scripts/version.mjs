@@ -49,6 +49,9 @@ if (!command || extra || command === "--help") {
   console.log("Usage: node scripts/version.mjs --check | patch | minor | major | MAJOR.MINOR.PATCH");
   process.exit(command === "--help" ? 0 : 1);
 }
+const skillPath = "skills/meta-harness-docs/SKILL.md";
+const skill = read(skillPath);
+if (!skill.split(/\r?\n/).includes("version: " + current)) throw new Error("Built-in skill version mismatch.");
 if (command === "--check") {
   checkRustVersions(current);
   console.log("Workspace version " + current);
@@ -68,9 +71,10 @@ if (firstChange < 0 || nextParts[firstChange] < parts[firstChange]) {
   throw new Error("The next version must be greater than " + current + ".");
 }
 
-const files = ["Cargo.toml", "Cargo.lock", ...packages.flatMap((pkg) => [pkg.manifestPath, pkg.lockPath])];
+const files = [skillPath, "Cargo.toml", "Cargo.lock", ...packages.flatMap((pkg) => [pkg.manifestPath, pkg.lockPath])];
 const original = new Map(files.map((name) => [name, read(name)]));
 try {
+  write(skillPath, skill.replace("version: " + current, "version: " + next));
   write("Cargo.toml", workspace.replace(cargoVersion, (_, before, _version, after) => before + next + after));
   for (const { manifestPath, lockPath, manifest, lock } of packages) {
     manifest.version = next;

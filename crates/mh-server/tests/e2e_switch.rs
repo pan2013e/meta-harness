@@ -1,5 +1,7 @@
 #[path = "e2e_switch/cache_cleanup.rs"]
 mod cache_cleanup;
+#[path = "e2e_switch/dispatch_settings.rs"]
+mod dispatch_settings;
 #[path = "e2e_switch/interrupted_git.rs"]
 mod interrupted_git;
 #[path = "e2e_switch/peer_handoff.rs"]
@@ -9639,6 +9641,27 @@ async fn e2e_skills_builtin_install_mcp_access_and_slash_preload() {
     assert_eq!(builtin["enabled"], true);
     assert_eq!(builtin["source"], "builtin");
     assert_eq!(builtin["builtin_modified"], false);
+    let detail: Value = http
+        .get(format!("{base_url}/api/skills/meta-harness-docs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        detail["detail"]["content"]
+            .as_str()
+            .unwrap()
+            .contains(concat!("version: ", env!("CARGO_PKG_VERSION")))
+    );
+    let rejected = http
+        .put(format!("{base_url}/api/skills/meta-harness-docs/content"))
+        .json(&json!({"file":"SKILL.md","content":"edited"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status().as_u16(), 403);
 
     let ref_detail: Value = http
         .get(format!(

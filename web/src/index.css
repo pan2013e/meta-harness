@@ -446,9 +446,6 @@ details[open] > summary .details-chevron {
   transform: rotate(90deg);
 }
 
-
-.action-sheet-backdrop, .action-sheet-handle, .action-menu-title { display: none; }
-
 @media (pointer: coarse) {
   .app-frame {
     padding: env(safe-area-inset-top) env(safe-area-inset-right)
@@ -505,13 +502,13 @@ details[open] > summary .details-chevron {
     max-width: 100%; min-height: 34px; font-size: 13px; padding-inline: 8px;
   }
   .composer-secondary { display: contents; }
-  .composer-secondary > button { display: none; }
-  .composer-meter { display: none; }
-  .composer-options, .composer-send-actions > button {
+  .composer-permission, .composer-meter button, .composer-send-actions > button {
     width: 34px; height: 34px; padding: 0; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center; border-radius: var(--corner-control);
   }
-  .composer-options { color: var(--mh-ink-soft); }
+  .composer-permission, .composer-meter button { border: 0; background: transparent; }
+  .composer-permission > :not(:first-child), .composer-meter button span { display: none; }
+  .composer-permission > svg, .composer-meter svg { width: 18px; height: 18px; }
   .composer-send-actions > button:last-child { margin-left: 3px; gap: 0; padding: 0; line-height: 0; }
   .composer-send-actions > button > svg { width: 17px; height: 17px; }
   .composer-send-actions > button.composer-send-btn:not([aria-busy="true"]) > svg { transform: translate(-1px, 0.5px); }
@@ -530,32 +527,9 @@ details[open] > summary .details-chevron {
 @media (min-width: 640px) {
   @container (max-width: 30rem) {
     .composer-secondary { display: contents; }
-    .composer-secondary > button, .composer-meter { display: none; }
-    .composer-options {
-      display: inline-grid;
-      width: 28px;
-      height: 28px;
-      flex-shrink: 0;
-      place-items: center;
-      color: var(--mh-ink-soft);
-    }
+    .composer-permission > :not(:first-child), .composer-meter button span { display: none; }
+    .composer-meter button, .composer-permission { padding-inline: 6px; }
   }
-}
-
-@media (pointer: coarse) {
-  .action-sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 99; background: rgb(0 0 0 / 38%); }
-  .action-menu[data-touch-sheet] {
-    left: 0 !important; right: 0;
-    top: auto !important; bottom: 0; width: auto; max-width: none;
-    max-height: 65dvh; padding: 8px 8px max(8px, env(safe-area-inset-bottom));
-    border-radius: var(--corner-sheet) var(--corner-sheet) 0 0;
-    overscroll-behavior: contain;
-  }
-  .action-sheet-handle {
-    display: block; width: 36px; height: 4px; margin: 0 auto 4px;
-    border-radius: 9999px; background: var(--mh-line-strong);
-  }
-  .action-menu-title { display: block; padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--mh-ink-muted); }
 }
 
 .sign-in {
@@ -585,8 +559,13 @@ body { margin: 0; }
   inset: var(--workspace-top, 0px) 0 auto;
   height: var(--workspace-height, 100dvh);
 }
+/* Keep the iOS hit-test surface in the document layer across rotations. */
+@supports (-webkit-touch-callout: none) {
+  .app-frame { position: absolute; }
+  .workspace-header button { touch-action: manipulation; }
+}
 .composer-field { border-radius: var(--corner-composer); }
-.composer-toolbar .composer-options,
+.composer-toolbar .composer-permission,
 .composer-toolbar .composer-send-actions > button,
 .composer-toolbar .composer-routing button[aria-haspopup] { border-radius: var(--corner-control); }
 .mh-modal:modal {
@@ -679,7 +658,7 @@ body { margin: 0; }
     bottom: auto; inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
     width: auto; max-height: min(45dvh, 18rem); overflow: auto; overscroll-behavior: contain;
   }
-  .notifications.in-dialog { top: 8px; }
+
   .notification-toast { gap: 9px; padding: 10px 12px; border-radius: var(--corner-card); }
 }
 @media (prefers-reduced-motion: no-preference) {

@@ -18,7 +18,7 @@ pub mod signal_scope;
 pub mod worker_scope;
 pub use profile::{
     adapter_network_and_identity_env, apply_adapter_command_env, profile_config_file,
-    resume_profile_session, store_profile_session,
+    resume_profile_session, set_container_profile, store_profile_session,
 };
 pub mod protocol;
 pub mod quota;

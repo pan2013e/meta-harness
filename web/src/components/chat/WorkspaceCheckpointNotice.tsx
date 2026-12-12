@@ -11,8 +11,9 @@ export function WorkspaceCheckpointNotice({ message }: { message: ChatMessage })
   const [busy, setBusy] = useState(false);
   const canCheckpoint = useChatStore(state =>
     message.metadata.forked_history !== true &&
-    state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
-    !state.messages.some(item => item.metadata.checkpoint_for === message.id));
+    state.activeSession?.id === message.session_id && state.activeSession.archived_at == null);
+  const resolved = useChatStore(state => state.messages.some(item => item.metadata.checkpoint_for === message.id));
+  if (resolved) return null;
   const checkpoint = async () => {
     if (!await confirm({
       title: "Checkpoint these changes?",

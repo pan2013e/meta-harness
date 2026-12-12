@@ -49,16 +49,14 @@ export function AboutUpdates({ container = false }: { container?: boolean }) {
 
   if (desktop?.windowsStore) {
     return (
-      <div className="space-y-2 border-t border-line pt-4">
-        <h3 className="font-medium">Updates</h3>
+      <div className="space-y-2">
         <p className="text-xs text-ink-muted">Microsoft Store manages updates for this build.</p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-2 border-t border-line pt-4">
-      <h3 className="font-medium">Updates</h3>
+    <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy !== null} onClick={() => void check()}
           className="inline-flex items-center gap-2 rounded-md border border-line px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50">

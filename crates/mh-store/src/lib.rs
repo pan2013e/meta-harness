@@ -1,4 +1,6 @@
+mod chat_push;
 mod job_push;
+pub use chat_push::ChatPushNotice;
 pub use job_push::JobPushDevice;
 mod backups;
 pub mod conversation_cleanup;

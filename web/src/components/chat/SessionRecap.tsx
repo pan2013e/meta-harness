@@ -25,6 +25,7 @@ export function SessionRecap({ session, members, through, canMark, pane, onJump 
   const [agent, setAgent] = useState(() => session.orchestrator_member ?? members[0]?.handle ?? "");
   const [working, setWorking] = useState(false);
   const [seen, setSeen] = useState(0);
+  const [caughtUp, setCaughtUp] = useState(false);
   const sent = useRef(0);
   const visitCursor = visit?.since;
 
@@ -129,7 +130,7 @@ export function SessionRecap({ session, members, through, canMark, pane, onJump 
   const check = current?.check;
   const showCheck = check && (check.status === "failed" || check.commit_sha === current?.review?.revision?.head);
   return <>
-    {updates > 0 && <div className="relative z-10 mx-auto w-full max-w-[52rem] shrink-0 px-4 sm:px-6">
+    {updates > 0 && !(caughtUp && visit && seen >= visit.through) && <div className="relative z-10 mx-auto w-full max-w-[52rem] shrink-0 px-4 sm:px-6">
       <Button variant="ghost" size="sm" icon={BookOpen} onClick={show}>
         {updates} {updates === 1 ? "update" : "updates"} since you were away
       </Button>
@@ -166,7 +167,7 @@ export function SessionRecap({ session, members, through, canMark, pane, onJump 
         </ul> : current && !current.requests.length && <p className="text-sm text-ink-muted">No new results in this visit.</p>}
       </div>
       {current && <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line p-4">
-        <Button size="sm" disabled={working || current.through <= seen} onClick={() => void storeSeen(current.through).catch(reportInAppError)}>Mark caught up</Button>
+        <Button size="sm" disabled={working || (caughtUp && current.through <= seen)} onClick={() => void storeSeen(current.through).then(() => setCaughtUp(true)).catch(reportInAppError)}>Mark caught up</Button>
         {(current.older_before || current.since > 0) && <Button size="sm" variant="ghost" disabled={working}
           onClick={() => void fetchPage(0, current.older_before ?? current.since + 1)}>Earlier changes</Button>}
         {current.entries.length > 0 && session.archived_at == null && !session.side_chat_parent_id && members.length > 0 &&

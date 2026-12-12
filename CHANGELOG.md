@@ -4,6 +4,8 @@
 
 ### Added
 
+- Extend HTTPS Docker mobile push to chat blockers, failures, review-ready changes, and replies, with per-device quiet hours and authenticated tap-through.
+
 - Show a deterministic chat recap and a Ready to review Inbox group. Review decisions apply to the exact integration revision.
 
 - Open the workspace Inbox to find pending permissions, questions, dispatch confirmations, and paused handoffs across projects.

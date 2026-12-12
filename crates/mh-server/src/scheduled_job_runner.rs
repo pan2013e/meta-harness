@@ -18,6 +18,17 @@ use crate::{
 
 pub fn start_scheduler(state: AppState, shutdown: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let chat_push = state.auth.workspace_root.is_some().then(|| {
+            let app = state.clone();
+            let cancel = shutdown.clone();
+            let events = state.switch.events_tx.subscribe();
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = cancel.cancelled() => {},
+                    () = crate::chat_push::run(app, events) => {},
+                }
+            })
+        });
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut workers = JoinSet::new();
@@ -42,6 +53,9 @@ pub fn start_scheduler(state: AppState, shutdown: CancellationToken) -> JoinHand
             }
         }
         while workers.join_next().await.is_some() {}
+        if let Some(worker) = chat_push {
+            let _ = worker.await;
+        }
     })
 }
 

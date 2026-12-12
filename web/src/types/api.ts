@@ -1088,6 +1088,33 @@ export interface ScheduledJobRun {
 }
 
 export type JobPushEvent = "needs_review" | "needs_approval" | "failed" | "skipped";
+
+export interface ChatPushPreferences {
+  blockers: boolean;
+  failures: boolean;
+  reviews: boolean;
+  replies: boolean;
+  quiet_hours: { start: number; end: number; time_zone: string } | null;
+}
+
+export type JobPushNotice = {
+  kind: JobPushEvent;
+  job_id: string;
+  project_id: string;
+  session_id: string | null;
+  permission_request_id: string | null;
+};
+
+export interface PushNoticeTarget {
+  kind: "blocker" | "ready" | "reply" | JobPushEvent;
+  session_id: string | null;
+  project_id: string | null;
+  parent_id?: string | null;
+  title?: string;
+  message: { id: string; seq: number } | null;
+  request_id?: string | null;
+  diff?: boolean;
+}
 export interface SketchboardPlanPreview {
   board_id: string;
   revision: number;

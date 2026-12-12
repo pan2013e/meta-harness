@@ -317,7 +317,7 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
 - **Appearance.** Choose **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, or **Paper Daylight**. **Follow System** uses Paper Daylight in light mode and lets you choose the dark theme. Under **Code Editor**, adjust the font size used by the workspace editor and diff viewer, or enable **Auto-save edited files**.
 - **Background tasks:** Under **Harnesses & Models**, choose whether to save project memory automatically. Open **Advanced** to change the models and effort levels used for session titles, memory curation, and message routing.
-- **Notifications:** Turn on **This browser** or **This desktop app** for approval requests and turn results while away from the chat. Each card has a **Send test** action. On HTTPS container deployments, **Mobile push (scheduled jobs)** has its own switch, delivery events, and test action. Open Meta-Harness from the iPhone Home Screen before enabling push.
+- **Notifications:** Turn on **This browser** or **This desktop app** for approval requests and turn results while away from the chat. Each card has a **Send test** action. HTTPS container deployments also offer **Mobile push** with separate settings for chat alerts and scheduled jobs.
 - **Storage & Data:**
   - Open **Advanced → Harness conversations** to review each harness’s conversation count and any storage size it reports. You can also choose **Manage** under the harness’s **Advanced** section in **Harnesses & Models**. On mobile, the manager opens as a scrollable bottom sheet. Review the selected conversations in the confirmation dialog before deleting. Outside history can be displayed on the default profile and stays protected.
   - View itemized disk usage across the session database (including upgrade backups), active project worktrees, Quick Sessions, archived sessions, blob cache, and orphan caches.
@@ -353,7 +353,11 @@ Recurring jobs and jobs that open another chat require your approval when propos
 
 Background jobs open a group chat from the current base branch. Same-chat follow-ups appear in the originating chat and resume the same member there. **View history** lets you cancel pending or active runs and open the associated chat. For a separate job chat, use **Review & Promote**, then mark the run reviewed to allow the next scheduled run. Opt in to draft pull requests from a local GitHub HTTPS checkout after signing in to GitHub CLI.
 
-On an HTTPS Docker deployment, turn on **Mobile push (scheduled jobs)** under **Settings → Notifications** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
+On an HTTPS Docker deployment, turn on **Mobile push** under **Settings → Notifications** on each device. On iPhone or iPad, use **Share → Add to Home Screen**, then open the installed app and enable push there. Home Screen Web Push requires iOS or iPadOS 16.4 or later. [WebKit setup and availability](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+
+New devices receive waiting and failure alerts by default. Enable **Ready to review** or **Finished replies** separately. Existing scheduled-job subscriptions keep their preferences and can turn on **Chat alerts** separately. Quiet hours use the device time zone selected when saving them. When quiet hours end, one catch-up alert can point to work that still needs you. Questions resolved or snoozed elsewhere do not trigger catch-up during their snooze.
+
+Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request in **Inbox**. **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
 
 ### Sharing a diagnostics report
 

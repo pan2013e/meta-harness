@@ -1,4 +1,5 @@
 pub mod auth;
+mod chat_push;
 pub mod diagnostics;
 mod git_status;
 pub mod github;
@@ -201,7 +202,14 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(job_push::remove),
         )
         .route("/api/job-push/snooze", post(job_push::snooze))
+        .route("/api/job-push/open", post(job_push::open_notice))
         .route("/api/job-push/test", post(job_push::test_push))
+        .route("/api/chat-push/settings", patch(chat_push::settings))
+        .route("/api/chat-push/notices/{notice}", get(chat_push::open))
+        .route(
+            "/api/chat-push/notices/{notice}/snooze",
+            post(chat_push::snooze),
+        )
         .route(
             "/api/auth/session",
             post(create_auth_session).layer(DefaultBodyLimit::max(8192)),

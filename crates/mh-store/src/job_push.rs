@@ -43,7 +43,10 @@ impl Store {
         self.conn()?.execute(
             "INSERT INTO job_push_devices (login_id, authority, expires, settings_json) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(login_id) DO UPDATE SET authority = excluded.authority, expires = excluded.expires,
-             settings_json = excluded.settings_json", params![id, authority, expires, data])?;
+             settings_json = CASE WHEN json_type(excluded.settings_json, '$.chat') IS NULL
+                 AND json_type(job_push_devices.settings_json, '$.chat') IS NOT NULL
+                 THEN json_set(excluded.settings_json, '$.chat', json_extract(job_push_devices.settings_json, '$.chat'))
+                 ELSE excluded.settings_json END", params![id, authority, expires, data])?;
         Ok(())
     }
 
@@ -76,6 +79,18 @@ impl Store {
     pub fn delete_job_push_device(&self, id: &str) -> Result<(), StoreError> {
         self.conn()?
             .execute("DELETE FROM job_push_devices WHERE login_id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn delete_job_push_device_if_current(
+        &self,
+        id: &str,
+        expected: &str,
+    ) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "DELETE FROM job_push_devices WHERE login_id = ?1 AND settings_json = ?2",
+            params![id, expected],
+        )?;
         Ok(())
     }
 

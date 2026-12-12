@@ -5,6 +5,7 @@ import { api, ApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { ChangedFile, FileDiff, ReviewRevision } from "../../types/api";
 import { Checkbox, SearchInput, Select } from "../common/FormControls";
+import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 
 const MonacoDiffPreview = lazy(() => import("./preview/MonacoDiffPreview"));
 
@@ -16,6 +17,8 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
   const visible = files.filter((file) => file.path.toLowerCase().includes(filter.trim().toLowerCase()));
   const [loadedDiff, setDiff] = useState<FileDiff | null>(null);
   const diff = loadedDiff?.path === selected?.path ? loadedDiff : null;
+  const oneSided = diff && ((selected?.status === "A" && diff.original_content == null) ||
+    (selected?.status === "D" && diff.modified_content == null));
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [attempt, retry] = useState(0);
@@ -31,20 +34,21 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
   useEffect(() => {
     if (!selectedPath) return;
     const controller = new AbortController();
+    let cancelled = false;
+    const deadline = window.setTimeout(() => controller.abort(), 30_000);
     setError("");
     setStale(false);
     setDiff(null);
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
     const pinned = reviewBase && reviewHead ? { base: reviewBase, head: reviewHead } : undefined;
-    void api.getFileDiff(sessionId, selectedPath, signal, pinned).then(({ diff }) => {
-      if (!controller.signal.aborted) setDiff(diff);
+    void api.getFileDiff(sessionId, selectedPath, controller.signal, pinned).then(({ diff }) => {
+      if (!cancelled) setDiff(diff);
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) {
+      if (!cancelled) {
         setStale(error instanceof ApiError && error.status === 409);
-        setError(signal.aborted ? "The file diff took too long to load." : error instanceof Error ? error.message : "Could not load this change.");
+        setError(controller.signal.aborted ? "The file diff took too long to load." : error instanceof Error ? error.message : "Could not load this change.");
       }
-    });
-    return () => controller.abort();
+    }).finally(() => window.clearTimeout(deadline));
+    return () => { cancelled = true; window.clearTimeout(deadline); controller.abort(); };
   }, [selectedPath, sessionId, reviewBase, reviewHead, attempt]);
 
   const fileOptions = useMemo(
@@ -68,6 +72,7 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
             />
           </div>
         </div>
+        {!oneSided && <>
         <button type="button" className="settings-button h-7 px-2" onClick={() => setSideBySide((split) => !split)}>
           <Columns2 className="h-3.5 w-3.5" />
           <span>{sideBySide ? "Unified" : "Side by side"}</span>
@@ -96,6 +101,7 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
             <span>Next change</span>
           </button>
         </div>
+        </>}
         {selected && selected.status !== "D" && (
           <button
             type="button"
@@ -158,7 +164,9 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
           </div> : !diff ? <p role="status" className="p-4 text-xs text-ink-muted">Loading changes…</p>
             : diff.binary ? <p className="p-4 text-xs text-ink-muted">Binary file changed.</p> : <>
               {diff.truncated && <p className="border-b border-line px-3 py-1 text-xs text-warn">Large file. This view shows a bounded preview.</p>}
-              {diff.original_content == null && diff.modified_content == null
+              {oneSided
+                ? <div className="min-h-0 flex-1 overflow-auto"><DiffViewer parsedSections={parseUnifiedDiff(diff.unified_diff)} selectedFile={null} /></div>
+                : diff.original_content == null && diff.modified_content == null
                 ? <pre className="overflow-auto whitespace-pre-wrap p-4 text-xs">{diff.unified_diff}</pre>
                 : <Suspense fallback={<p className="p-4 text-xs text-ink-muted">Loading editor…</p>}>
                   <MonacoDiffPreview original={diff.original_content ?? ""} modified={diff.modified_content ?? ""} filename={selected?.path ?? ""}

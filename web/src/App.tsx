@@ -25,6 +25,7 @@ const InterruptedGitDialog = lazy(() => import("./components/modals/InterruptedG
 const SettingsDialog = lazy(() => import("./components/modals/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
 const SignIn = lazy(() => import("./components/SignIn").then(m => ({ default: m.SignIn })));
 const ConfirmDialogViewport = lazy(() => import("./components/common/ConfirmDialog").then(m => ({ default: m.ConfirmDialogViewport })));
+const PushNoticeDialog = lazy(() => import("./components/modals/PushNoticeDialog").then(m => ({ default: m.PushNoticeDialog })));
 
 const STARTUP_LABELS: Record<StartupTask, string> = {
   workspace: "Opening workspace",
@@ -336,6 +337,7 @@ function AppContent() {
         {shortcutsOpen && <KeyboardShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       </Suspense>
       <FileDownloadDialog />
+      {remoteAccess && !startupTasks.includes("workspace") && <Suspense fallback={null}><PushNoticeDialog /></Suspense>}
       <Suspense fallback={<div role="status" className="absolute right-4 top-14 z-50 rounded-md border border-line bg-panel px-3 py-2 text-sm text-ink-muted shadow-lg">Opening panel…</div>}>
         {folderModalOpen && (
           <FolderPickerModal

@@ -85,6 +85,12 @@ pub async fn snooze(
             "Enable mobile push on this device first.",
         ));
     }
+    if !job_alert_current(&state, &input).await {
+        return Err(err_resp(
+            StatusCode::GONE,
+            "This scheduled alert is no longer current.",
+        ));
+    }
     let json = serde_json::to_string(&input).map_err(unavailable)?;
     state
         .switch
@@ -92,6 +98,66 @@ pub async fn snooze(
         .snooze_job_push(login.binding(), now() + 3600, &json)
         .map_err(unavailable)?;
     Ok(Json(json!({"snoozed":true})))
+}
+
+pub(crate) async fn open_notice(
+    State(state): State<AppState>,
+    Extension(login): Extension<SessionAccess>,
+    Json(input): Json<NotificationRequest>,
+) -> ApiResult<Value> {
+    interactive_device(&state, &login)?;
+    if !job_alert_current(&state, &input).await {
+        return Err(err_resp(
+            StatusCode::GONE,
+            "This scheduled alert is no longer current.",
+        ));
+    }
+    if let Some(id) = input.session_id.as_deref() {
+        let session = crate::inbox::load_session(&state, id).await?;
+        if session.archived_at.is_some()
+            || session.project_id.as_deref() != Some(input.project_id.as_str())
+        {
+            return Err(err_resp(
+                StatusCode::GONE,
+                "This scheduled chat is no longer available.",
+            ));
+        }
+    }
+    let message =
+        if let (Some(session), Some(request)) = (&input.session_id, &input.permission_request_id) {
+            crate::inbox::push_request_target(&state, session, request)
+                .await
+                .flatten()
+                .map(|(id, seq)| json!({"id":id,"seq":seq}))
+        } else {
+            None
+        };
+    Ok(Json(
+        json!({"kind":input.kind,"project_id":input.project_id,"session_id":input.session_id,"message":message,
+            "diff":input.kind == JobEventKind::NeedsReview}),
+    ))
+}
+
+async fn job_alert_current(state: &AppState, input: &NotificationRequest) -> bool {
+    let visible = crate::routes::visible_projects(state, true).is_ok_and(|projects| {
+        projects
+            .iter()
+            .any(|project| project.id == input.project_id)
+    });
+    visible
+        && state
+            .switch
+            .store
+            .get_scheduled_job(&input.project_id, &input.job_id)
+            .is_ok()
+        && input.session_id.as_ref().is_none_or(|id| {
+            state
+                .switch
+                .store
+                .scheduled_job_runs(&input.project_id, &input.job_id)
+                .is_ok_and(|runs| runs.iter().any(|run| run.session_id.as_ref() == Some(id)))
+        })
+        && is_current_reminder(state, input).await
 }
 
 pub(crate) async fn send_snoozed(state: &AppState) {
@@ -144,20 +210,22 @@ async fn is_current_reminder(state: &AppState, input: &NotificationRequest) -> b
 
 #[derive(Deserialize, Serialize)]
 pub struct DeviceSettings {
-    subscription: webpush::Subscription,
-    events: Vec<JobEventKind>,
+    pub(crate) subscription: webpush::Subscription,
+    pub(crate) events: Vec<JobEventKind>,
     #[serde(default)]
-    added_at: Option<u64>,
+    pub(crate) added_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chat: Option<crate::chat_push::Preferences>,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
 
-fn interactive_device(
+pub(crate) fn interactive_device(
     state: &AppState,
     login: &SessionAccess,
 ) -> Result<(), (StatusCode, Json<Value>)> {
@@ -193,6 +261,7 @@ pub async fn status(
         .map_err(unavailable)?;
     Ok(Json(
         json!({"public_key":key.public_key(), "events":settings.as_ref().map(|setting| &setting.events),
+            "chat":settings.as_ref().and_then(|setting| setting.chat.as_ref()),
             "added_at":settings.and_then(|setting| setting.added_at), "any_devices":any_devices}),
     ))
 }
@@ -205,6 +274,9 @@ pub async fn save(
     Json(mut input): Json<DeviceSettings>,
 ) -> ApiResult<Value> {
     interactive_device(&state, &login)?;
+    if let Some(chat) = &input.chat {
+        chat.validate()?;
+    }
     if input.subscription.endpoint.len() > 4096
         || !supported_endpoint(&input.subscription.endpoint)
         || input.subscription.validate().is_err()
@@ -328,7 +400,7 @@ pub async fn worker(State(state): State<AppState>) -> impl IntoResponse {
         .into_response()
 }
 
-fn supported_endpoint(endpoint: &str) -> bool {
+pub(crate) fn supported_endpoint(endpoint: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(endpoint) else {
         return false;
     };
@@ -346,7 +418,7 @@ fn supported_endpoint(endpoint: &str) -> bool {
         })
 }
 
-fn push_key(state: &AppState) -> Result<webpush::VapidKey, ()> {
+pub(crate) fn push_key(state: &AppState) -> Result<webpush::VapidKey, ()> {
     let value = state
         .switch
         .store
@@ -362,7 +434,7 @@ fn push_service_unreachable(_: reqwest::Error) -> (StatusCode, Json<Value>) {
     )
 }
 
-fn unavailable(_: impl Sized) -> (StatusCode, Json<Value>) {
+pub(crate) fn unavailable(_: impl Sized) -> (StatusCode, Json<Value>) {
     err_resp(
         StatusCode::SERVICE_UNAVAILABLE,
         "Could not access mobile push settings.",

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, WsHubClient, type WorkspaceBootstrap } from "../api/client";
 import { showNotification } from "../notifications";
+import { mobilePushHandlesActivity } from "../mobilePush";
 import { notifyInApp, reportInAppError } from "../inAppNotifications";
 import type {
   AccessScope,
@@ -992,7 +993,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
 
         const jobProject = urlParams.get("job_project");
         const jobSession = urlParams.get("job_session");
-        if (jobProject && projRes.projects.some(project => project.id === jobProject)) {
+        if (!urlParams.has("job_alert") && jobProject && projRes.projects.some(project => project.id === jobProject)) {
           await get().selectProject(jobProject, jobSession || undefined);
           if (!jobSession) set({ settingsOpen: true, settingsSection: "jobs" });
         } else if (workspace) {
@@ -1365,10 +1366,13 @@ export const createAppStore = () => create<AppState>((set, get) => {
             tab.id === `side:${ev.session_id}`)?.title;
           const project = state.projects.find((project) => project.id === session?.project_id)?.name;
           const prefix = [project, title].filter(Boolean).join(" · ");
-          void showNotification(`${prefix ? prefix + " · " : ""}@${ev.member_handle} ${status}.`.slice(0, 200), ev.id, {
-            sessionId: ev.session_id,
-            open: () => void get().openNotificationSession(ev.session_id).catch(reportError),
-          }).catch(() => undefined);
+          void (async () => {
+            if (state.remoteAccess && !window.metaHarnessDesktop && await mobilePushHandlesActivity(ev.kind)) return;
+            await showNotification(`${prefix ? prefix + " · " : ""}@${ev.member_handle} ${status}.`.slice(0, 200), ev.id, {
+              sessionId: ev.session_id,
+              open: () => void get().openNotificationSession(ev.session_id).catch(reportError),
+            });
+          })().catch(() => undefined);
         }
         return;
       }

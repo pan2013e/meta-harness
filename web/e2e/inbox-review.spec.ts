@@ -53,9 +53,12 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   const pinned = await originalFileDiff;
   expect(pinned.ok()).toBe(true);
-  expect((await pinned.json()).diff.modified_content).toBe("bad");
+  const pinnedDiff = (await pinned.json()).diff;
+  expect(pinnedDiff.modified_content).toBe("bad");
+  expect(pinnedDiff.original_content).toBeNull();
   const files = page.getByRole("region", { name: "File changes" });
-  await expect(files.locator(".monaco-diff-editor")).toBeVisible();
+  await expect(files.getByText("+bad", { exact: true })).toBeVisible();
+  await expect(files.locator(".bg-neg-soft")).toHaveCount(0);
   await expect(files.getByText("Loading changes…", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Close diff review" }).click();
 
@@ -63,7 +66,7 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   await expect(files.getByRole("alert")).toContainText("The review changed");
   await files.getByRole("button", { name: "Refresh review" }).click();
-  await expect(files.locator(".monaco-diff-editor")).toBeVisible();
+  await expect(files.getByText("+bad", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close diff review" }).click();
 
   await send("good again");

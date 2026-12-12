@@ -411,10 +411,19 @@ export const api = {
     }),
   sendJobPushTest: () => apiFetch<{ sent: boolean }>("/api/job-push/test", { method: "POST" }),
   jobPushStatus: (signal?: AbortSignal) =>
-    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean }>("/api/job-push", { signal }),
-  saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[]) =>
-    apiFetch<{ enabled: boolean; added_at?: number | null }>("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
+    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean; chat: import("../types/api").ChatPushPreferences | null }>("/api/job-push", { signal }),
+  saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[], chat?: import("../types/api").ChatPushPreferences) =>
+    apiFetch<{ enabled: boolean; added_at?: number | null }>("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events, chat }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
+  saveChatPush: (chat: import("../types/api").ChatPushPreferences | null) =>
+    apiFetch<{ chat: import("../types/api").ChatPushPreferences | null }>("/api/chat-push/settings", { method: "PATCH", body: JSON.stringify({ chat }) }),
+  openChatPush: (id: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").PushNoticeTarget>(`/api/chat-push/notices/${encodeURIComponent(id)}`, { signal }),
+  snoozeChatPush: (id: string) => apiFetch<{ snoozed: boolean }>(`/api/chat-push/notices/${encodeURIComponent(id)}/snooze`, { method: "POST" }),
+  openJobPush: (notice: import("../types/api").JobPushNotice, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").PushNoticeTarget>("/api/job-push/open", { method: "POST", body: JSON.stringify(notice), signal }),
+  snoozeJobPush: (notice: import("../types/api").JobPushNotice) =>
+    apiFetch<{ snoozed: boolean }>("/api/job-push/snooze", { method: "POST", body: JSON.stringify(notice) }),
 
   suggestedProjectFacts: (project: string, signal?: AbortSignal) =>
     apiFetch<ProjectFact[]>(`/api/projects/${encodeURIComponent(project)}/memory/suggestions`, { signal }),

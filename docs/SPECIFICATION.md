@@ -590,6 +590,8 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 - Payloads carry only the event type, project ID, session ID, job ID, and permission request ID. They never include code, commands, paths, or chat text. The app loads details after authenticating.
 - Tapping a notification opens the app on the session, or for `needs_approval`, on the permission card showing the exact request. The notification itself offers only low-risk actions (**Dismiss**, **Snooze 1h**). Approving or denying a request always happens in the authenticated app.
 
+Ordinary HTTPS Docker chat alerts share the authenticated device subscription and transport with job push. Job preferences are stored independently. An ordinary push envelope contains an event type and an opaque device-bound notice ID. Open and Snooze revalidate the target in the authenticated workspace. Event receipts deduplicate ordinary pushes per device. Quiet hours use an IANA time zone and defer actionable alerts for one catch-up after rechecking the Inbox snooze and target states.
+
 ---
 
 ## 9. Sketchboard Plan Execution

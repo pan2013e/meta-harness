@@ -426,7 +426,7 @@ pub(crate) async fn list(
     Ok(Json(inbox))
 }
 
-async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError> {
+pub(crate) async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError> {
     let state = state.clone();
     let id = id.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -445,6 +445,26 @@ async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError>
     })
     .await
     .map_err(blocking_error)?
+}
+
+pub(crate) async fn push_request_target(
+    state: &AppState,
+    session: &str,
+    request: &str,
+) -> Option<Option<(String, i64)>> {
+    let live = live_requests(state, session).await;
+    let store = state.switch.store.clone();
+    let (session, request) = (session.to_owned(), request.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let row = load_requests(&store, &session, live, true)
+            .ok()?
+            .into_iter()
+            .find(|row| row.id == request)?;
+        Some(row.message.map(|pointer| (pointer.id, pointer.seq)))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn review_chat(

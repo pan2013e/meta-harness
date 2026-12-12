@@ -90,6 +90,7 @@ describe("failed Git handoff report", () => {
 describe("workspace checkpoint offer", () => {
   it("hides the action after the offered checkpoint is saved", () => {
     showCheckpoint([offer, saved]);
+    expect(screen.queryByRole("region", { name: "Workspace checkpoint" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Checkpoint these changes" })).toBeNull();
   });
 

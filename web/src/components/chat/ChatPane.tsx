@@ -40,13 +40,29 @@ const PROJECT_PROMPTS = [
   "Plan a new feature and coordinate implementation",
   "Find edge cases or bugs in recent changes",
   "Add comprehensive tests for the core module",
+  "Trace a request from the UI to storage",
+  "Explain how to run the project locally",
+  "Review recent changes for accessibility issues",
+  "Find a small refactor and explain the tradeoffs",
+  "Check the setup guide against the actual scripts",
+  "Identify slow tests and suggest improvements",
 ];
 
 const STANDALONE_PROMPTS = [
   "Plan a new project from scratch",
   "Create a starter web app",
   "Prototype a command-line tool",
+  "Turn rough notes into a checklist",
+  "Compare two approaches to a design problem",
+  "Write a script to organize sample files",
+  "Build an interactive data visualization",
+  "Explain a technical concept with a diagram",
 ];
+
+function samplePrompts(pool: string[]) {
+  const choices = [...pool];
+  return Array.from({ length: 4 }, () => choices.splice(Math.floor(Math.random() * choices.length), 1)[0]);
+}
 
 function SessionLoadingSkeleton() {
   return (
@@ -174,6 +190,7 @@ export function ChatPane() {
     }
   }, [chatStore]);
 
+  const starters = useMemo(() => samplePrompts(activeProjectId ? PROJECT_PROMPTS : STANDALONE_PROMPTS), [activeProjectId, activeSession?.id]);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const startingMembers = Object.entries(memberStatuses).filter(
     ([, member]) => member.status === "spawning" && !member.turnId
@@ -457,7 +474,7 @@ export function ChatPane() {
               {/* Clickable Starter Prompt Chips */}
               {readyCount > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left pt-1">
-                  {(activeProject ? PROJECT_PROMPTS : STANDALONE_PROMPTS).map((promptText) => (
+                  {starters.map((promptText) => (
                     <button
                       key={promptText}
                       type="button"

@@ -1,3 +1,4 @@
+import { DraftSessionSettings } from "./DraftSessionSettings";
 import { Tooltip } from "../common/Tooltip";
 import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
@@ -26,7 +27,7 @@ import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { Disclosure, Select, Switch } from "../common/FormControls";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
-import { HarnessMaintenance } from "./HarnessMaintenance";
+import { HarnessMaintenance, HarnessUpdates } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
@@ -224,6 +225,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
   const maxHops = hopDraft && hopDraft.id === activeSession?.id ? hopDraft.value : activeSession?.max_hops;
 
+  const showAppUpdates = remote || window.metaHarnessDesktop?.windowsStore ||
+    (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || !!window.metaHarnessDesktop));
   const installedProbes = probes.filter((p) => p.installed);
   const uninstalledProbes = probes.filter((p) => !p.installed);
   const readyAdapters = useMemo(
@@ -388,7 +391,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
-        <div className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 sm:gap-4 sm:px-6 sm:py-3 shrink-0 bg-elevated/40">
           <div className="flex min-w-0 items-center gap-2">
             {mobileDetail && <div className="sm:hidden">
               <IconButton icon={ArrowLeft} label="Back to Settings sections" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
@@ -401,7 +404,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               className={`truncate text-lg font-semibold leading-tight text-ink outline-none ${mobileDetail ? "sr-only sm:not-sr-only" : ""}`}>
               Settings
             </h1>
-            {mobileDetail && <h2 className="truncate text-lg font-semibold leading-tight text-ink sm:hidden">{settingsSectionLabel(section)}</h2>}
+            {mobileDetail && <h2 className="min-w-0 text-base font-semibold leading-tight text-ink sm:hidden">{settingsSectionLabel(section)}</h2>}
           </div>
           <IconButton label="Close settings" icon={X} className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={closeSettings} />
         </div>
@@ -451,8 +454,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     <a className="underline" href="https://github.com/pan2013e/meta-harness/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a>
                   </div>
                 </div>
-                {remote ? <AboutUpdates container /> : (window.metaHarnessDesktop?.windowsStore ||
-                  (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || window.metaHarnessDesktop))) && <AboutUpdates />}
+                {(installedProbes.length > 0 || showAppUpdates) && (
+                  <section aria-label="Updates" className="space-y-3 border-t border-line pt-4">
+                    <h3 className="font-medium">Updates</h3>
+                    {showAppUpdates && <AboutUpdates container={remote} />}
+                    <HarnessUpdates />
+                  </section>
+                )}
                 {onOpenShortcuts && (
                   <div className="space-y-2 border-t border-line pt-4">
                     <h3 className="font-medium">Keyboard shortcuts</h3>
@@ -898,7 +906,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
             {section === "harnesses" && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="settings-heading">
                     Installed harnesses
                   </h2>
@@ -954,7 +962,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               )}
                             </div>
                             <p className="mt-0.5 text-xs text-ink-muted">{probe.auth_hint}</p>
-                            {adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
+                            {!remote && adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
                           </div>
                           <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
                             {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
@@ -981,15 +989,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         />
                         {adapter?.enabled && <HarnessConversationLink adapter={probe.adapter_id} onOpen={() => setConversationHarness(probe.adapter_id)} />}
                         <AdvancedSettings reveal={conversationHarness === probe.adapter_id} section={`harness.${probe.adapter_id}`}
-                          changed={Number(!!adapter?.profile_dir) + Number(quota?.source === "user_calibrated")}
-                          reset={quota?.source === "user_calibrated" || (adapter?.profile_dir && savedProfiles.includes(probe.adapter_id)) ? () => {
+                          changed={Number(!remote && !!adapter?.profile_dir) + Number(quota?.source === "user_calibrated")}
+                          reset={quota?.source === "user_calibrated" || (!remote && adapter?.profile_dir && savedProfiles.includes(probe.adapter_id)) ? () => {
                             void (async () => {
                               const app = useAppStore.getState();
                               if (quota?.source === "user_calibrated") {
                                 const { quota: updated } = await api.updateQuota(probe.adapter_id, { manual_5h_pct: null, manual_weekly_pct: null, plan_label: null });
                                 app.handleWsEvent({ type: "quota.updated", snapshot: updated });
                               }
-                              if (adapter?.profile_dir && savedProfiles.includes(probe.adapter_id)) {
+                              if (!remote && adapter?.profile_dir && savedProfiles.includes(probe.adapter_id)) {
                                 await app.selectHarnessProfile(probe.adapter_id, "default");
                               }
                             })().catch(reportInAppError);
@@ -1012,7 +1020,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               openInitially={conversationHarness === probe.adapter_id} onCloseManager={() => setConversationHarness(null)} />
                           </Suspense>}
                           {quota && <QuotaControls key={probe.adapter_id + quota.source} quota={quota} />}
-                          {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
+                          {!remote && isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
                         </AdvancedSettings>
                         {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
                       </section>
@@ -1078,9 +1086,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "session" && (
               <div className="space-y-5 text-xs">
                 {!activeSession ? (
-                  <div className="rounded-lg border border-line bg-inset/60 p-6 text-center text-ink-muted">
-                    Start or select a session to configure its Orchestrator, custom personas, and permission rules.
-                  </div>
+                  <DraftSessionSettings />
                 ) : (
                   <>
                     <SessionBehaviorSettings key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}

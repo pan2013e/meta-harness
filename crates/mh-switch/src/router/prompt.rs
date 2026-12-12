@@ -183,6 +183,9 @@ impl SwitchEngine {
         {
             buf.push_str("Use chat_send_message to wake a peer for a handoff, or peer_consult when you need a synchronous answer; @handles in final replies are displayed only. Use call_mcp_tool with ServerName meta-harness-switch and ToolName chat_send_message if needed. Recheck after a prior tool error and report a failed delivery explicitly.\n");
         }
+        if member.adapter_id == "antigravity" && matches!(purpose, TurnPurpose::MemoryCuration) {
+            buf.push_str("<meta_harness_context>For memory tools use call_mcp_tool with ServerName meta-harness-switch and ToolName memory_curate_job to save the supplied source turn. Pass the exact turn_id and member_handle from the request in Arguments. Verify the tool result before reporting success. If there is no durable information, reply only SKIP.</meta_harness_context>\n");
+        }
         let mut activated_summaries = Vec::new();
 
         if let Some(time_zone) = scope.time_zone {

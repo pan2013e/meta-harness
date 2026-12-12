@@ -12,6 +12,7 @@ export function trackWorkspaceViewport() {
   const clearPlatform = () => { if (platform) delete root.dataset.platform; };
   if (!viewport) return clearPlatform;
   const mobile = ios || window.matchMedia?.("(any-pointer: coarse)").matches;
+  let last: { x: number; y: number } | null = null;
   let height = 0, top = 0;
   const resize = () => {
     if (Math.abs(viewport.scale - 1) > 0.02 || viewport.height <= 0 ||
@@ -44,6 +45,9 @@ export function trackWorkspaceViewport() {
     if (!keyboardFrame) keyboardFrame = requestAnimationFrame(sampleKeyboard);
   };
   const rotate = () => {
+    // WebKit can retain the keyboard's pan and touch coordinates after rotation.
+    last = null;
+    if (ios && window.scrollY !== 0) window.scrollTo(0, 0);
     height = 0;
     top = 0;
     root.style.removeProperty("--workspace-height");
@@ -53,6 +57,7 @@ export function trackWorkspaceViewport() {
   };
   resize();
   window.addEventListener("orientationchange", rotate);
+  window.screen.orientation?.addEventListener?.("change", rotate);
   viewport.addEventListener("resize", resize);
   viewport.addEventListener("scroll", resize);
   window.addEventListener("resize", resize);
@@ -64,7 +69,7 @@ export function trackWorkspaceViewport() {
   }
   // iOS can pan the visual viewport at a scroll boundary when the keyboard is open.
   // Allow inner scroll areas, text selection, horizontal gestures and pinch zoom.
-  let last: { x: number; y: number } | null = null;
+
   const start = (e: TouchEvent) => {
     const t = e.touches[0];
     last = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
@@ -89,6 +94,7 @@ export function trackWorkspaceViewport() {
   }
   return () => {
     window.removeEventListener("orientationchange", rotate);
+    window.screen.orientation?.removeEventListener?.("change", rotate);
     viewport.removeEventListener("resize", resize);
     viewport.removeEventListener("scroll", resize);
     window.removeEventListener("resize", resize);

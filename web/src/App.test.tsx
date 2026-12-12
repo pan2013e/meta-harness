@@ -285,11 +285,11 @@ it("opens the mention picker before the shared sign-in refresh completes", async
   selection?.addRange(range);
   fireEvent.input(editor);
 
-  expect(screen.getByRole("button", { name: /@codex/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^@codex/ })).toBeTruthy();
   const refreshing = useAppStore.getState().refreshHarnessProbes();
   await act(async () => { finish(); await refreshing; });
   expect(probe).toHaveBeenCalledOnce();
-  expect(screen.getByRole("button", { name: /@codex/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^@codex/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /@claude/ })).toBeNull();
 });
 
@@ -1089,12 +1089,20 @@ it("retries a failed welcome-screen send in the same session", async () => {
       sender_kind: "user", sender_id: "user", recipients: [], kind: "text", content: "Hello",
       turn_id: null, metadata: {}, created_at: 0,
     } });
-  const { sendMessage } = useAppStore.getState();
+  const { sendMessage, updateComposerDraft } = useAppStore.getState();
+  const settings = { orchestrator_member: "claude", confirm_before_dispatch: true, permission_policy: "require_approval" as const };
+  const patch = vi.spyOn(api, "patchSession").mockResolvedValue({ session });
+  updateComposerDraft("welcome:", () => ({ settings }));
+  expect(create).not.toHaveBeenCalled();
+  expect(patch).not.toHaveBeenCalled();
   await expect(sendMessage("Hello")).rejects.toThrow("Connection lost");
   expect(selectSession).not.toHaveBeenCalled();
   expect(useAppStore.getState().sessions).toEqual([]);
   await sendMessage("Hello");
   expect(create).toHaveBeenCalledTimes(1);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining(settings));
+  expect(patch).toHaveBeenCalledExactlyOnceWith(session.id, settings);
+  expect(useAppStore.getState().composerDrafts["welcome:"]?.settings).toBeUndefined();
   expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
   expect(selectSession).toHaveBeenCalledExactlyOnceWith(session.id);
 });
@@ -3047,14 +3055,9 @@ describe("UI primitives", () => {
       }],
     } });
     render(<Composer />);
-    fireEvent.click(screen.getByRole("button", { name: /^Context \d+% left/ }));
-    expect(await screen.findByText("17k / 475k")).toBeTruthy();
-    expect(screen.getByText("System & Persona")).toBeTruthy();
-    expect(screen.getByText("Meta-Harness")).toBeTruthy();
-    expect(screen.getByText("Unattributed harness context")).toBeTruthy();
-    expect(screen.queryByText(/Category estimates use visible context/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Help for Context usage" }));
-    expect(screen.getByText("Category estimates use visible context. The harness reports the total and window.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Context usage for .*4% used · 17k \/ 475k/ }));
+    expect(await screen.findByText(/Context usage · @/)).toBeTruthy();
+    expect(screen.queryByText("Unattributed harness context")).toBeNull();
   });
 
   it("follows mentions in the model menu and keeps effort overrides scoped to the recipient", async () => {
@@ -3746,7 +3749,7 @@ describe("UI primitives", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Inspect files" }));
     fireEvent.click(screen.getByRole("button", { name: "references/usage-and-workflows.md" }));
-    await screen.findByDisplayValue("# Usage and workflows");
+    expect((await screen.findByDisplayValue("# Usage and workflows") as HTMLTextAreaElement).readOnly).toBe(true);
     await act(async () => {
       finishSkillFile({ detail: { skill: builtinSkill, file_path: "SKILL.md", content: "# Meta-Harness Docs" } });
       await slowFile;
@@ -4021,7 +4024,7 @@ it("keeps project Files accessible when a local project has no active chats", as
   );
 });
 
-it("displays remaining subscription quota in the composer ring and drops to 0% on 429 cooldown", () => {
+it("keeps subscription quota out of the composer even during cooldown", () => {
   const codex = {
     adapter_id: "codex",
     display_name: "Codex",
@@ -4051,9 +4054,7 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
     },
   });
   const { rerender } = render(<Composer />);
-  const quotaButton = screen.getByRole("button", { name: /^Quota 78% left, subscription usage$/ });
-  expect(within(quotaButton).getByText("Quota 78% left")).toBeTruthy();
-
+  expect(screen.queryByRole("button", { name: /subscription usage/ })).toBeNull();
   useAppStore.setState({
     quotas: {
       codex: {
@@ -4072,8 +4073,7 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
     },
   });
   rerender(<Composer />);
-  const cooldownButton = screen.getByRole("button", { name: /^Quota 0% left, subscription usage$/ });
-  expect(within(cooldownButton).getByText("Quota 0% left")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /subscription usage/ })).toBeNull();
 });
 
 it("lets users choose which dark theme Follow system resolves to", () => {

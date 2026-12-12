@@ -1,9 +1,10 @@
-import { Tooltip } from "./Tooltip";
+import { OrchestratorPicker } from "./OrchestratorPicker";
+import { quotaWindows } from "./Badges";
 import { Button } from "./Button";
 import { useContextMenu } from "./ContextMenu";
 import { SessionActivityBadge } from "./SessionActivityBadge";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, Brain, Columns2, Crown, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
+import { Activity, Brain, Columns2, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { PortPreview } from "./PortPreview";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
@@ -36,7 +37,7 @@ export function WorkspaceTabs({ children, navigation }: {
 }) {
   const {
     tabs, activeId, activateTab, closeTab, openShellTab, activeProjectId, activeSession, sessionLoading,
-    pendingTitle, projectName, members, orchestrator, sessionDiff, memoryCount,
+    pendingTitle, projectName, members, sessionDiff, memoryCount,
     whiteboardSplitOpen, whiteboardSplitWidthPct, setWhiteboardSplitWidthPct, splitWorkspaceTabId, setWorkspaceSplit,
     toggleWhiteboardWorkspace, activeWhiteboard, whiteboards,
     setSettingsOpen, setMemoryModalOpen, setDiffModalOpen, dockedCollapsed, toggleSidebar,
@@ -52,9 +53,6 @@ export function WorkspaceTabs({ children, navigation }: {
     pendingTitle: state.sessions.find(({ id }) => id === state.sessionLoading?.sessionId)?.title,
     projectName: state.projects.find(({ id }) => id === state.activeProjectId)?.name,
     members: state.members,
-    orchestrator: state.members.find((member) =>
-      member.handle === state.activeSession?.orchestrator_member &&
-      state.probes.some((probe) => probe.adapter_id === member.adapter_id && chatAdapterAvailable(probe, state.remoteAccess))),
     sessionDiff: state.sessionDiffSummary,
     memoryCount: state.memoryJobs.length + state.memoryFacts.length,
     whiteboardSplitOpen: state.whiteboardSplitOpen,
@@ -95,6 +93,7 @@ export function WorkspaceTabs({ children, navigation }: {
   useEffect(() => {
     if (!mobileActionsOpen) return;
     const onPointer = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest(".action-menu")) return;
       if (event.target instanceof Node && !mobileActionsRef.current?.contains(event.target)) {
         setMobileActionsOpen(false);
       }
@@ -190,7 +189,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const showMobileTabs = tabsOverflow || tabs.length > 1;
   const sketchboardLabel = whiteboardCardCount > 0 ? `Sketchboard ${whiteboardCardCount}` : "Sketchboard";
   const hasFoldedMobileActions = Boolean(
-    availableUpdate || showMobileTabs ||
+    availableUpdate || showMobileTabs || chatVisible ||
     (sessionActionsVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
     collapsed
   );
@@ -263,12 +262,7 @@ export function WorkspaceTabs({ children, navigation }: {
             Update available
           </Button>}
           {sessionActionsVisible && <>
-            {orchestrator && !sessionLoading && (
-              <Tooltip asChild text={`Orchestrator @${orchestrator.handle}`}><span
-                className="hidden items-center gap-1 rounded-sm border border-warn/30 bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn lg:inline-flex">
-                <Crown className="h-3 w-3" />@{orchestrator.handle}
-              </span></Tooltip>
-            )}
+            {!sessionLoading && <OrchestratorPicker className="hidden lg:inline-flex" />}
             {showDiff && (
               <Button variant="plain" type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
                 className={`${actionClass} text-pos`}
@@ -370,13 +364,9 @@ export function WorkspaceTabs({ children, navigation }: {
               data-header-menu=""
               className="absolute right-0 top-full z-40 mt-1.5 max-h-[min(70dvh,32rem)] w-56 space-y-0.5 overflow-y-auto overscroll-contain rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
+              <MobileQuotas />
               {sessionActionsVisible && <>
-                {orchestrator && !sessionLoading && (
-                  <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-ink-muted">
-                    <span className="flex items-center gap-1.5 text-warn"><Crown className="h-3 w-3" />@{orchestrator.handle}</span>
-                    <span>Orchestrator</span>
-                  </div>
-                )}
+                {!sessionLoading && <OrchestratorPicker className="inline-flex w-full justify-between" />}
                 {showDiff && (
                   <Button variant="plain"
                     type="button"
@@ -566,4 +556,24 @@ export function WorkspaceTabs({ children, navigation }: {
     })}
     </div>
   </>;
+}
+
+function MobileQuotas() {
+  const probes = useAppStore(s => s.probes);
+  const remote = useAppStore(s => s.remoteAccess);
+  const quotas = useAppStore(s => s.quotas);
+  useEffect(() => {
+    if (remote) void useAppStore.getState().refreshHarnessProbes().catch(() => undefined);
+  }, [remote]);
+  return <div className="border-b border-line px-2 py-1.5 text-ink-muted">
+    {probes.filter(p => chatAdapterAvailable(p, remote)).map(p => {
+      const q = quotas[p.adapter_id];
+      const windows = q ? quotaWindows(q).flatMap(w => w.remaining_pct == null ? [] : [w.remaining_pct]) : [];
+      const label = (q?.rate_limited_until ?? 0) > Date.now() ? "Paused" :
+        windows.length ? Math.round(Math.min(...windows)) + "% left" : "Unavailable";
+      return <div className="flex justify-between gap-2 py-0.5" key={p.adapter_id}>
+        <span>{p.display_name}</span><span className="tabular-nums">{label}</span>
+      </div>;
+    })}
+  </div>;
 }

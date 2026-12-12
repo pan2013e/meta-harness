@@ -82,7 +82,9 @@ fn profiles(
             .flatten()
     });
     let mut profiles = vec![(active_profile, active.profile_dir.clone())];
-    if let Some(separate) = separate {
+    if state.auth.workspace_root.is_none()
+        && let Some(separate) = separate
+    {
         profiles.push(if active_profile == NativeProfile::Default {
             (NativeProfile::Separate, Some(separate))
         } else {

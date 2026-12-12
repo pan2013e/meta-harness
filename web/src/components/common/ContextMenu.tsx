@@ -33,12 +33,11 @@ export function useContextMenu(label: string) {
   };
 }
 
-export function ContextMenu({ location, items, label, onClose, touchSheet = true }: {
+export function ContextMenu({ location, items, label, onClose }: {
   location: MenuLocation;
   items: ContextMenuItem[];
   label: string;
   onClose: () => void;
-  touchSheet?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -83,10 +82,8 @@ export function ContextMenu({ location, items, label, onClose, touchSheet = true
 
   return createPortal(
     <>
-      {touchSheet && <div className="action-sheet-backdrop" aria-hidden="true" onPointerDown={onClose} />}
       <div
         ref={ref}
-        data-touch-sheet={touchSheet || undefined}
         role="menu"
         aria-label={label}
         tabIndex={-1}
@@ -113,10 +110,6 @@ export function ContextMenu({ location, items, label, onClose, touchSheet = true
           enabled[next].focus();
         }}
       >
-        {touchSheet && <>
-          <div className="action-sheet-handle" aria-hidden="true" />
-          <div className="action-menu-title" aria-hidden="true">{label}</div>
-        </>}
         {items.map((item) => {
           const Icon = item.icon;
           const danger = item.tone === "danger";

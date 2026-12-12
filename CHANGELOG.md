@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- Import a harness conversation directly beside **New chat**. Switch the orchestrator from the chat header and set routing and approval preferences before the first message.
+- Check installed harness CLIs and ACP wrappers together in **Settings → About**.
+
+### Changed
+
+- Docker uses one managed profile per harness under the app data directory. Existing default or custom profile users may need to sign in again. Native profile options remain available.
+- Show a compact context total, put mobile quota summaries in the workspace menu, and open touch menus beside their controls. Rotate quick starts when opening a fresh draft.
+- Identify orchestrator and dispatched replies in chat. Reply uses the current orchestrator alias or the original member and includes context for dispatched work.
+- Include the app version in the bundled Meta-Harness Docs guide. Built-in skill files are read-only in Settings and the API.
+
+### Fixed
+
+- Refresh mobile header touch targets on rotation, align notifications to the viewport and add dismissal controls for feedback.
+- Give Antigravity explicit tool instructions for saving project memory.
+
 ## 2.6.1
 
 ### Fixed

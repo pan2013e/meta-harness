@@ -814,8 +814,10 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       await page.evaluate(() => document.fonts.ready);
       await take(page, mobile ? "74-mobile-claude-usage.png" : "73-claude-usage.png", "Claude usage check paused", "Settings", viewport,
         "The usage meter shows when checks can resume while Claude stays available for turns.");
-      const card = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Codex", exact: true }) });
-      await card.getByRole("button", { name: "Check CLI version" }).click();
+      if (mobile) await dialog.getByRole("button", { name: "Back to Settings sections" }).click();
+      await dialog.getByRole("button", { name: "About", exact: true }).click();
+      await dialog.getByRole("button", { name: "Check all CLIs and ACP wrappers" }).click();
+      const card = dialog.getByRole("heading", { name: "Codex", exact: true }).locator("..");
       const update = card.getByRole("button", { name: "Update ACP wrapper" });
       await update.waitFor();
       await update.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));

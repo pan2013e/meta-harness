@@ -1,5 +1,4 @@
 import { History } from "lucide-react";
-import { IconButton } from "../common/IconButton";
 import { Badge } from "../common/Badge";
 import { confirm } from "../common/confirm";
 import { LongPressArea } from "../common/LongPressArea";
@@ -14,7 +13,7 @@ import {
   ArchiveRestore,
   Check,
   ChevronRight,
-  ChevronDown,
+
   ChevronsUpDown,
   FileInput,
   Copy,
@@ -43,7 +42,7 @@ import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useProjectPush } from "../../projectPush";
 import type { Session } from "../../types/api";
-import { ContextMenu, contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
+import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
 
 const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
 
@@ -118,7 +117,6 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
   const [editingTitle, setEditingTitle] = useState("");
   const collapseButton = useRef<HTMLButtonElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
-  const { openMenu: openNewChatMenu, contextMenu: newChatMenu } = useContextMenu("New chat options");
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     location: MenuLocation;
@@ -446,15 +444,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Button size="sm" icon={MessageSquarePlus} className="pointer-coarse:min-h-11"
               onClick={() => { startSessionDraft(); onNavigate?.(); }}>New chat</Button>
-            <IconButton size="sm" icon={ChevronDown} className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" label="New chat options" aria-haspopup="menu"
-              onClick={(event) => openNewChatMenu(contextMenuLocation(event, event.currentTarget), [
-                { label: "Import harness session…", icon: FileInput, action: () => {
-                  useAppStore.getState().setImportModalOpen(true);
-                  onNavigate?.();
-                }},
-              ])} />
+            <Button size="sm" icon={FileInput} className="pointer-coarse:min-h-11"
+              aria-label="Import harness session" onClick={() => {
+                useAppStore.getState().setImportModalOpen(true);
+                onNavigate?.();
+              }}>Import</Button>
           </div>
-          {newChatMenu}
         </div>
         <div className="space-y-0.5">
           {activeSessions.map((s) => {
@@ -595,7 +590,6 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
         <ContextMenu
           location={contextMenu.location}
           label="Session actions"
-          touchSheet={false}
           onClose={closeContextMenu}
           items={[
             { label: "Export JSON", icon: Download, action: () => runSessionAction(

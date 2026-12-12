@@ -160,5 +160,5 @@ test("keeps quota resets and profile controls readable", async ({ page, workspac
   const profile = settings.locator("section").filter({ has: page.getByRole("heading", { name: "Codex", exact: true }) }).first();
   await expect(profile.getByRole("button", { name: "Sign in to separate profile" })).toBeEnabled();
   await expect(profile.getByRole("button", { name: "Use default CLI profile" })).toBeEnabled();
-  await expect(profile.getByRole("button", { name: "Check CLI version" })).toBeEnabled();
+  await expect(profile.getByRole("button", { name: "Check CLI version" })).toHaveCount(0);
 });

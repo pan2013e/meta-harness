@@ -76,7 +76,7 @@ export function NotificationViewport() {
   if (items.length === 0) return null;
   return createPortal(
     <aside aria-label="In-app notifications"
-      className={`notifications ${host === document.body ? "fixed" : "in-dialog absolute"} pointer-events-none bottom-4 right-4 z-[100] flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2`}>
+      className={`notifications fixed pointer-events-none bottom-4 right-4 z-[100] flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2`}>
       {items.map((item) => <NotificationToast key={item.id} item={item} />)}
     </aside>,
     host,

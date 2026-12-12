@@ -8,19 +8,15 @@ import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMem
 import {
   Check,
   ChevronDown,
-  CircleGauge,
   CornerDownLeft,
   Cpu,
-  Gauge,
   Loader2,
   Paperclip,
   Quote,
   Send,
-  SlidersHorizontal,
   Square,
   X,
 } from "lucide-react";
-import { useContextMenu } from "../common/ContextMenu";
 import { SideChatAgentContext } from "./sideChatContext";
 import { api } from "../../api/client";
 import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides, useAppStore } from "../../store/useAppStore";
@@ -33,8 +29,8 @@ import type {
   QuotaSnapshot,
   SessionMember,
 } from "../../types/api";
-import { HarnessAvatar, QuotaSnapshotSummary, quotaWindowName, quotaWindows } from "../common/Badges";
-import { contextUsageSegments, formatCompactTokens } from "./contextUsage";
+import { HarnessAvatar, quotaWindowName, quotaWindows } from "../common/Badges";
+import { formatCompactTokens } from "./contextUsage";
 import { Tooltip } from "../common/Tooltip";
 import { modelDisplayName } from "../common/ModelLabel";
 import { APPROVAL_MODES } from "../common/approvalModes";
@@ -220,8 +216,6 @@ export const Composer = memo(function Composer({
     memoryJobs,
     memoryFacts,
     skills,
-    pendingPermissionPolicy,
-    setPendingPermissionPolicy,
     startSessionDraft,
     archiveSession,
     sendMessage,
@@ -253,8 +247,6 @@ export const Composer = memo(function Composer({
     memoryJobs: state.memoryJobs,
     memoryFacts: state.memoryFacts,
     skills: state.skills,
-    pendingPermissionPolicy: state.pendingPermissionPolicy,
-    setPendingPermissionPolicy: state.setPendingPermissionPolicy,
     startSessionDraft: state.startSessionDraft,
     archiveSession: state.archiveSession,
     sendMessage: state.sendMessage,
@@ -272,7 +264,7 @@ export const Composer = memo(function Composer({
   const sideChat = Boolean(activeSession?.side_chat_parent_id);
   const sideChatAgent = useContext(SideChatAgentContext);
   const draftKey = useChatStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
-  const { text, quotes, sending, images, modelOverrides: draftOverrides } = useChatStore(
+  const { text, quotes, sending, images, settings, modelOverrides: draftOverrides } = useChatStore(
     (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
   const savedOverrides = useMemo(() => readComposerModelOverrides(draftKey), [draftKey]);
@@ -307,14 +299,12 @@ export const Composer = memo(function Composer({
   } | null>(null);
   const [permOpen, setPermOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [quotaOpen, setQuotaOpen] = useState(false);
   const [draftEstimate, setDraftEstimate] = useState<{ text: string; model: string | null; tokens: number } | null>(null);
   const [contextMemberHandle, setContextMemberHandle] = useState<string | null>(null);
   const editorRef = useRef<MentionEditorHandle | null>(null);
   const touchControl = useRef<HTMLButtonElement | null>(null);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuId = useId();
-  const options = useContextMenu("Composer options");
 
   const addFiles = (files: File[]) => {
     const current = chatStore.getState().composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT;
@@ -410,11 +400,12 @@ export const Composer = memo(function Composer({
       );
     }
     return (
-      availableMembers.find((m) => m.adapter_id === "antigravity") ??
+      availableMembers.find((m) => m.handle === settings?.orchestrator_member) ??
+      availableMembers.find((m) => m.handle === "antigravity") ??
       availableMembers[0] ??
       null
     );
-  }, [activeSession, availableMembers]);
+  }, [activeSession, availableMembers, settings?.orchestrator_member]);
 
   const validHandleSet = useMemo(() => {
     const s = new Set<string>(availableMembers.map((m) => m.handle));
@@ -439,8 +430,8 @@ export const Composer = memo(function Composer({
 
   const mentioning = mentionQuery !== null && !menuDismissed;
   useEffect(() => {
-    if (remoteAccess && (mentioning || quotaOpen)) void refreshHarnessProbes().catch(() => undefined);
-  }, [remoteAccess, mentioning, quotaOpen, refreshHarnessProbes]);
+    if (remoteAccess && mentioning) void refreshHarnessProbes().catch(() => undefined);
+  }, [remoteAccess, mentioning, refreshHarnessProbes]);
 
   const [quotaClock, setQuotaClock] = useState(0);
   useEffect(() => {
@@ -469,7 +460,7 @@ export const Composer = memo(function Composer({
     const base = [
       ...availableMembers.map((m) => ({
         handle: m.handle,
-        desc: m.display_name,
+        desc: m.handle === orchestrator?.handle ? "Executor" : m.display_name,
         accent: adapters[m.adapter_id]?.accent_color ?? "var(--mh-brand)",
         pctLabel: memberQuotaLabel(m.adapter_id),
       })),
@@ -477,7 +468,7 @@ export const Composer = memo(function Composer({
         ? [
             {
               handle: "orchestrator",
-              desc: "Session Orchestrator",
+              desc: `@${orchestrator.handle}`,
               accent: "var(--mh-warn)",
               pctLabel: null,
             },
@@ -494,7 +485,8 @@ export const Composer = memo(function Composer({
           ]
         : []),
     ];
-    return base.filter((c) => c.handle.toLowerCase().startsWith(mentionQuery));
+    return base.filter((c) => c.handle.toLowerCase().startsWith(mentionQuery) ||
+      (c.handle === "orchestrator" && orchestrator?.handle.toLowerCase().startsWith(mentionQuery)));
   }, [mentionQuery, menuDismissed, availableMembers, orchestrator, adapters, quotas, quotaClock]);
 
   const slashCommandsMap = useMemo(() => {
@@ -683,7 +675,6 @@ export const Composer = memo(function Composer({
     setModelMenu(null);
     setPermOpen(false);
     setContextOpen(false);
-    setQuotaOpen(false);
   };
 
   const editModelSettings = (settings: ModelSelection) => {
@@ -713,7 +704,7 @@ export const Composer = memo(function Composer({
   }, [isModelMenuOpen]);
 
   const currentPolicy: PermissionPolicy =
-    activeSession?.permission_policy ?? pendingPermissionPolicy;
+    activeSession?.permission_policy ?? settings?.permission_policy ?? "approve_for_me";
   const approval = APPROVAL_MODES.find((mode) => mode.value === currentPolicy) ?? APPROVAL_MODES[0];
 
   const contextMembersList: MemberContextBreakdown[] = useMemo(() => {
@@ -777,23 +768,9 @@ export const Composer = memo(function Composer({
   const modelFallback = contextMember ? adapterCatalogs[contextMember.adapter_id]?.default_context_window : undefined;
   const contextWindow = Math.max(reportedUsage
     ? reportedContext : modelContextWindow(contextModel, sameModel ? reportedContext : modelFallback ?? 200_000), 1);
-  const contextSegments = useMemo(() => activeContextBreakdown ? contextUsageSegments(activeContextBreakdown, draftTokens) : [], [activeContextBreakdown, draftTokens]);
-  const estimatedContextTotal = contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
-  const contextTotalWithDraft = reportedUsage ? activeContextBreakdown.used_tokens + draftTokens : estimatedContextTotal;
-  const remainingContext = Math.max(0, 100 - (contextTotalWithDraft / contextWindow) * 100);
-  const contextLeft = formatPercent(Math.floor(remainingContext));
-  const quotaIds = [...new Set(recipients.map((member) => member.adapter_id))];
-  const limitingQuota = quotaIds.reduce<{ pct: number; window: string; name: string } | null>((lowest, id) => {
-    const remaining = quotaRemaining(quotas[id]);
-    return remaining && (!lowest || remaining.pct < lowest.pct)
-      ? { ...remaining, name: adapters[id]?.display_name ?? id } : lowest;
-  }, null);
-  const remainingQuota = limitingQuota?.pct ?? null;
-  const quotaLabel = remainingQuota === null ? "Quota —" : `Quota ${formatPercent(remainingQuota)} left`;
-  const quotaHint = limitingQuota
-    ? `${limitingQuota.name} · ${limitingQuota.window} · ${formatPercent(limitingQuota.pct)} left`
-    : "Quota unavailable";
-
+  const contextTotalWithDraft = (activeContextBreakdown?.used_tokens ?? 0) + draftTokens;
+  const usedPercent = contextTotalWithDraft / contextWindow * 100;
+  const usageLabel = `${formatPercent(usedPercent)} used · ${formatCompactTokens(contextTotalWithDraft)} / ${formatCompactTokens(contextWindow)}`;
 
   const handleSend = async (compactBeforeSend = false) => {
     if (!canSend || (compactBeforeSend && anyActive)) return;
@@ -953,7 +930,7 @@ export const Composer = memo(function Composer({
     setPermOpen(false);
     if (sessionLoading || workspaceLoadError) return;
     if (!activeSession) {
-      setPendingPermissionPolicy(policy);
+      updateComposerDraft(draftKey, draft => ({ settings: { ...draft.settings, permission_policy: policy } }));
       return;
     }
     try {
@@ -976,7 +953,6 @@ export const Composer = memo(function Composer({
 
   return (
     <div className="chat-composer relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
-      {options.contextMenu}
       <div className="relative mx-auto max-w-[52rem] @container">
         {activeSession && !sideChat && !anyActive && canSend && !sessionAction && !projectAction && raw && (
           <PromptCacheBanner
@@ -997,6 +973,7 @@ export const Composer = memo(function Composer({
             {candidates.map((c, idx) => (
               <Button variant="plain"
                 key={c.handle}
+                aria-label={`@${c.handle} · ${c.desc}`}
                 type="button"
                 data-active={idx === selectedIdx}
                 onMouseDown={(event) => event.preventDefault()}
@@ -1462,18 +1439,6 @@ export const Composer = memo(function Composer({
                 </div>
               )}
 
-              <Button variant="plain" type="button" className="composer-options hidden" aria-label="Composer options" aria-haspopup="menu"
-                onClick={event => {
-                  closeAllMenus();
-                  const anchor = event.currentTarget;
-                  const rect = anchor.getBoundingClientRect();
-                  options.openMenu({ anchor, x: rect.left, y: rect.top }, [
-                    ...(sideChat ? [] : [{ label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) }]),
-                    ...(quotaIds.length ? [{ label: remainingQuota === null ? "Quota unavailable" : quotaLabel, icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
-                    ...(activeContextBreakdown ? [{ label: `Context ${contextLeft} left · ${formatCompactTokens(contextTotalWithDraft)} used`, icon: Gauge, action: () => setContextOpen(true) }] : []),
-                  ]);
-                }}><SlidersHorizontal size={17} /></Button>
-
               {/* Permissions Selector Pill */}
               {sideChat && (
                 <Tooltip asChild text="Read-only workspace"><span
@@ -1494,7 +1459,7 @@ export const Composer = memo(function Composer({
                     closeAllMenus();
                     setPermOpen(next);
                   }}
-                  className={sideChat ? "hidden" : "inline-flex h-7 items-center gap-1 rounded-md border border-line bg-elevated px-2 text-ink-soft transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"}
+                  className={sideChat ? "hidden" : "composer-permission inline-flex h-7 items-center gap-1 rounded-md border border-line bg-elevated px-2 text-ink-soft transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"}
                 >
                   <approval.Icon aria-hidden="true" className={`w-3 h-3 shrink-0 ${approval.color}`} />
                   <span className="hidden sm:inline">{approval.label}</span>
@@ -1543,50 +1508,12 @@ export const Composer = memo(function Composer({
             </div>
 
             <div className="composer-actions ml-auto flex max-w-full items-center justify-end gap-2 whitespace-nowrap sm:@max-[44rem]:w-full sm:@max-[44rem]:justify-start">
-              {quotaIds.length > 0 && (
-                <div className="composer-secondary @min-[48rem]:relative">
-                  <Tooltip className="composer-meter" text={quotaHint}>
-                  <Button variant="plain"
-                    type="button"
-                    aria-label={`${quotaLabel}, subscription usage`}
-                    aria-expanded={quotaOpen}
-                    onClick={() => {
-                      const next = !quotaOpen;
-                      closeAllMenus();
-                      setQuotaOpen(next);
-                    }}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 text-xs tabular-nums text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
-                  >
-                    {remainingQuota === null
-                      ? <CircleGauge className="h-[15px] w-[15px]" />
-                      : <ContextRing pct={remainingQuota} />}
-                    <span>{quotaLabel}</span>
-                  </Button>
-                  </Tooltip>
-                  {quotaOpen && (
-                    <>
-                      <div className="fixed inset-0 z-20" onClick={closeAllMenus} />
-                      <div className="absolute bottom-full right-0 z-30 mb-2 w-64 max-w-full max-h-64 space-y-3 overflow-y-auto rounded-menu border border-line-strong bg-panel p-3 text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none">
-                        <h3 className="font-semibold text-ink">Subscription usage</h3>
-                        {quotaIds.map((id) => (
-                          <div key={id} className="space-y-1.5">
-                            <p className="font-medium text-ink-soft">{adapters[id]?.display_name ?? id}</p>
-                            {quotas[id] ? <QuotaSnapshotSummary quota={quotas[id]} compact /> : (
-                              <p className="text-2xs text-ink-muted">Usage unavailable</p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              {/* Context Usage Ring & Composition Popover (anchored inward right-0) */}
               {activeContextBreakdown && (
                 <div className="composer-secondary @min-[48rem]:relative">
-                  <Tooltip className="composer-meter" text="Space left in the model’s context window">
+                  <Tooltip className="composer-meter" text={`@${activeContextBreakdown.handle} · ${usageLabel}`}>
                   <Button variant="plain"
                     type="button"
+                    aria-label={`Context usage for @${activeContextBreakdown.handle}, ${usageLabel}`}
                     aria-expanded={contextOpen}
                     onClick={() => {
                       const next = !contextOpen;
@@ -1595,8 +1522,8 @@ export const Composer = memo(function Composer({
                     }}
                     className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 text-xs tabular-nums text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
                   >
-                    <ContextRing pct={remainingContext} />
-                    <span>Context {contextLeft} left · {formatCompactTokens(contextTotalWithDraft)} used</span>
+                    <ContextRing pct={usedPercent} />
+                    <span>{usageLabel}</span>
                   </Button>
                   </Tooltip>
 
@@ -1611,11 +1538,8 @@ export const Composer = memo(function Composer({
                           activeContextBreakdown={activeContextBreakdown}
                           contextMembersList={contextMembersList}
                           setContextMemberHandle={setContextMemberHandle}
-                          contextWindow={contextWindow}
-                          contextTotalWithDraft={contextTotalWithDraft}
-                          estimatedContextTotal={estimatedContextTotal}
-                          reportedUsage={reportedUsage}
-                          contextSegments={contextSegments}
+                          usageLabel={usageLabel}
+                          reportedUsage={reportedUsage && draftTokens === 0}
                         />
                       </Suspense>
                     </>
@@ -1676,7 +1600,7 @@ function ContextRing({ pct }: { pct: number }) {
   const r = 5.5;
   const circ = 2 * Math.PI * r;
   const offset = circ - (clamped / 100) * circ;
-  const stroke = clamped > 50 ? "var(--mh-pos)" : clamped >= 20 ? "var(--mh-warn)" : "var(--mh-neg)";
+  const stroke = clamped < 50 ? "var(--mh-pos)" : clamped <= 80 ? "var(--mh-warn)" : "var(--mh-neg)";
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <circle

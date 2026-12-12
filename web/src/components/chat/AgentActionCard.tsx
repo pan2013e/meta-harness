@@ -1,3 +1,5 @@
+import { IconButton } from "../common/IconButton";
+import { X } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "../common/Badge";
 import { HarnessAvatar } from "../common/Badges";
@@ -33,9 +35,12 @@ export function AgentActionCard({ proposal, onDecide }: {
     }
   };
 
+  const [dismissed, setDismissed] = useState<string>();
   if (proposal.decision !== "pending") {
+    if (dismissed === proposal.id && proposal.decision !== "applying") return null;
     return (
       <div role="status" aria-live="polite" className="rounded-lg border border-line bg-panel px-3 py-2 text-xs text-ink-muted">
+        {proposal.decision !== "applying" && <IconButton icon={X} className="float-right" label="Dismiss decision result" onClick={() => setDismissed(proposal.id)} />}
         {proposal.decision_label ?? (proposal.decision === "applying" ? "Applying your decision…" : proposal.decision === "approved" ? "Approved by you" :
           proposal.decision === "discarded" ? "Discarded by you" : "Could not apply the request")}
         {proposal.decided_at && ` · ${new Date(proposal.decided_at).toLocaleTimeString([], { timeStyle: "short" })}`}

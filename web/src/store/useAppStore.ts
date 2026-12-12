@@ -22,7 +22,6 @@ import type {
   NotificationPreferences,
   PendingPermissionView,
   PreviewPortRange,
-  PermissionPolicy,
   PermissionRule,
   Project,
   ProjectFact,
@@ -66,7 +65,12 @@ function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly Tra
 export type StartupTask = "workspace" | "models" | "quota";
 export type SettingsSection = "experimental" | "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
+export type DraftSettings = Partial<Pick<Session,
+  "permission_policy" | "confirm_before_dispatch" | "guidance_mode" | "max_hops"
+>> & { orchestrator_member?: string };
+
 export interface ComposerDraft {
+  settings?: DraftSettings;
   text: string;
   quotes: Array<{ id: string; author: string; text: string; href?: string }>;
   images: Array<{ file: File; url: string }>;
@@ -263,7 +267,6 @@ interface AppState {
   activeTabId: string | null;
   pickingFolder: boolean;
   quotasRefreshing: boolean;
-  pendingPermissionPolicy: PermissionPolicy;
   notificationPreferences: NotificationPreferences;
 
   adapters: Record<string, AdapterConfig>;
@@ -383,7 +386,6 @@ interface AppState {
   closeTab: (tabId: string) => void;
   openSideChatTab: (parentId: string, sideId: string, title: string) => void;
   setWorkspaceSplit: (tabId: string | null) => void;
-  setPendingPermissionPolicy: (policy: PermissionPolicy) => void;
   saveNotificationPreferences: (prefs: NotificationPreferences) => Promise<void>;
   resolvePermission: (sessionId: string, requestId: string, optionId: string, pattern?: string) => Promise<void>;
   openProjectWithNativeOrModal: () => Promise<void>;
@@ -883,7 +885,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
     seenMessageSeq: {},
     pickingFolder: false,
     quotasRefreshing: false,
-    pendingPermissionPolicy: "approve_for_me",
     notificationPreferences: { enabled: false, approval_requests: false, turn_completions: false },
 
     adapters: {},
@@ -1419,7 +1420,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
         set({ activeTabId: null });
       }
     },
-    setPendingPermissionPolicy: (policy) => set({ pendingPermissionPolicy: policy }),
     saveNotificationPreferences: async (prefs) => {
       set({ notificationPreferences: await api.saveNotificationPreferences(prefs) });
     },
@@ -2026,14 +2026,22 @@ export const createAppStore = () => create<AppState>((set, get) => {
       let draftSession: Session | undefined;
       let draftMembers: SessionMember[] = [];
       if (!sid) {
+        const settings = current.composerDrafts[draftKey]?.settings ?? {};
+        const { max_hops, guidance_mode, ...initial } = settings;
         draftSession = pendingDraftSessions.get(project);
+        const retrying = !!draftSession;
         if (!draftSession) {
-          const payload = { title: "New session", permission_policy: current.pendingPermissionPolicy };
+          const payload = { title: "New session", permission_policy: initial.permission_policy ?? "approve_for_me" as const, ...initial };
           const { session, members } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
           draftMembers = members;
           pendingDraftSessions.set(project, session);
           if (get().activeProjectId === project) set(s => ({ sessions: s.sessions.filter(item => item.id !== session.id) }));
           draftSession = session;
+        }
+        if ((retrying && Object.keys(settings).length > 0) || max_hops !== undefined || guidance_mode !== undefined) {
+          const patched = await api.patchSession(draftSession.id, settings);
+          draftSession = patched.session;
+          pendingDraftSessions.set(project, draftSession);
         }
         if (request !== projectRequest || selection !== sessionRequest || get().activeTabId !== current.activeTabId) {
           throw new Error("The selected workspace changed before the message could be sent.");
@@ -2058,7 +2066,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
             saveComposerModelOverrides(created.id, modelOverrides);
             return { composerDrafts: {
               ...composerDrafts,
-              [welcomeKey]: { ...followUp, text: transferText ? "" : followUp.text, modelOverrides: {} },
+              [welcomeKey]: { ...followUp, settings: undefined, text: transferText ? "" : followUp.text, modelOverrides: {} },
               [created.id]: {
                 ...destination,
                 text: transferText ? [destination.text, followUp.text].filter(Boolean).join("\n") : destination.text,

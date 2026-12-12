@@ -76,6 +76,8 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
     }
   };
 
+  const [dismissed, setDismissed] = useState<string>();
+  if (base?.base_head_sha && base.base_head_sha === dismissed && !updating) return null;
   if (!base?.behind && !completed && !updating) return null;
   if (completed && !base?.behind) return (
     <div className="mx-3 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-pos/30 bg-pos-soft p-3 text-sm">
@@ -93,6 +95,7 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
         <Button size="sm" variant="primary" icon={GitMerge} loading={updating} disabled={!!reason}
           onClick={() => void update()}>Update session</Button>
       </Tooltip>
+      {!updating && <IconButton icon={X} label="Dismiss base update" onClick={() => setDismissed(base?.base_head_sha)} />}
     </div>
     {showCommits && <div id={commitsId} className="max-h-48 space-y-2 overflow-auto rounded-lg border border-line bg-panel p-3 text-xs">
       <ul className="space-y-1">{base?.commit_subjects.map((subject, index) => <li key={`${index}-${subject}`} className="break-words">{subject}</li>)}</ul>

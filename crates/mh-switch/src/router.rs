@@ -3707,6 +3707,9 @@ impl SwitchEngine {
                 "resume_chain_id": context_chain, "resume_brief": resume_brief,
                 "resume_access": task.access,
             });
+            if matches!(purpose, TurnPurpose::AgentDispatch) {
+                chat_metadata["dispatched"] = json!(true);
+            }
             let carried_access = carry_access(inherited, &member.access);
             if !carried_access.is_empty() {
                 chat_metadata["resume_inherited_access"] = json!(carried_access);
@@ -6715,6 +6718,28 @@ mod prompt_and_tool_scope_tests {
         }];
         for adapter in ["antigravity", "codex", "claude"] {
             member.adapter_id = adapter.into();
+            let (curation, _, _, _) = engine
+                .compose_prompt(
+                    &session,
+                    &member,
+                    &[],
+                    "Curate this turn",
+                    &TurnPurpose::MemoryCuration,
+                    PromptScope {
+                        skills: &skills,
+                        time_zone: None,
+                        first_message: false,
+                        include_skill_catalog: false,
+                        managed_executor: false,
+                        access: &mh_core::EffectiveAccessScope::default(),
+                    },
+                )
+                .await;
+            assert_eq!(
+                curation.contains("ToolName memory_curate_job"),
+                adapter == "antigravity"
+            );
+            assert!(!curation.contains("ToolName chat_send_message"));
             for include in [true, false] {
                 let (prompt, _, _, _) = engine
                     .compose_prompt(

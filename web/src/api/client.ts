@@ -13,6 +13,7 @@ import type {
   AdapterModelPref,
   AdapterProbeStatus,
   ChatMessage,
+  CreateSessionRequest,
   DiscoveredConfigOption,
   EpisodicJob,
   FsEntry,
@@ -25,13 +26,12 @@ import type {
   GlobalPersona,
   HarnessCliVersion,
   HarnessOperation,
-  IsolationMode,
   MemberRole,
   MemberStatus,
   MessageOptions,
   NotificationPreferences,
+  PatchSessionRequest,
   PendingPermissionView,
-  PermissionPolicy,
   PermissionRule,
   Project,
   QuestionResponse,
@@ -646,11 +646,6 @@ export const api = {
       `/api/skills/${encodeURIComponent(id)}`,
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
-  resetSkill: (id: string) =>
-    apiFetch<{ skill: SkillSummary }>(
-      `/api/skills/${encodeURIComponent(id)}/reset`,
-      { method: "POST" }
-    ),
   deleteSkill: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/api/skills/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -785,25 +780,13 @@ export const api = {
     ),
   createSession: (
     projectId: string,
-    payload: {
-      title?: string;
-      orchestrator_member?: string | null;
-      confirm_before_dispatch?: boolean;
-      isolation_mode?: IsolationMode;
-      permission_policy?: PermissionPolicy;
-    }
+    payload: CreateSessionRequest,
   ) =>
     apiFetch<{ session: Session; members: SessionMember[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/sessions`,
       { method: "POST", body: JSON.stringify(payload) }
     ),
-  createStandaloneSession: (payload: {
-    title?: string;
-    orchestrator_member?: string | null;
-    confirm_before_dispatch?: boolean;
-    isolation_mode?: IsolationMode;
-    permission_policy?: PermissionPolicy;
-  }) =>
+  createStandaloneSession: (payload: CreateSessionRequest) =>
     apiFetch<{ session: Session; members: SessionMember[] }>("/api/sessions", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -814,19 +797,7 @@ export const api = {
     apiFetch<Pick<Session, "id" | "title" | "project_id" | "side_chat_parent_id">>(`/api/sessions/${encodeURIComponent(sessionId)}/reference`),
   patchSession: (
     sessionId: string,
-    payload: {
-      title?: string;
-      orchestrator_member?: string | null;
-      confirm_before_dispatch?: boolean;
-      max_hops?: number;
-      permission_policy?: PermissionPolicy;
-      archived?: boolean;
-      pinned?: boolean;
-      guidance_mode?: Session["guidance_mode"];
-      check_command_override?: string | null;
-      workspace_backend_override?: WorkspaceBackend | null;
-      active_whiteboard_id?: string | null;
-    }
+    payload: PatchSessionRequest,
   ) =>
     apiFetch<{ session: Session; harness_warnings?: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,

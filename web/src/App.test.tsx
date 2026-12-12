@@ -3343,9 +3343,18 @@ describe("UI primitives", () => {
   it("applies the labeled approval and turn controls to the current session", async () => {
     const close = vi.fn();
     useAppStore.setState({ activeSession: testSession, settingsSection: "session" });
-    const patch = vi.spyOn(api, "patchSession").mockImplementation(async (_id, change) => ({
-      session: { ...useAppStore.getState().activeSession!, ...change }, harness_warnings: [],
-    }));
+    const patch = vi.spyOn(api, "patchSession").mockImplementation(async (_id, change) => {
+      const session = useAppStore.getState().activeSession!;
+      return {
+        session: {
+          ...session,
+          permission_policy: change.permission_policy ?? session.permission_policy,
+          guidance_mode: change.guidance_mode ?? session.guidance_mode,
+          max_hops: change.max_hops ?? session.max_hops,
+        },
+        harness_warnings: [],
+      };
+    });
     render(<SettingsDialog onClose={close} />);
     const radio = screen.getByRole<HTMLInputElement>("radio", { name: "Require approval" });
     expect(radio.checked).toBe(true);

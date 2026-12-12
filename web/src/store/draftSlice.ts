@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand";
-import type { ChatMessage, ModelSelection, Session } from "../types/api";
+import type { ChatMessage, ModelSelection, Session, SessionMember } from "../types/api";
 import type { AppState } from "./useAppStore";
 
 export type DraftSettings = Partial<Pick<Session,
@@ -15,6 +15,12 @@ export interface ComposerDraft {
   sending: boolean;
   pending?: { id: string; content: string; imageCount: number; preparing: boolean };
   retry?: { id: string; content: string; overrides: string; imageUrls: string[] };
+}
+
+export interface PendingDraftSession {
+  session: Session;
+  members: SessionMember[];
+  defaultMaxHops: number;
 }
 
 interface QuestionDraft {
@@ -69,6 +75,7 @@ export function saveComposerModelOverrides(key: string, selections: Record<strin
 
 export interface DraftSlice {
   composerDrafts: Record<string, ComposerDraft>;
+  pendingDraftSessions: ReadonlyMap<string | null, PendingDraftSession>;
   questionDrafts: Record<string, QuestionDraft>;
   setQuestionDraftValue: (sessionId: string, questionId: string, field: string, value: string) => void;
   updateComposerDraft: (key: string, update: (draft: ComposerDraft) => Partial<ComposerDraft>) => void;
@@ -82,6 +89,7 @@ export function createDraftSlice(
 ): DraftSlice {
   return {
     composerDrafts: {},
+    pendingDraftSessions: new Map(),
     questionDrafts: {},
     setQuestionDraftValue: (sessionId, questionId, field, value) => set((state) => ({
       questionDrafts: {

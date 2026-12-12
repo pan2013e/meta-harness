@@ -6,7 +6,8 @@ import type {
   PermissionRule, Session, SessionContextReport, SessionDiffReport, SessionDiffSummary,
   SessionMember, TurnTrajectory, WsEvent,
 } from "../types/api";
-import { composerDraftKey, discardResolvedQuestionDrafts, EMPTY_COMPOSER_DRAFT, saveComposerModelOverrides } from "./draftSlice";
+import { composerDraftKey, discardResolvedQuestionDrafts, EMPTY_COMPOSER_DRAFT, saveComposerModelOverrides, type PendingDraftSession } from "./draftSlice";
+import { selectOrchestrator } from "./orchestratorSelection";
 import type { AppState } from "./useAppStore";
 import type { WorkspaceTab } from "./workspaceSlice";
 
@@ -121,7 +122,6 @@ export function createSessionSlice(
   get: StoreApi<AppState>["getState"],
   { projectRequest, catchUpTurn, cancelTurnLoads, clearSessionWhiteboards, showSessionTab, closeSessionTabs }: SessionDependencies,
 ) {
-  const pendingDraftSessions = new Map<string | null, { session: Session; defaultMaxHops: number }>();
   let sessionRequest = 0;
   let sessionFetch: AbortController | undefined;
   let contextRequest = 0;
@@ -180,7 +180,7 @@ export function createSessionSlice(
   };
 
   const visibleSessions = (projectId: string | null, sessions: Session[]) => {
-    const pending = pendingDraftSessions.get(projectId)?.session;
+    const pending = get().pendingDraftSessions.get(projectId)?.session;
     return pending ? sessions.filter(({ id }) => id !== pending.id) : sessions;
   };
 
@@ -198,10 +198,11 @@ export function createSessionSlice(
     const composerDrafts = { ...state.composerDrafts }; delete composerDrafts[id];
     saveComposerModelOverrides(id, {});
     const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts).filter(([, d]) => d.sessionId !== id));
+    const pendingDraftSessions = new Map(state.pendingDraftSessions);
     for (const [project, pending] of pendingDraftSessions) if (pending.session.id === id) pendingDraftSessions.delete(project);
     const removed = new Set([id, ...state.workspaceTabs.flatMap((tab) =>
       tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
-    set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, questionDrafts,
+    set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, pendingDraftSessions, questionDrafts,
       sessionActivity: Object.fromEntries(Object.entries(state.sessionActivity).filter(([id]) => !removed.has(id))),
       seenMessageSeq: Object.fromEntries(Object.entries(state.seenMessageSeq).filter(([id]) => !removed.has(id))),
       ...(state.splitWorkspaceTabId && !tabs.some((tab) => tab.id === state.splitWorkspaceTabId) ? { splitWorkspaceTabId: null } : {}),
@@ -223,6 +224,17 @@ export function createSessionSlice(
         }
       })
       .catch(() => undefined);
+  };
+
+  const savePendingDraft = (projectId: string | null, draft: PendingDraftSession) => {
+    set(state => ({ pendingDraftSessions: new Map(state.pendingDraftSessions).set(projectId, draft) }));
+  };
+
+  const releasePendingDraft = (projectId: string | null) => {
+    const pendingDraftSessions = new Map(get().pendingDraftSessions);
+    const pending = pendingDraftSessions.get(projectId);
+    if (pendingDraftSessions.delete(projectId)) set({ pendingDraftSessions });
+    return pending?.session;
   };
 
   const slice: SessionSlice = {
@@ -502,42 +514,50 @@ export function createSessionSlice(
       const draftKey = composerDraftKey(current.activeSession?.id, project);
       const optimistic = current.composerDrafts[draftKey]?.pending;
       let sid = current.activeSession?.id;
-      let draftSession: Session | undefined;
-      let draftMembers: SessionMember[] = [];
+      let draft: PendingDraftSession | undefined;
       if (!sid) {
-        const settings = current.composerDrafts[draftKey]?.settings ?? {};
+        const { orchestrator_member: preferredHandle, ...settings } = current.composerDrafts[draftKey]?.settings ?? {};
         const { max_hops, guidance_mode, ...initial } = settings;
-        let pending = pendingDraftSessions.get(project);
+        let pending = current.pendingDraftSessions.get(project);
         const retrying = !!pending;
+        const { currentHandle } = selectOrchestrator({
+          probes: current.probes, remote: current.remoteAccess, adapterDefaults: current.adapterDefaults,
+          globalPersonas: current.globalPersonas, preferredHandle, pending,
+        });
+        const orchestrator = currentHandle ? { orchestrator_member: currentHandle } : {};
         if (!pending) {
-          const payload = { title: "New session", permission_policy: initial.permission_policy ?? "approve_for_me" as const, ...initial };
+          const payload = { title: "New session", permission_policy: initial.permission_policy ?? "approve_for_me" as const,
+            ...initial, ...orchestrator };
           const { session, members } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
-          draftMembers = members;
-          pending = { session, defaultMaxHops: session.max_hops };
-          pendingDraftSessions.set(project, pending);
+          pending = { session, members, defaultMaxHops: session.max_hops };
+          savePendingDraft(project, pending);
           if (get().activeProjectId === project) set(s => ({ sessions: s.sessions.filter(item => item.id !== session.id) }));
         }
         const restoreDefaultHops = retrying && max_hops === undefined &&
           ("max_hops" in settings || pending.session.max_hops !== pending.defaultMaxHops);
-        if (restoreDefaultHops || (retrying && Object.keys(settings).length > 0) || max_hops !== undefined || guidance_mode !== undefined) {
-          const { session } = await api.patchSession(pending.session.id,
-            restoreDefaultHops ? { ...settings, max_hops: pending.defaultMaxHops } : settings);
+        const changeOrchestrator = retrying && currentHandle && currentHandle !== pending.session.orchestrator_member;
+        if (restoreDefaultHops || changeOrchestrator || (retrying && Object.keys(settings).length > 0) || max_hops !== undefined || guidance_mode !== undefined) {
+          const { session } = await api.patchSession(pending.session.id, {
+            ...settings,
+            ...(restoreDefaultHops && { max_hops: pending.defaultMaxHops }),
+            ...(changeOrchestrator && orchestrator),
+          });
           pending = { ...pending, session };
-          pendingDraftSessions.set(project, pending);
+          savePendingDraft(project, pending);
         }
-        draftSession = pending.session;
+        draft = pending;
         if (request !== projectRequest() || selection !== sessionRequest || get().activeTabId !== current.activeTabId) {
           throw new Error("The selected workspace changed before the message could be sent.");
         }
-        sid = draftSession.id;
+        sid = draft.session.id;
         if (optimistic) get().updateComposerDraft(draftKey, ({ pending }) =>
           pending?.id === optimistic.id ? { pending: { ...pending, preparing: false } } : {});
       }
       set({ hopPaused: null });
       const { message } = await api.postMessage(sid, content, optimistic ? { ...opts, client_message_id: optimistic.id } : opts);
-      if (draftSession) {
-        pendingDraftSessions.delete(project);
-        const created = draftSession;
+      if (draft) {
+        releasePendingDraft(project);
+        const { session: created, members: draftMembers } = draft;
         const canSelect = request === projectRequest() && selection === sessionRequest && get().activeTabId === current.activeTabId;
         const welcomeKey = composerDraftKey(undefined, project);
         const followUp = get().composerDrafts[welcomeKey];
@@ -632,12 +652,8 @@ export function createSessionSlice(
     slice, clearSession, dropSession, visibleSessions, refreshTrajectoriesAfterTurn,
     get requestVersion() { return sessionRequest; },
     get loadingSessionId() { return sessionLoad?.id; },
-    isPendingDraft: (projectId: string | null, sessionId: string) => pendingDraftSessions.get(projectId)?.session.id === sessionId,
-    releasePendingDraft: (projectId: string | null) => {
-      const pending = pendingDraftSessions.get(projectId);
-      pendingDraftSessions.delete(projectId);
-      return pending?.session;
-    },
+    isPendingDraft: (projectId: string | null, sessionId: string) => get().pendingDraftSessions.get(projectId)?.session.id === sessionId,
+    releasePendingDraft,
     bufferSessionEvent: (sessionId: string | null, event: WsEvent) => {
       if (!sessionLoad || sessionId !== sessionLoad.id) return false;
       sessionLoad.events.push(event);
@@ -646,7 +662,6 @@ export function createSessionSlice(
     clearRecentChats: () => recentChats.clear(),
     resetForSignOut: () => {
       recentChats.clear();
-      pendingDraftSessions.clear();
       pendingForks.clear();
       contextRequest++;
       diffRequest++;

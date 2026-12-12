@@ -1,5 +1,17 @@
 use super::*;
 
+/// A selection belongs to one target. Replace the model and effort together,
+/// including a missing component, so different sources never form a mixed pair.
+pub(super) fn apply_member_selection(
+    task: &mut DispatchTaskSpec,
+    selections: &HashMap<String, TurnModelSelection>,
+) {
+    if let Some(selection) = selections.get(&task.target) {
+        task.model.clone_from(&selection.model);
+        task.effort.clone_from(&selection.effort);
+    }
+}
+
 impl SwitchEngine {
     async fn validate_dispatch_targets<'a>(
         &self,
@@ -36,10 +48,7 @@ impl SwitchEngine {
         let direct = self.store.direct_settings(session_id)?;
         for dispatch in &mut dispatches {
             dispatch.target = dispatch.target.trim().trim_start_matches('@').to_string();
-            if let Some(selection) = direct.get(&dispatch.target) {
-                dispatch.model.clone_from(&selection.model);
-                dispatch.effort.clone_from(&selection.effort);
-            }
+            apply_member_selection(dispatch, &direct);
             dispatch.access = std::mem::take(&mut dispatch.access)
                 .validate()
                 .map_err(|error| SwitchError::Validation(error.to_string()))?;

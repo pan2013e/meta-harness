@@ -905,6 +905,48 @@ mod tests {
     use mh_core::{GitCheckOutcome, GitCheckStatus};
 
     #[test]
+    fn v43_session_upgrade_keeps_persona_and_resume_state_separate_from_direct_choices() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sessions.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 43).unwrap();
+            conn.execute_batch(
+                "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Existing',1,2);
+                 INSERT INTO session_members
+                    (session_id,handle,adapter_id,display_name,active_model,active_effort,acp_session_id,last_seen_msg_seq)
+                 VALUES ('s','review','codex','Reviewer','prior','low','resume-id',17);",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let (member, revision) = store
+            .get_member_with_model_settings_revision("s", "review")
+            .unwrap();
+        assert_eq!(member.active_model.as_deref(), Some("prior"));
+        assert_eq!(member.active_effort.as_deref(), Some("low"));
+        assert_eq!(member.acp_session_id.as_deref(), Some("resume-id"));
+        assert_eq!(member.last_seen_msg_seq, 17);
+        assert_eq!(revision, 0);
+        assert!(store.direct_settings("s").unwrap().is_empty());
+        store
+            .remember_direct_settings("s", "review", revision, Some("chosen"), Some("high"))
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        let selection = &reopened.direct_settings("s").unwrap()["review"];
+        assert_eq!(selection.model.as_deref(), Some("chosen"));
+        assert_eq!(selection.effort.as_deref(), Some("high"));
+        assert_eq!(
+            reopened
+                .get_member("s", "review")
+                .unwrap()
+                .active_model
+                .as_deref(),
+            Some("prior")
+        );
+    }
+
+    #[test]
     fn retired_status_page_tables_are_dropped_without_deleting_sessions() {
         let conn = Connection::open_in_memory().unwrap();
         apply_migrations_through(&conn, 31).unwrap();

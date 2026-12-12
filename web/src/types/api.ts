@@ -102,6 +102,39 @@ export interface VfsDriverStatus { driver: string; available: boolean; detail: s
 
 export type GuidanceMode = "queue" | "interrupt";
 
+export interface CreateSessionMember extends AccessScope {
+  handle: string;
+  adapter_id: string;
+  display_name?: string | null;
+  role?: MemberRole | null;
+  persona_prompt?: string | null;
+  active_model?: string | null;
+  active_effort?: string | null;
+}
+
+export interface CreateSessionRequest {
+  title?: string | null;
+  orchestrator_member?: string | null;
+  confirm_before_dispatch?: boolean | null;
+  isolation_mode?: IsolationMode | null;
+  permission_policy?: PermissionPolicy | null;
+  members?: CreateSessionMember[] | null;
+}
+
+export interface PatchSessionRequest {
+  title?: string | null;
+  orchestrator_member?: string | null;
+  confirm_before_dispatch?: boolean | null;
+  max_hops?: number | null;
+  permission_policy?: PermissionPolicy | null;
+  archived?: boolean | null;
+  pinned?: boolean | null;
+  guidance_mode?: GuidanceMode | null;
+  check_command_override?: string | null;
+  workspace_backend_override?: WorkspaceBackend | null;
+  active_whiteboard_id?: string | null;
+}
+
 export interface Session {
   id: string;
   project_id: string | null;

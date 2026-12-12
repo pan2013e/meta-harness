@@ -88,7 +88,7 @@ async fn wait_for_reply(engine: &SwitchEngine, sid: &str, chain: &str) -> mh_cor
 
 #[tokio::test]
 async fn dispatch_preserves_the_latest_direct_model_and_effort_for_each_member() {
-    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let (base, engine, server, _temp, paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     let created = successful_ssh_json(
         http.post(format!("{base}/api/sessions"))
@@ -200,6 +200,39 @@ async fn dispatch_preserves_the_latest_direct_model_and_effort_for_each_member()
             .contains_key("claude")
     );
     engine.supervisor.shutdown_all().await;
+    server.abort();
+    let _ = server.await;
+    drop(engine);
+
+    // An already-published card must survive both the edit and the restart.
+    let store = Store::open(&paths.db_path()).unwrap();
+    store.reconcile_startup_state().unwrap();
+    let (_, restored, server) = serve_test_store(paths, store).await;
+    assert_eq!(restored.supervisor.active_process_count().await, 0);
+    restored.confirm_dispatch(sid, &id).await.unwrap();
+    let reply = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let Some(message) = restored
+                .store
+                .list_messages(sid, None, 20)
+                .unwrap()
+                .into_iter()
+                .find(|m| {
+                    m.seq > card.seq
+                        && m.chain_id == card.chain_id
+                        && m.sender_id == "claude"
+                        && m.metadata["turn_complete"] == true
+                })
+            {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(reply.content.contains("mock-fast:low"), "{reply:?}");
+    restored.supervisor.shutdown_all().await;
     server.abort();
 }
 

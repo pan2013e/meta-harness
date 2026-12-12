@@ -2,7 +2,8 @@ import { Check, ChevronDown, Crown } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
-import { chatAdapterAvailable, composerDraftKey, useAppStore } from "../../store/useAppStore";
+import { selectOrchestrator } from "../../store/orchestratorSelection";
+import { composerDraftKey, useAppStore } from "../../store/useAppStore";
 import { Button } from "./Button";
 import { useContextMenu } from "./ContextMenu";
 
@@ -11,17 +12,18 @@ export function OrchestratorPicker({ className = "" }: { className?: string }) {
   const members = useAppStore(s => s.members);
   const probes = useAppStore(s => s.probes);
   const remote = useAppStore(s => s.remoteAccess);
-  const personas = useAppStore(s => s.globalPersonas);
+  const globalPersonas = useAppStore(s => s.globalPersonas);
+  const adapterDefaults = useAppStore(s => s.adapterDefaults);
+  const pending = useAppStore(s => s.pendingDraftSessions.get(s.activeProjectId));
   const key = useAppStore(s => composerDraftKey(undefined, s.activeProjectId));
   const draft = useAppStore(s => s.composerDrafts[key]);
   const [saving, setSaving] = useState(false);
   const menu = useContextMenu("Choose orchestrator");
-  const ready = probes.filter(p => chatAdapterAvailable(p, remote)).map(p => p.adapter_id);
-  const handles = session ? members.filter(m => ready.includes(m.adapter_id)).map(m => m.handle)
-    : [...new Set([...ready, ...personas.filter(p => ready.includes(p.adapter_id)).map(p => p.handle)])];
-  if (!handles.length || session?.side_chat_parent_id) return null;
-  const current = session ? session.orchestrator_member : draft?.settings?.orchestrator_member ??
-    (ready.includes("antigravity") ? "antigravity" : ready[0]);
+  const { availableMembers, currentHandle: current } = selectOrchestrator({
+    session, members, probes, remote, adapterDefaults, globalPersonas,
+    preferredHandle: draft?.settings?.orchestrator_member, pending,
+  });
+  if (!availableMembers.length || session?.side_chat_parent_id) return null;
   async function select(handle: string) {
     const store = useAppStore.getState();
     if (!session) {
@@ -46,7 +48,7 @@ export function OrchestratorPicker({ className = "" }: { className?: string }) {
       onClick={event => {
         const anchor = event.currentTarget;
         const rect = anchor.getBoundingClientRect();
-        menu.openMenu({ anchor, x: rect.left, y: rect.bottom + 4 }, handles.map(handle => ({
+        menu.openMenu({ anchor, x: rect.left, y: rect.bottom + 4 }, availableMembers.map(({ handle }) => ({
           label: "@" + handle, icon: handle === current ? Check : Crown, action: () => void select(handle),
         })));
       }}>

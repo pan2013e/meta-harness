@@ -89,7 +89,7 @@ pub fn container_profiles(config: &mut AppConfig, data_dir: &Path) -> std::io::R
             )
         })?;
         std::fs::create_dir_all(&path)?;
-        adapter.profile_dir = Some(path);
+        mh_acp::set_container_profile(adapter, path);
     }
     Ok(())
 }

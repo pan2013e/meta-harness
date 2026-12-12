@@ -90,6 +90,37 @@ pub(crate) fn is_agy(command: &str) -> bool {
         .is_some_and(|name| matches!(name.to_ascii_lowercase().as_str(), "agy" | "antigravity"))
 }
 
+fn agy_directory_flag(arg: &str) -> bool {
+    matches!(
+        arg.split('=').next(),
+        Some("--gemini-dir" | "--gemini_dir" | "--app-data-dir" | "--app_data_dir")
+    )
+}
+
+/// Docker owns the profile path. Remove competing CLI overrides from the
+/// in-memory container config before discovery, sign-in and ACP launch.
+pub fn set_container_profile(adapter: &mut AdapterConfig, path: PathBuf) {
+    fn remove_overrides(command: &str, args: &mut Vec<String>) {
+        if !is_agy(command) || args.first().is_none_or(|arg| arg != "acp") {
+            return;
+        }
+        let mut expects_path = false;
+        args.retain(|arg| {
+            let path = expects_path && !arg.starts_with('-');
+            let flag = agy_directory_flag(arg);
+            expects_path = flag && !arg.contains('=');
+            !flag && !path
+        });
+    }
+    if adapter.quota_provider == "google_local" {
+        remove_overrides(&adapter.command, &mut adapter.args);
+        for fallback in &mut adapter.fallback_commands {
+            remove_overrides(&fallback.command, &mut fallback.args);
+        }
+    }
+    adapter.profile_dir = Some(path);
+}
+
 pub(crate) fn worker_profile_dir(
     adapter: &AdapterConfig,
     command: &str,
@@ -181,15 +212,7 @@ pub(crate) async fn apply_profile(
         "codex_local" => "CODEX_HOME",
         "claude_local" => "CLAUDE_CONFIG_DIR",
         "google_local" if is_agy(command) && args.first().is_some_and(|arg| arg == "acp") => {
-            if args.iter().any(|arg| {
-                [
-                    "--gemini-dir",
-                    "--gemini_dir",
-                    "--app-data-dir",
-                    "--app_data_dir",
-                ]
-                .contains(&arg.split('=').next().unwrap_or_default())
-            }) {
+            if args.iter().any(|arg| agy_directory_flag(arg)) {
                 return Err(AcpError::InvalidProfile(
                     "set profile_dir or the Antigravity directory flags without combining them"
                         .into(),
@@ -287,6 +310,47 @@ mod tests {
             resume_profile_session(None, personal).as_deref(),
             Some(personal)
         );
+    }
+
+    #[tokio::test]
+    async fn only_container_launches_replace_antigravity_directory_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut adapter = mh_core::AppConfig::default()
+            .adapters
+            .remove("antigravity")
+            .unwrap();
+        let original = [
+            "acp",
+            "--gemini_dir",
+            "custom",
+            "--verbose",
+            "--app-data-dir=old",
+        ];
+        adapter.args = original.map(String::from).to_vec();
+        let mut native = adapter.args.clone();
+        apply_profile(&adapter, "agy", &mut native, &mut Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(native, original);
+
+        set_container_profile(&mut adapter, tmp.path().into());
+        let mut args = adapter.args.clone();
+        apply_profile(&adapter, "agy", &mut args, &mut Vec::new())
+            .await
+            .unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        assert_eq!(
+            args,
+            [
+                "acp",
+                "--verbose",
+                "--gemini-dir",
+                root.to_str().unwrap(),
+                "--app-data-dir",
+                "antigravity-cli"
+            ]
+        );
+        assert_eq!(adapter.fallback_commands[0].args, ["--acp"]);
     }
 
     #[tokio::test]

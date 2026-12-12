@@ -10,6 +10,8 @@ checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd -- "$checkout"
 head_before=$(git rev-parse HEAD)
 status_before=$(git status --porcelain=v1 --untracked-files=all)
+index_snapshot() { git ls-files --stage -z | git hash-object --stdin; }
+index_before=$(index_snapshot)
 
 mkdir -p target
 fixtures=$(mktemp -d "$checkout/target/mh-fixtures.XXXXXXXX")
@@ -17,9 +19,12 @@ finish() {
   local status=$?
   rm -rf -- "$fixtures"
   if [[ $(git rev-parse HEAD) != "$head_before" ||
+        $(index_snapshot) != "$index_before" ||
         $(git status --porcelain=v1 --untracked-files=all) != "$status_before" ]]; then
-    echo "The executor's Git HEAD or status changed during verification." >&2
+    echo "FAIL executor Git HEAD, index or status changed during verification." >&2
     status=1
+  else
+    echo "PASS executor HEAD, index and status unchanged"
   fi
   exit "$status"
 }
@@ -49,7 +54,7 @@ trap finish EXIT
   printf '#!/bin/sh\nexit 0\n' > "$fixtures/probe.sh"
   chmod u+x "$fixtures/probe.sh"
   if ! "$fixtures/probe.sh"; then
-    echo "Cannot execute temporary fixtures under $fixtures. Use a checkout on an executable volume." >&2
+    echo "FAIL cannot execute fixtures under $fixtures. Use an executable volume." >&2
     exit 1
   fi
   git init -q "$fixtures/repository"
@@ -61,14 +66,39 @@ trap finish EXIT
   git -C "$fixtures/repository" add probe.txt
 
   case "${1:---check}" in
-    --probe) echo "Temporary execution and isolated Git fixture passed." ;;
+    --probe)
+      echo "PASS executable fixtures: $fixtures"
+      git -C "$fixtures/repository" -c user.name=Fixture -c user.email=fixture@example.invalid \
+        -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm 'test: exercise private index'
+      echo "PASS isolated Git fixture commit"
+      failed=0
+      if ! command -v sccache >/dev/null || ! command -v rustc >/dev/null; then
+        echo "UNAVAILABLE cache socket: install sccache and Rust"
+      elif timeout 20s sccache rustc --version; then
+        echo "PASS cache socket: $SCCACHE_SERVER_UDS"
+      else
+        echo "FAIL cache socket: $SCCACHE_SERVER_UDS" >&2
+        failed=1
+      fi
+      if command -v python3 >/dev/null; then
+        python3 scripts/probe-executor.py || failed=1
+      else
+        echo "UNAVAILABLE PTY, FUSE, loopback SSH and nested worker probes: install python3"
+      fi
+      if command -v node >/dev/null && [[ -d web/node_modules/playwright ]]; then
+        node scripts/probe-browsers.mjs || failed=1
+      else
+        echo "UNAVAILABLE Playwright: run npm ci in web with Node 24 and install browsers on a supported runner"
+      fi
+      exit "$failed"
+      ;;
     --check)
       node scripts/version.mjs --check
       (cd web && npm ci && npm run typecheck && npm test && npm run build)
       cargo fmt --all -- --check
       cargo clippy --locked --workspace --all-targets -- -D warnings
       cargo test --locked -p mh-core -p mh-store
-      echo "Run the full Rust workspace suite on a Linux host with PTY, FUSE, loopback sshd, and worker-scope support."
+      echo "PASS executor checks. REQUIRED separately: CI workspace, worker, FUSE, PTY, loopback SSH and browser jobs."
       ;;
     --)
       shift

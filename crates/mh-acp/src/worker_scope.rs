@@ -21,11 +21,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncReadExt, Interest},
+    io::{AsyncRead, AsyncReadExt, Interest},
     net::UnixStream,
+    sync::watch,
 };
 
 const MAX_LAUNCH: usize = 128 * 1024;
+const MAX_LAUNCH_ERROR: usize = 4096;
 const FD_COUNT: usize = 4;
 
 #[derive(Serialize, Deserialize)]
@@ -39,12 +41,13 @@ struct Launch {
 }
 
 #[doc(hidden)]
-pub struct WorkerScope(
-    OwnedFd,
-    Arc<Mutex<HashSet<PathBuf>>>,
-    tokio::sync::watch::Receiver<bool>,
-    u32,
-);
+pub struct WorkerScope {
+    control: OwnedFd,
+    stages: Arc<Mutex<HashSet<PathBuf>>>,
+    completed: watch::Receiver<bool>,
+    startup: watch::Receiver<Option<Result<(), String>>>,
+    pid: u32,
+}
 
 #[doc(hidden)]
 pub struct ScopedWorker {
@@ -112,7 +115,7 @@ impl WorkerScope {
         command
             .arg("worker-scope")
             .stdin(Stdio::from(launcher))
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .process_group(0);
         // The control socket's EOF is the shutdown signal. SIGKILL on the supervisor
@@ -121,10 +124,26 @@ impl WorkerScope {
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("Missing worker scope PID."))?;
+        let mut readiness = child.stdout.take().expect("piped worker scope stdout");
         let stages = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
         let cleanup = Arc::clone(&stages);
-        let (exit, completed) = tokio::sync::watch::channel(false);
+        let (exit, completed) = watch::channel(false);
+        let (ready, startup) = watch::channel(None);
         tokio::spawn(async move {
+            let response = match tokio::time::timeout(
+                Duration::from_secs(10),
+                read_launch_response(&mut readiness),
+            )
+            .await
+            {
+                Ok(result) => {
+                    result.map_err(|error| format!("Worker scope startup failed: {error}"))
+                }
+                Err(_) => Err("Worker scope startup timed out".into()),
+            };
+            let failed_to_start = response.is_err();
+            ready.send_replace(Some(response));
+            drop(readiness);
             if let Ok(status) = child.wait().await {
                 let stages = {
                     let mut stages = cleanup.lock().unwrap_or_else(PoisonError::into_inner);
@@ -137,34 +156,42 @@ impl WorkerScope {
                         }
                     }
                 }).await;
-                if status.success() {
+                // The backend sends no launch requests before the ready response, so a
+                // launcher that failed startup cannot leave a foreground or detached worker.
+                if status.success() || failed_to_start {
                     exit.send_replace(true);
                 }
             }
         });
-        Ok(Self(backend, stages, completed, pid))
+        Ok(Self {
+            control: backend,
+            stages,
+            completed,
+            startup,
+            pid,
+        })
     }
 
     pub(crate) fn pid(&self) -> u32 {
-        self.3
+        self.pid
     }
 
     pub(crate) fn close(&self) {
         // SAFETY: This is the owned control socket. Shutdown sends EOF to the
         // subreaper launcher even when another task still owns a scope handle.
-        unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR) };
+        unsafe { libc::shutdown(self.control.as_raw_fd(), libc::SHUT_RDWR) };
     }
 
     pub(crate) fn exited(&self) -> bool {
-        *self.2.borrow()
+        *self.completed.borrow()
     }
 
-    pub(crate) fn exit_signal(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.2.clone()
+    pub(crate) fn exit_signal(&self) -> watch::Receiver<bool> {
+        self.completed.clone()
     }
 
     pub(crate) async fn wait_for_exit(&self) -> io::Result<()> {
-        self.2
+        self.completed
             .clone()
             .wait_for(|exited| *exited)
             .await
@@ -173,7 +200,21 @@ impl WorkerScope {
     }
 
     pub(crate) fn alive(&self) -> bool {
-        peek(self.0.as_raw_fd()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+        !self.startup.borrow().as_ref().is_some_and(Result::is_err)
+            && peek(self.control.as_raw_fd())
+                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    async fn wait_for_startup(&self) -> io::Result<()> {
+        let mut startup = self.startup.clone();
+        let response = startup
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| io::Error::other("Worker scope exited without a startup response"))?;
+        match response.as_ref().expect("completed worker startup") {
+            Ok(()) => Ok(()),
+            Err(error) => Err(io::Error::other(error.clone())),
+        }
     }
 
     pub async fn spawn(
@@ -195,6 +236,7 @@ impl WorkerScope {
         extra_env: &[(String, String)],
         fs_isolation: Option<&crate::FsIsolationPolicy>,
     ) -> io::Result<ScopedIo> {
+        self.wait_for_startup().await?;
         let cache_lock = if let Some(policy) =
             fs_isolation.filter(|policy| policy.shared_tool_cache.is_some())
         {
@@ -220,7 +262,7 @@ impl WorkerScope {
             fs_isolation: fs_isolation.cloned(),
         })?;
         if let Some(git) = fs_isolation.and_then(|policy| policy.worker_git.as_ref()) {
-            self.1
+            self.stages
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(git.stage_roots());
@@ -232,23 +274,11 @@ impl WorkerScope {
             child_life.as_raw_fd(),
         ];
         descriptors.extend(cache_lock.as_ref().map(AsRawFd::as_raw_fd));
-        send_launch(self.0.as_raw_fd(), &packet, &descriptors)?;
+        send_launch(self.control.as_raw_fd(), &packet, &descriptors)?;
         drop(cache_lock);
         drop((child_in, child_out, child_err, child_life));
-        tokio::time::timeout(Duration::from_secs(10), async {
-            match lifetime.read_u8().await? {
-                1 => Ok(()),
-                0 => {
-                    let mut details = Vec::new();
-                    (&mut lifetime).take(4096).read_to_end(&mut details).await?;
-                    Err(io::Error::other(
-                        String::from_utf8_lossy(&details).into_owned(),
-                    ))
-                }
-                _ => Err(io::Error::other("Invalid scoped worker launch response")),
-            }
-        })
-        .await??;
+        tokio::time::timeout(Duration::from_secs(10), read_launch_response(&mut lifetime))
+            .await??;
         Ok(ScopedIo {
             child: ScopedWorker {
                 lifetime: Arc::new(lifetime),
@@ -259,6 +289,23 @@ impl WorkerScope {
             stdout,
             stderr,
         })
+    }
+}
+
+async fn read_launch_response(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+    match reader.read_u8().await? {
+        1 => Ok(()),
+        0 => {
+            let mut details = Vec::new();
+            reader
+                .take(MAX_LAUNCH_ERROR as u64)
+                .read_to_end(&mut details)
+                .await?;
+            Err(io::Error::other(
+                String::from_utf8_lossy(&details).into_owned(),
+            ))
+        }
+        _ => Err(io::Error::other("Invalid scoped worker launch response")),
     }
 }
 
@@ -402,7 +449,7 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
     {
         Ok(ruleset) => ruleset,
         Err(error) => {
-            send_launch_error(
+            let _ = send_launch_error(
                 &mut lifetime,
                 &format!("Could not apply the worker filesystem policy: {error}"),
             );
@@ -429,7 +476,7 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
     {
         command.envs(git.environment());
         if let Err(error) = crate::scoped_git::configure(&mut command, git) {
-            send_launch_error(
+            let _ = send_launch_error(
                 &mut lifetime,
                 &format!("Could not install the scoped Git wrapper: {error}"),
             );
@@ -574,7 +621,7 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            send_launch_error(
+            let _ = send_launch_error(
                 &mut lifetime,
                 &format!("Could not start the scoped worker: {error}"),
             );
@@ -592,11 +639,10 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
     })
 }
 
-fn send_launch_error(lifetime: &mut StdStream, details: &str) {
-    if lifetime.write_all(&[0]).is_ok() {
-        let bytes = details.as_bytes();
-        let _ = lifetime.write_all(&bytes[..bytes.len().min(4096)]);
-    }
+fn send_launch_error(output: &mut impl Write, details: &str) -> io::Result<()> {
+    output.write_all(&[0])?;
+    let bytes = details.as_bytes();
+    output.write_all(&bytes[..bytes.len().min(MAX_LAUNCH_ERROR)])
 }
 
 fn stop_foreground(child: &mut Child) {
@@ -610,16 +656,39 @@ fn stop_foreground(child: &mut Child) {
     }
 }
 
-fn launcher() -> io::Result<()> {
-    // SAFETY: Both flags affect only this single-threaded launcher. It
-    // adopts detached grandchildren and keeps its lease descriptors private.
+fn configure_subreaper() -> io::Result<()> {
+    // SAFETY: Both flags affect only the current process and take no pointers.
+    // The supervisor and launcher adopt detached descendants and protect their descriptors.
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } < 0
         || unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } < 0
     {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(io::Error::other(format!(
+            "Could not configure the worker subreaper: {error}"
+        )));
     }
+    Ok(())
+}
+
+fn report_startup(error: Option<&io::Error>) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    if let Some(error) = error {
+        send_launch_error(&mut output, &error.to_string())?;
+    } else {
+        output.write_all(&[1])?;
+    }
+    output.flush()
+}
+
+fn launcher() -> io::Result<()> {
     // Enter once, so every incarnation inherits this exact signal domain.
-    crate::signal_scope::guard_current_process()?;
+    let startup = configure_subreaper().and_then(|()| {
+        crate::signal_scope::guard_current_process().map_err(|error| {
+            io::Error::other(format!("Could not enter the worker signal scope: {error}"))
+        })
+    });
+    let report = report_startup(startup.as_ref().err());
+    startup.and(report)?;
     let mut workers: Vec<Foreground> = Vec::new();
     let mut cache_leases: Vec<(PathBuf, OwnedFd)> = Vec::new();
     let launch_result = launch_loop(&mut workers, &mut cache_leases);
@@ -797,30 +866,40 @@ fn kill_descendants(children: &Path) -> io::Result<()> {
     }
 }
 
-/// Run before creating the main binary's Tokio runtime. The only launch channel is
-/// the socket inherited on stdin from the backend; it must never reach an ACP worker.
-pub fn supervise() -> io::Result<()> {
-    let children = children_path();
-    fs::read_to_string(&children)?;
-    // SAFETY: both prctl flags apply to this process and do not take pointers.
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } < 0
-        || unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+fn fork_launcher(children: &Path) -> io::Result<libc::pid_t> {
+    fs::read_to_string(children).map_err(|error| {
+        io::Error::other(format!("Could not inspect worker scope children: {error}"))
+    })?;
+    configure_subreaper()?;
     // SAFETY: this helper is single threaded and has no asynchronous runtime.
     let child = unsafe { libc::fork() };
     if child < 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(child)
+}
+
+/// Run before creating the main binary's Tokio runtime. Stdout reports readiness.
+/// The inherited stdin control socket must never reach an ACP worker.
+pub fn supervise() -> io::Result<()> {
+    let children = children_path();
+    let child = match fork_launcher(&children) {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = report_startup(Some(&error));
+            return Err(error);
+        }
+    };
     if child == 0 {
         let result = launcher();
         // Only the launcher retains this inherited socket. It must close on worker exec.
         std::process::exit(i32::from(result.is_err()));
     }
-    // SAFETY: the supervisor has no further use for its copy of the launch socket.
+    // SAFETY: The supervisor has no further use for its copies of the launch
+    // socket or the startup pipe. Only the launcher owns the protocol now.
     unsafe {
         libc::close(libc::STDIN_FILENO);
+        libc::close(libc::STDOUT_FILENO);
     }
     reap(child, children)
 }

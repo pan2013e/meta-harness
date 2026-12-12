@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -162,6 +163,9 @@ jobs:
         if: runner.os != 'Linux'
         run: npm exec -- playwright install chromium firefox webkit
         working-directory: web
+      - name: Exercise browser startup and loopback on Linux
+        if: runner.os == 'Linux'
+        run: node scripts/probe-browsers.mjs
       - name: Run browser shard and platform checks
         working-directory: web
         env:

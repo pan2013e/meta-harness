@@ -79,6 +79,39 @@ fn linux_scope_available() -> bool {
 }
 
 #[tokio::test]
+async fn launcher_startup_error_reaches_each_waiting_worker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let launcher = fixture.path().join("startup-error.sh");
+    std::fs::write(
+        &launcher,
+        "#!/bin/sh\nprintf '\\000Could not enter the worker signal scope: Permission denied (os error 13)'\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let scope = WorkerScope::start(&launcher).unwrap();
+    let launch = || {
+        scope.spawn(
+            "/bin/true".as_ref(),
+            Vec::new(),
+            fixture.path().to_owned(),
+            &[],
+        )
+    };
+    let (first, second) = tokio::join!(launch(), launch());
+    for result in [first, second] {
+        let Err(error) = result else {
+            panic!("Worker was launched after the scope reported a startup failure");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Worker scope startup failed: Could not enter the worker signal scope: Permission denied (os error 13)"
+        );
+    }
+}
+
+#[tokio::test]
 async fn packaged_development_tools_run_offline_in_a_worker_scope() {
     use mh_acp::FsIsolationPolicy;
 
@@ -138,6 +171,26 @@ async fn packaged_development_tools_run_offline_in_a_worker_scope() {
         shared_tool_cache: None,
     };
     let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    // Reproduce a nested source snapshot inside the writable checkout, with
+    // private Git variables inherited by the runner but not by its fixtures.
+    let snapshot = checkout.join("target").join("nested-checkout-".repeat(7));
+    std::fs::create_dir_all(snapshot.join("scripts")).unwrap();
+    std::fs::create_dir_all(snapshot.join("target/debug")).unwrap();
+    std::fs::write(snapshot.join(".gitignore"), "/target/\n/.sccache/\n").unwrap();
+    for script in [
+        "test-in-executor.sh",
+        "probe-executor.py",
+        "probe-browsers.mjs",
+    ] {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts")
+                .join(script),
+            snapshot.join("scripts").join(script),
+        )
+        .unwrap();
+    }
+    std::fs::copy(executable, snapshot.join("target/debug/meta-harness")).unwrap();
     let scope = WorkerScope::start(executable).unwrap();
     let script = r#"
         test "$CARGO_HOME" = "$1/cargo"
@@ -148,6 +201,14 @@ async fn packaged_development_tools_run_offline_in_a_worker_scope() {
         cargo clippy --offline -- -D warnings
         npm --offline --ignore-scripts pack ./npm-fixture
         npm --offline --ignore-scripts cache add ./mh-worker-fixture-1.0.0.tgz
+        (
+          cd "$3"
+          git init -q
+          git add .
+          git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "test: seed executor"
+          export GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" GIT_INDEX_FILE="$PWD/.git/index"
+          bash scripts/test-in-executor.sh --probe
+        )
         node - "$2" <<'JS'
         const fs = require('node:fs');
         const assert = require('node:assert/strict');
@@ -169,6 +230,7 @@ JS
                 "worker-development-smoke".into(),
                 cache.to_str().unwrap().into(),
                 protected.to_str().unwrap().into(),
+                snapshot.to_str().unwrap().into(),
             ],
             checkout.clone(),
             &[],
@@ -193,6 +255,14 @@ JS
         "Packaged development commands failed in Landlock.\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(checkout.join("target").is_dir());
+    for required in [
+        "PASS nested worker",
+        "PASS cache socket",
+        "PASS executor HEAD",
+    ] {
+        assert!(stdout.contains(required), "{stdout}\n{stderr}");
+    }
+    println!("{stdout}");
     assert!(checkout.join("Cargo.lock").is_file());
     assert!(cache.join("npm/_cacache").is_dir());
     assert_eq!(

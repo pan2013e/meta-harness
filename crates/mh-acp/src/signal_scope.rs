@@ -37,7 +37,7 @@ fn ruleset() -> io::Result<OwnedFd> {
     // filesystem domain, even a layer created to scope signals only. Leave
     // cross-directory rename and link decisions to the worker's independently
     // applied filesystem ruleset. This layer grants no file reads or writes.
-    let root = fs::File::open("/")?;
+    let root = open_rule_anchor(Path::new("/"))?;
     add_path_rule(&signal, &root, LANDLOCK_ACCESS_FS_REFER)?;
     Ok(signal)
 }
@@ -451,23 +451,11 @@ fn grant_tree(
         }
         return Ok(());
     }
-    let name = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    // SAFETY: Name is a live NUL-terminated path. O_PATH opens an anchor rather than file data.
-    let raw = unsafe {
-        libc::open(
-            name.as_ptr(),
-            libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-        )
+    let anchor = match open_rule_anchor(path) {
+        Ok(anchor) => anchor,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     };
-    if raw < 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::NotFound {
-            return Ok(());
-        }
-        return Err(error);
-    }
-    // SAFETY: open returned a new descriptor owned by this function.
-    let anchor = unsafe { fs::File::from_raw_fd(raw) };
     let ty = anchor.metadata()?.file_type();
     if ty.is_symlink() {
         return Ok(());
@@ -482,6 +470,22 @@ fn grant_tree(
                 | LANDLOCK_ACCESS_FS_TRUNCATE)
     };
     add_path_rule(ruleset, &anchor, rights)
+}
+
+fn open_rule_anchor(path: &Path) -> io::Result<fs::File> {
+    let name = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: Name is a live NUL-terminated path. O_PATH opens an anchor rather than file data.
+    let raw = unsafe {
+        libc::open(
+            name.as_ptr(),
+            libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: open returned a new descriptor owned by this function.
+    Ok(unsafe { fs::File::from_raw_fd(raw) })
 }
 
 fn add_path_rule(ruleset: &OwnedFd, anchor: &fs::File, rights: u32) -> io::Result<()> {
@@ -561,6 +565,28 @@ pub fn guard_current_process() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::{ffi::CStr, fs::OpenOptions, io::Write};
+
+    #[test]
+    fn nested_signal_scope_does_not_need_to_read_the_root_directory() {
+        if !kernel_abi().is_ok_and(|abi| abi >= 6) {
+            return;
+        }
+        let outer = create(landlock_ruleset_attr {
+            handled_access_fs: LANDLOCK_ACCESS_FS_READ_DIR.into(),
+            handled_access_net: 0,
+            scoped: 0,
+        })
+        .unwrap();
+        std::thread::spawn(move || {
+            enter(outer.as_raw_fd()).unwrap();
+            let lookup_denial = || fs::File::open("/").unwrap_err().kind();
+            assert_eq!(lookup_denial(), io::ErrorKind::PermissionDenied);
+            guard_current_process().unwrap();
+            assert_eq!(lookup_denial(), io::ErrorKind::PermissionDenied);
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn confined_worker_can_open_its_pty_without_writing_protected_paths() {

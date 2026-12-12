@@ -11,6 +11,7 @@ async function openSettings(page: Page, hasTouch: boolean) {
 }
 
 test("opens skill actions directly and creates a custom skill", async ({ page, hasTouch, workspace }) => {
+  test.setTimeout(60_000);
   await openWorkspace(page, workspace, hasTouch);
   const settings = await openSettings(page, hasTouch);
   await settings.getByRole("button", { name: "Skills", exact: true }).click();
@@ -37,7 +38,12 @@ test("opens skill actions directly and creates a custom skill", async ({ page, h
   await create.getByRole("textbox", { name: "Command" }).fill("/api-review");
   await create.getByRole("textbox", { name: "When agents should use it" }).fill("Review an API change.");
   await create.getByRole("textbox", { name: "Instructions" }).fill("Check the public contract.");
+  // Wait for the actual disk-backed installation before inspecting its UI.
+  // A cold Windows write can take longer than the default UI assertion.
+  const installed = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/skills" && response.request().method() === "POST");
   await create.getByRole("button", { name: "Create skill", exact: true }).click();
+  expect((await installed).ok()).toBe(true);
   const enabled = settings.getByRole("switch", { name: "Enabled · Review API changes" });
   await expect(enabled).toBeChecked();
   if (hasTouch) {

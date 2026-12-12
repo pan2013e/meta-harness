@@ -149,7 +149,6 @@ export function TurnActivityTimeline({
           <Button variant="plain"
             type="button"
             aria-label={`Stop @${activeHandle}`}
-            tooltip={`Stop @${activeHandle}`}
             className="m-0.5 mr-1 inline-flex min-h-6 shrink-0 items-center gap-1.5 rounded-md px-2 font-medium text-ink-soft transition-colors hover:bg-neg-soft hover:text-neg focus-visible:outline-2 focus-visible:outline-brand-ink max-sm:min-h-8"
             onClick={() => void api.cancelSession(sessionId, activeHandle).catch(reportInAppError)}
           >

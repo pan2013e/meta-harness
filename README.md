@@ -14,6 +14,8 @@ In the `pulse-api` demo, the orchestrator assigns the dashboard to Codex and the
 | Apple Silicon Mac | Download the unsigned ARM64 disk image and follow the [Mac installation and Gatekeeper steps](#install-on-apple-silicon). |
 | Docker on Linux ARM64 or AMD64 | Pull the versioned image from GHCR and copy its Compose files. [Remote deployment](docs/REMOTE.md) |
 
+[Compare features across native Windows, macOS, Linux and Docker](docs/FEATURE-AVAILABILITY.md).
+
 Launch Meta-Harness from a standard user account. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases)
 
 Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code launchers need Node.js and `npx`. For Antigravity, install the Antigravity CLI (`agy`). [Example harness configuration](configs/harnesses.example.toml)

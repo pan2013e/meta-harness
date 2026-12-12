@@ -41,6 +41,10 @@ pub enum AcpError {
         "The harness could not verify your sign-in. Retry when connected, or open Settings → Harnesses to sign in."
     )]
     AuthenticationRequired,
+    #[error(
+        "{adapter} returned an incompatible ACP initialize response ({reason}). Expected ACP v1. Check the CLI and ACP wrapper versions in Harnesses & Models."
+    )]
+    IncompatibleAdapter { adapter: String, reason: String },
     #[error("ACP RPC error ({code}): {message}")]
     Rpc {
         code: i64,

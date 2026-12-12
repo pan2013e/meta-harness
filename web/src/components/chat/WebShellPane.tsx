@@ -349,7 +349,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
         {notice && <span role="status" className="sr-only">{notice}</span>}
         {tab.status === "reconnecting" && <Loader2 aria-hidden="true" className="mx-1 h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />}
         {tab.status === "closed" && !failure && <Button variant="plain" type="button" onClick={() => retryRef.current?.()}
-          aria-label="Reconnect" tooltip={notice || "Reconnect"} className="terminal-toolbar-button text-brand-ink">
+          aria-label="Reconnect" tooltip={notice || undefined} className="terminal-toolbar-button text-brand-ink">
           <RotateCw aria-hidden="true" className="h-3.5 w-3.5" /><span className="hidden lg:inline">Reconnect</span>
         </Button>}
         <Button variant="plain" type="button" className="terminal-toolbar-button" aria-label="Search terminal output"
@@ -366,7 +366,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
             useAppStore.getState().insertComposerText(`${fence}text\n${selection}\n${fence}`, false, sessionId);
           });
         }}>Send selection to chat</Button>
-        {!touchKeyboard && <Button variant="plain" type="button" aria-label={terminalKeyLabel(interruptKey)} tooltip={terminalKeyLabel(interruptKey)}
+        {!touchKeyboard && <Button variant="plain" type="button" aria-label={terminalKeyLabel(interruptKey)}
           className="terminal-toolbar-button hidden lg:inline-flex" disabled={!canType} onClick={() => sendKey(interruptKey)}>Ctrl+C</Button>}
         <Button variant="plain" type="button" aria-label={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"}
           tooltip={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"} disabled={!canType}

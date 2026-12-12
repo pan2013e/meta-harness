@@ -8,7 +8,7 @@ impl SwitchEngine {
         to: Vec<String>,
         content: String,
         turn: &ActiveMemberTurn,
-    ) -> Result<ChatMessage, SwitchError> {
+    ) -> Result<Value, SwitchError> {
         let session = self.store.get_session(session_id)?;
         let members = self.store.list_members(session_id)?;
         let valid_handles: HashSet<String> = members.iter().map(|m| m.handle.clone()).collect();
@@ -77,10 +77,22 @@ impl SwitchEngine {
                     peer_message: Some(Arc::clone(&peer_message)),
                 })
                 .collect();
-            self.enqueue_dispatch_batch(session_id, chain_id, dispatches, &[])
-                .await?;
+            match self
+                .enqueue_dispatch_batch(session_id, chain_id, dispatches, &[])
+                .await
+            {
+                Ok(()) => {}
+                Err(SwitchError::HopLimitReached { .. }) => {
+                    return Ok(json!({
+                        "message_id":msg.id, "seq":msg.seq, "recipients":msg.recipients,
+                        "posted": true, "dispatch":"paused_at_hop_limit", "chain_id":chain_id,
+                        "owner_action":"Continue", "detail":"Posted. The owner can select Continue to start the queued handoff. Do not resend or relay it."
+                    }));
+                }
+                Err(error) => return Err(error),
+            }
         }
 
-        Ok(msg)
+        Ok(json!({"message_id":msg.id, "seq":msg.seq, "recipients":msg.recipients, "posted":true}))
     }
 }

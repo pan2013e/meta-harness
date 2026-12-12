@@ -651,7 +651,7 @@ pub async fn execute_mcp_tool(
                 })
                 .unwrap_or_default();
 
-            let msg = engine
+            engine
                 .send_peer_message(
                     session_id,
                     caller,
@@ -659,8 +659,7 @@ pub async fn execute_mcp_tool(
                     content,
                     active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
                 )
-                .await?;
-            Ok(json!({ "message_id": msg.id, "seq": msg.seq }))
+                .await
         }
         "peer_consult" => {
             let target = args

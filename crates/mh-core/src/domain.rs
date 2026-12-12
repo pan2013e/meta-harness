@@ -864,6 +864,8 @@ pub enum WsEvent {
         hops_used: u32,
         max_hops: u32,
         pending_targets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<(String, i64)>,
     },
     #[serde(rename = "member.status_changed")]
     MemberStatusChanged {

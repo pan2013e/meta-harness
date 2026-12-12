@@ -2,6 +2,8 @@
 mod cache_cleanup;
 #[path = "e2e_switch/interrupted_git.rs"]
 mod interrupted_git;
+#[path = "e2e_switch/peer_handoff.rs"]
+mod peer_handoff;
 #[path = "e2e_switch/project_push.rs"]
 mod project_push;
 #[path = "e2e_switch/scheduled_jobs.rs"]
@@ -4041,14 +4043,16 @@ async fn shared_routes_and_mode_specific_routes_follow_server_deployment() {
                 );
             }
         } else {
-            let result = client
-                .post(format!("{base}/api/adapters/codex/operation"))
-                .bearer_auth(&auth.token)
-                .json(&json!({"kind":"upgrade"}))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(result.status(), StatusCode::FORBIDDEN);
+            for kind in ["upgrade", "upgrade_wrapper"] {
+                let result = client
+                    .post(format!("{base}/api/adapters/codex/operation"))
+                    .bearer_auth(&auth.token)
+                    .json(&json!({"kind":kind}))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(result.status(), StatusCode::FORBIDDEN);
+            }
         }
         if mode != "desktop" {
             assert_eq!(

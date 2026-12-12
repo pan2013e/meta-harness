@@ -471,7 +471,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
             {message.content.trim() && <div className="flex items-center gap-1 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <Button variant="plain" type="button" className={messageActionClass} onClick={copyMessage}
-                aria-label={copied ? "Message copied" : "Copy your message"} tooltip={copied ? "Copied" : "Copy"}>
+                aria-label={copied ? "Message copied" : "Copy your message"}>
                 {copied ? <Check size={16} className="text-pos" /> : <Copy size={16} />}
               </Button>
               {onReply && <Button variant="plain" type="button" className={messageActionClass} aria-label="Edit in composer"
@@ -564,7 +564,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
                 <GitFork className="h-4 w-4" />
               </Button>}
-              {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${message.sender_id}`} tooltip={`Reply to @${message.sender_id}`}
+              {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${message.sender_id}`}
                 className={messageActionClass} onClick={() => onReply(message.sender_id)}>
                 <Reply className="h-4 w-4" />
               </Button>}

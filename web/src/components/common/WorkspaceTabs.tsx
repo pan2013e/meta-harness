@@ -242,7 +242,7 @@ export function WorkspaceTabs({ children, navigation }: {
         })}
       </nav>
       {!compactHeader && tabsOverflow && <Button variant="plain" className="grid size-7 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
-        aria-label="Show all tabs" aria-haspopup="menu" tooltip="Show all tabs"
+        aria-label="Show all tabs" aria-haspopup="menu"
         onClick={event => {
           const anchor = event.currentTarget;
           const rect = anchor.getBoundingClientRect();
@@ -309,7 +309,7 @@ export function WorkspaceTabs({ children, navigation }: {
         </Suspense>}
         {!compactHeader && <div className="flex items-center gap-1">
           {showReturnToChat && (
-            <Button variant="plain" type="button" aria-label="Return to chat" tooltip={active?.kind === "shell" ? "Return to chat (Ctrl+`)" : "Return to chat"} className={actionClass}
+            <Button variant="plain" type="button" aria-label="Return to chat" tooltip={active?.kind === "shell" ? "Return to chat (Ctrl+`)" : undefined} className={actionClass}
               onClick={returnToSessionChat}>
               <MessageSquare className="h-3.5 w-3.5" /><span className="hidden md:inline">Chat</span>
             </Button>
@@ -321,27 +321,27 @@ export function WorkspaceTabs({ children, navigation }: {
             </Button>
           )}
           {active?.kind === "port" && (
-            <Button variant="plain" type="button" aria-label="Refresh preview" tooltip="Refresh preview" className={actionClass}
+            <Button variant="plain" type="button" aria-label="Refresh preview" className={actionClass}
               onClick={() => setPortRefresh((current) => ({ id: active.id, request: (current?.request ?? 0) + 1 }))}>
               <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Refresh preview</span>
             </Button>
           )}
           {collapsed && (
-            <Button variant="plain" type="button" aria-label="Settings" tooltip="Settings" className={actionClass} onClick={() => setSettingsOpen(true)}>
+            <Button variant="plain" type="button" aria-label="Settings" className={actionClass} onClick={() => setSettingsOpen(true)}>
               <Settings2 className="h-4 w-4" />
             </Button>
           )}
         </div>}
         {compactHeader && <div className="relative flex items-center gap-1" ref={mobileActionsRef}>
           {showReturnToChat && (
-            <Button variant="plain" type="button" aria-label="Return to chat" tooltip="Return to chat" className={actionClass}
+            <Button variant="plain" type="button" aria-label="Return to chat" className={actionClass}
               onClick={returnToSessionChat}>
               <MessageSquare className="h-4 w-4" />
             </Button>
           )}
           {active?.kind === "port" && (
-            <Button variant="plain" type="button" aria-label="Refresh preview" tooltip="Refresh preview" className={actionClass}
+            <Button variant="plain" type="button" aria-label="Refresh preview" className={actionClass}
               onClick={() => setPortRefresh((current) => ({ id: active.id, request: (current?.request ?? 0) + 1 }))}>
               <RefreshCw aria-hidden="true" className="h-4 w-4" />
             </Button>
@@ -351,7 +351,6 @@ export function WorkspaceTabs({ children, navigation }: {
               type="button"
               aria-label="Workspace actions"
               aria-expanded={mobileActionsOpen}
-              tooltip="Workspace actions"
               className={`relative ${actionClass} ${mobileActionsOpen ? "bg-hover text-ink" : ""}`}
               onClick={() => {
                 setSideChatsOpen(false);

@@ -318,6 +318,15 @@ impl ChainState {
         }
     }
 
+    pub fn paused_handoff(&self) -> Option<(String, i64)> {
+        self.paused_targets.iter().rev().find_map(|dispatch| {
+            dispatch
+                .peer_message
+                .as_ref()
+                .map(|message| (message.id.clone(), message.seq))
+        })
+    }
+
     pub fn paused_targets(&self) -> impl ExactSizeIterator<Item = &str> {
         self.paused_targets
             .iter()
@@ -2596,6 +2605,7 @@ impl SwitchEngine {
                 hops_used: chain.hops_used,
                 max_hops: chain.max_hops,
                 pending_targets: target_names,
+                handoff: chain.paused_handoff(),
             });
             return Err(SwitchError::HopLimitReached {
                 chain_id: chain_id.to_string(),

@@ -1674,7 +1674,7 @@ impl TurnStreamListener for NoopStreamListener {
     async fn on_config_options_updated(&self, _options: Vec<DiscoveredConfigOption>) {}
 }
 
-mod launcher;
+pub(crate) mod launcher;
 #[cfg(test)]
 use launcher::cached_npm_adapter;
 pub use launcher::resolve_adapter_command;

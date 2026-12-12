@@ -1251,9 +1251,10 @@ impl SwitchEngine {
     ) -> Result<mh_core::SessionActivity, SwitchError> {
         let store = self.store.clone();
         let id = session.id.clone();
-        let latest = tokio::task::spawn_blocking(move || store.latest_message_seq(&id))
-            .await
-            .map_err(std::io::Error::other)??;
+        let (latest, seen) =
+            tokio::task::spawn_blocking(move || store.inbox_message_positions(&id))
+                .await
+                .map_err(std::io::Error::other)??;
         let mut activity = mh_core::SessionActivity {
             session_id: session.id.clone(),
             project_id: session.project_id.clone(),
@@ -1262,6 +1263,7 @@ impl SwitchEngine {
             pending_question_count: 0,
             hop_paused: false,
             latest_msg_seq: latest,
+            seen_msg_seq: Some(seen),
         };
         if let Some(runtime) = self.get_runtime(&session.id).await {
             activity.active_turn_count = runtime.active_turn_count().await;
@@ -1948,6 +1950,23 @@ impl SwitchEngine {
                 check_current()?;
             }
             return Ok(existing);
+        }
+        if let Some(commit) = source
+            .metadata
+            .get("conflict_resolution")
+            .or_else(|| source.metadata.get("executor_conflict_resolution"))
+            .and_then(|conflict| conflict["member_commit"].as_str())
+            .filter(|sha| {
+                matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            && let Some(integration) = session.integration_wt_path.as_deref()
+            && mh_acp::worktree::worktree_contains_commit(Path::new(integration), commit)
+                .await
+                .unwrap_or(false)
+        {
+            return Err(SwitchError::Validation(
+                "Git already contains the conflicting commit.".into(),
+            ));
         }
         let member = self.store.get_member(session_id, &turn.member_handle)?;
         let is_orchestrator = !side_chat
@@ -3098,7 +3117,8 @@ impl SwitchEngine {
                 .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
-            let has_mcp_bridge = !mcp_url.is_empty();
+            let recap_side_chat = side_chat.is_some() && session.side_chat_anchor_seq.is_none();
+            let has_mcp_bridge = !mcp_url.is_empty() && !recap_side_chat;
             let mcp_spec = if has_mcp_bridge {
                 Some(build_mcp_bridge_spec(
                     &self.self_exe,
@@ -4397,6 +4417,7 @@ impl SwitchEngine {
                             ),
                             json!({
                                 "merged_sha": merged_sha,
+                                "integrated_source_commit": get_head_sha(work_cwd).await,
                                 "diff_stat": diff_stat,
                             }),
                         );

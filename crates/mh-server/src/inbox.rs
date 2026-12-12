@@ -2,9 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
+use futures_util::{StreamExt, stream};
 use mh_core::{MessageKind, Project, ProjectKind, Session};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,10 @@ use crate::{
     AppState,
     routes::{ApiResult, err_resp, visible_projects},
 };
+
+mod recap;
+pub(crate) mod review;
+pub(crate) use recap::{dismiss, recap, seen, summarize};
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +61,8 @@ struct Chat {
     failed_check: bool,
     recovery: Option<MessageTarget>,
     result_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<review::Review>,
 }
 
 #[derive(Serialize)]
@@ -272,7 +279,15 @@ impl InboxCatalog {
             let failed_check = session
                 .last_check_status
                 .as_ref()
-                .is_some_and(|check| check.status == mh_core::GitCheckOutcome::Failed);
+                .filter(|check| check.status == mh_core::GitCheckOutcome::Failed)
+                .map(|check| {
+                    store.inbox_follow_up_dismissed(
+                        &session.id,
+                        &format!("check:{}", check.commit_sha),
+                    )
+                })
+                .transpose()?
+                .is_some_and(|dismissed| !dismissed);
             if project.is_some_and(|project| !project.in_recents)
                 && requests.is_empty()
                 && recovery.is_none()
@@ -298,6 +313,7 @@ impl InboxCatalog {
                 failed_check,
                 recovery,
                 result_at,
+                review: None,
             };
             if needs_attention {
                 chats.push(chat);
@@ -318,7 +334,16 @@ impl InboxCatalog {
     }
 }
 
-pub(crate) async fn list(State(state): State<AppState>) -> ApiResult<Inbox> {
+#[derive(Default, Deserialize)]
+pub(crate) struct InboxQuery {
+    #[serde(default)]
+    details: bool,
+}
+
+pub(crate) async fn list(
+    State(state): State<AppState>,
+    Query(query): Query<InboxQuery>,
+) -> ApiResult<Inbox> {
     let catalog_state = state.clone();
     let catalog = tokio::task::spawn_blocking(move || InboxCatalog::load(&catalog_state))
         .await
@@ -333,12 +358,157 @@ pub(crate) async fn list(State(state): State<AppState>) -> ApiResult<Inbox> {
             live.insert(session.id.clone(), live_requests(&state, &session.id).await);
         }
     }
+    // The closed Inbox only needs request counts. Inspect Git worktrees on demand.
+    let sessions = if query.details {
+        catalog.sessions.clone()
+    } else {
+        Vec::new()
+    };
     let store = state.switch.store.clone();
-    let inbox = tokio::task::spawn_blocking(move || catalog.finish(&store, live))
+    let mut inbox = tokio::task::spawn_blocking(move || catalog.finish(&store, live))
         .await
         .map_err(blocking_error)?
         .map_err(storage_error)?;
+    if query.details {
+        let visible: HashSet<_> = visible_project_ids(&state).await?;
+        let mut remaining: HashMap<_, _> = inbox
+            .chats
+            .drain(..)
+            .map(|chat| (chat.session_id.clone(), chat))
+            .collect();
+        let state = &state;
+        let mut inspected = stream::iter(
+            sessions
+                .into_iter()
+                .filter(|session| {
+                    session
+                        .project_id
+                        .as_ref()
+                        .is_none_or(|id| visible.contains(id))
+                })
+                .map(|session| {
+                    let existing = remaining.remove(&session.id);
+                    async move { review_chat(state, session, existing).await }
+                }),
+        )
+        .buffered(4);
+        while let Some(chat) = inspected.next().await.flatten() {
+            inbox.chats.push(chat);
+        }
+    }
     Ok(Json(inbox))
+}
+
+async fn visible_project_ids(state: &AppState) -> Result<HashSet<String>, RouteError> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        Ok(visible_projects(&state, true)?
+            .into_iter()
+            .filter(|project| {
+                project.kind != ProjectKind::Local
+                    || std::path::Path::new(&project.root_path).is_dir()
+            })
+            .map(|project| project.id)
+            .collect())
+    })
+    .await
+    .map_err(blocking_error)?
+}
+
+async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError> {
+    let state = state.clone();
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let session = state
+            .switch
+            .store
+            .get_session(&id)
+            .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+        if session.project_id.as_ref().is_some_and(|id| {
+            !visible_projects(&state, true)
+                .is_ok_and(|projects| projects.iter().any(|project| &project.id == id))
+        }) {
+            return Err(err_resp(StatusCode::NOT_FOUND, "Chat unavailable."));
+        }
+        Ok(session)
+    })
+    .await
+    .map_err(blocking_error)?
+}
+
+async fn review_chat(state: &AppState, session: Session, existing: Option<Chat>) -> Option<Chat> {
+    use review::ReviewState;
+    let mut review = review::review(state, &session).await.ok().flatten();
+    if let Some(revision) = review
+        .as_ref()
+        .filter(|report| report.state == ReviewState::Failed)
+        .and_then(|report| report.revision.as_ref())
+    {
+        let key = format!("check:{}", revision.head);
+        let store = state.switch.store.clone();
+        let id = session.id.clone();
+        if tokio::task::spawn_blocking(move || store.inbox_follow_up_dismissed(&id, &key))
+            .await
+            .is_ok_and(|dismissed| dismissed.unwrap_or(false))
+        {
+            review = None;
+        }
+    }
+    let mut chat = if let Some(chat) = existing {
+        chat
+    } else {
+        if !review.as_ref().is_some_and(|report| {
+            matches!(
+                report.state,
+                ReviewState::Ready
+                    | ReviewState::Failed
+                    | ReviewState::Unverified
+                    | ReviewState::Checking
+            )
+        }) {
+            return None;
+        }
+        let id = session.project_id.clone();
+        let store = state.switch.store.clone();
+        let project = if let Some(id) = id {
+            Some(
+                tokio::task::spawn_blocking(move || store.get_project(&id))
+                    .await
+                    .ok()?
+                    .ok()?,
+            )
+        } else {
+            None
+        };
+        if project.as_ref().is_some_and(|project| !project.in_recents) {
+            return None;
+        }
+        Chat {
+            session_id: session.id.clone(),
+            title: session.title.clone(),
+            project_id: session.project_id.clone(),
+            project_name: project
+                .map_or_else(|| "Quick Sessions".to_owned(), |project| project.name),
+            parent: None,
+            requests: Vec::new(),
+            active: false,
+            failed_check: false,
+            recovery: None,
+            result_at: None,
+            review: None,
+        }
+    };
+    if let Some(pointer) = &chat.recovery {
+        let store = state.switch.store.clone();
+        let id = pointer.id.clone();
+        if let Ok(Ok(message)) = tokio::task::spawn_blocking(move || store.get_message(&id)).await
+            && review::recovery_is_resolved(state, &session, &message).await
+        {
+            chat.recovery = None;
+        }
+    }
+    chat.review = review;
+    Some(chat)
 }
 
 #[derive(Deserialize)]

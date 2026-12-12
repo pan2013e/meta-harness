@@ -632,6 +632,15 @@ export interface FileDiff {
   unified_diff: string;
 }
 
+export interface ReviewRevision { base: string; head: string }
+
+export interface SessionReview {
+  state: "working" | "checking" | "unverified" | "failed" | "ready" | "reviewed" | "applied";
+  revision: ReviewRevision | null;
+  check_configured: boolean;
+  changed_since_review: boolean;
+}
+
 export interface SessionDiffReport extends SessionDiffSummary {
   files?: ChangedFile[];
   base_branch: string;
@@ -639,6 +648,7 @@ export interface SessionDiffReport extends SessionDiffSummary {
   project_checkout: { branch: string | null; head_sha: string | null; blocked_reason: string | null } | null;
   unified_diff: string;
   truncated: boolean;
+  review?: SessionReview | null;
 }
 
 export interface FsEntry {
@@ -656,6 +666,7 @@ export interface SessionActivity {
   pending_question_count: number;
   hop_paused: boolean;
   latest_msg_seq: number;
+  seen_msg_seq?: number;
 }
 
 export type WsEvent =

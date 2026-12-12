@@ -36,7 +36,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 mod harness_conversations;
 mod memory_suggestions;
@@ -133,6 +133,14 @@ pub fn build_router(state: AppState) -> Router {
             get(native_import::preview),
         )
         .route("/api/inbox", get(inbox::list))
+        .route("/api/inbox/{session}/recap", get(inbox::recap))
+        .route("/api/inbox/{session}/seen", put(inbox::seen))
+        .route(
+            "/api/inbox/{session}/review",
+            put(inbox::review::mark_reviewed),
+        )
+        .route("/api/inbox/{session}/dismiss", post(inbox::dismiss))
+        .route("/api/inbox/{session}/summarize", post(inbox::summarize))
         .route("/api/inbox/{session}/{request}", patch(inbox::mark))
         .route(
             "/api/import/sessions/upload",

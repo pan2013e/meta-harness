@@ -112,6 +112,10 @@ impl SwitchEngine {
                 .await;
             return;
         };
+        let command_sha256 = hex::encode(ring::digest::digest(
+            &ring::digest::SHA256,
+            command.as_bytes(),
+        ));
         let check = PendingCheck {
             session_id: session.id.clone(),
             chain_id: chain_id.to_owned(),
@@ -120,6 +124,7 @@ impl SwitchEngine {
             command,
             report: GitCheckStatus {
                 commit_sha: commit,
+                command_sha256: Some(command_sha256),
                 status: GitCheckOutcome::Running,
                 summary: "Running the post-merge check.".into(),
                 output_excerpt: String::new(),

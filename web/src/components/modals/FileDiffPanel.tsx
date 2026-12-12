@@ -3,12 +3,12 @@ import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Columns2, ExternalLink } from "lucide-react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
-import type { ChangedFile, FileDiff } from "../../types/api";
+import type { ChangedFile, FileDiff, ReviewRevision } from "../../types/api";
 import { Checkbox, SearchInput, Select } from "../common/FormControls";
 
 const MonacoDiffPreview = lazy(() => import("./preview/MonacoDiffPreview"));
 
-export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: ChangedFile[] }) {
+export function FileDiffPanel({ sessionId, files, revision }: { sessionId: string; files: ChangedFile[]; revision?: ReviewRevision | null }) {
   const [filter, setFilter] = useState("");
   const [path, setPath] = useState(files[0]?.path ?? "");
   const [viewed, setViewed] = useState<Set<string>>(() => new Set());
@@ -27,13 +27,14 @@ export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: 
     if (!selected) return;
     const controller = new AbortController();
     setError("");
-    void api.getFileDiff(sessionId, selected.path, controller.signal).then(({ diff }) => {
+    setDiff(null);
+    void api.getFileDiff(sessionId, selected.path, controller.signal, revision).then(({ diff }) => {
       if (!controller.signal.aborted) setDiff(diff);
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load this change.");
     });
     return () => controller.abort();
-  }, [selected, sessionId]);
+  }, [selected, sessionId, revision]);
 
   const fileOptions = useMemo(
     () => files.map((file) => ({ value: file.path, label: `${file.status} · ${file.path}` })),

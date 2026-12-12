@@ -53,6 +53,7 @@ interface Props {
   onQuote?: (sessionId: string, text: string, author: string) => void;
   legacySkills?: string[];
   showTimeline?: boolean;
+  allowResume?: boolean;
   onViewSourceTurn?: (turnId: string) => void;
   onReply?: (handle: string) => void;
   onForkPoint?: (seq: number) => void;
@@ -133,7 +134,7 @@ function readTurnOutcome(message: ChatMessage) {
 
 const messageActionClass = "inline-flex size-7 items-center justify-center hover:bg-hover hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
-export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
+export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, allowResume = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
   const members = useChatStore((state) => state.members);
   const catalogs = useChatStore((state) => state.adapterCatalogs);
@@ -198,7 +199,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     message.metadata.forked_history !== true && (!branchError || restoreBranch) &&
     state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
     !state.messages.some((item) => item.session_id === message.session_id && (
-      (item.sender_kind === "user" && item.seq > resumeSeq) || item.metadata.resumed_turn_id === message.turn_id
+      (item.sender_kind === "user" && item.seq > resumeSeq) || item.metadata.resumed_turn_id === message.turn_id ||
+      (item.sender_id === "git-broker" && item.metadata.resolved_recovery_turn === message.turn_id)
     )));
   const resume = async () => {
     setResuming(true);
@@ -217,7 +219,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     app.setSettingsOpen(true);
   };
   const outcomeCard = outcome && (
-    <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined}
+    <TurnOutcome {...outcome} onResume={allowResume && canResume ? () => void resume() : undefined}
       resuming={resuming} restoreBranch={restoreBranch} onReview={branchError ? reviewGit : undefined} />
   );
   const turnRunning = !outcome && streaming;

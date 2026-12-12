@@ -190,6 +190,8 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCheckStatus {
     pub commit_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_sha256: Option<String>,
     pub status: GitCheckOutcome,
     pub summary: String,
     pub output_excerpt: String,
@@ -805,6 +807,8 @@ pub struct SessionActivity {
     pub pending_question_count: usize,
     pub hop_paused: bool,
     pub latest_msg_seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_msg_seq: Option<i64>,
 }
 
 /// Multiplexed WebSocket event envelope broadcast from `mh-server` to web clients.

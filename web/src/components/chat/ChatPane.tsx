@@ -21,6 +21,7 @@ import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
 import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 import { connectionNotices } from "./connectionNotices";
+import { SessionRecap } from "./SessionRecap";
 
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
 const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
@@ -159,6 +160,9 @@ export function ChatPane() {
     memberStatuses: state.memberStatuses,
   })));
   const messageJump = useChatStore((state) => state.messageJump);
+  const recapMembers = useChatStore((state) => state.members);
+  const pendingReply = messages.find(message => message.metadata.streaming === true);
+  const recapThrough = pendingReply ? pendingReply.seq - 1 : messages.at(-1)?.seq ?? 0;
   const attemptedHistory = useRef<{ jump: typeof messageJump; before?: number }>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null);
@@ -515,6 +519,11 @@ export function ChatPane() {
           ) : sessionLoading && (
             <p role="status" className="shrink-0 px-4 py-1 text-center text-xs text-ink-muted">Refreshing chat…</p>
           )}
+          <div className="mx-auto w-full max-w-[52rem] px-4 sm:px-6">
+            <SessionRecap key={activeSession.id} session={activeSession} members={recapMembers}
+              through={recapThrough} canMark={!awayFromTail && !sessionLoading && !messageJump}
+              pane={paneRef} onJump={(id, seq) => chatStore.setState({ messageJump: { sessionId: activeSession.id, messageId: id, seq } })} />
+          </div>
           {searchOpen && <Suspense fallback={null}><ChatSearch key={activeSession.id} sessionId={activeSession.id}
             onClose={() => { setSearchOpen(false); setHighlightedMessage(null); }}
             onSelect={(result) => chatStore.setState({ messageJump: {
@@ -562,7 +571,7 @@ export function ChatPane() {
                 {virtualizer.getVirtualItems().map((vItem) => {
                   const msg = visibleMessages[vItem.index];
                   const outage = outages.groups.get(msg.id);
-                  const showOutcome = !outage?.recovered || outage.mergePending;
+                  const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
                   return (
                     <div
                       key={msg.id}
@@ -597,11 +606,11 @@ export function ChatPane() {
                       />}
                       {outage && <details className="mx-auto my-1 max-w-[48rem] px-4 text-xs text-ink-muted sm:px-6">
                         <summary className="cursor-pointer py-2">
-                          {outage.recovered ? `Connection restored for @${msg.sender_id}` : "Connection and recovery details"}
+                          {outage.mergeResolved ? "Merge resolved" : outage.recovered ? `Connection restored for @${msg.sender_id}` : "Connection and recovery details"}
                           {outage.attempts.size > 1 ? ` · ${outage.attempts.size} interrupted attempts` : ""}
                         </summary>
                         {outage.notices.filter(notice => !showOutcome || notice.id !== msg.id).map(notice => (
-                          <MessageRow key={notice.id} message={notice} consultReplies={NO_CONSULT_REPLIES} />
+                          <MessageRow key={notice.id} message={notice} consultReplies={NO_CONSULT_REPLIES} allowResume={!outage.mergeResolved} />
                         ))}
                       </details>}
                     </div>

@@ -40,6 +40,9 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
   const [promotionReview, setPromotionReview] = useState<SessionDiffReport | null>(null);
   const [promotionError, setPromotionError] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [marking, setMarking] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+  const [fixRequestedFor, setFixRequestedFor] = useState<string>();
 
   const sections = useMemo(
     () => parseUnifiedDiff(sessionDiff?.unified_diff ?? ""),
@@ -62,12 +65,37 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
     (stat?.files_changed ?? 0) > 0 || (sessionDiff?.ahead_commits ?? 0) > 0;
 
   const ready = sessionDiffStatus === "ready";
+  const review = sessionDiff?.review;
   const checkout = sessionDiff?.project_checkout;
   const head = checkout?.head_sha;
   const base = sessionDiff?.base_commit_sha;
   const baseChanged = checkout?.branch === baseBranch && head && base && head !== base;
   const blockedReason = checkout?.blocked_reason ?? (!head ? "The project checkout could not be verified. Refresh to check again." : null);
   const promoteOpen = ready && !!sessionDiff && promotionReview === sessionDiff && !blockedReason;
+  const markReviewed = async () => {
+    if (!ready || !review?.revision || marking) return;
+    setMarking(true);
+    setReviewError("");
+    try {
+      await api.markInboxReviewed(activeSession.id, review.revision);
+      await refreshSessionDiff();
+    } catch (cause) {
+      setReviewError(cause instanceof Error ? cause.message : "Could not mark this revision reviewed.");
+      await refreshSessionDiff();
+    } finally { setMarking(false); }
+  };
+  const requestFix = async () => {
+    if (!review?.revision || review.state !== "failed" || marking) return;
+    const commit = review.revision.head;
+    setMarking(true);
+    setReviewError("");
+    try {
+      await api.requestCheckFix(activeSession.id, commit);
+      setFixRequestedFor(commit);
+    } catch (cause) {
+      setReviewError(cause instanceof Error ? cause.message : "Could not request a fix.");
+    } finally { setMarking(false); }
+  };
   const handlePromote = async (mode: PromoteMode) => {
     const current = useAppStore.getState();
     if (current.activeSession?.id !== activeSession.id || current.sessionDiffStatus !== "ready" ||
@@ -210,6 +238,21 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
             </Button>
           </div>
         </header>
+        {ready && review && <div className="flex flex-wrap items-center gap-3 border-b border-line bg-panel px-5 py-2.5 text-xs">
+          <span className="font-medium">{review.changed_since_review && review.state !== "reviewed" ? "Changes since your review" : {
+            working: "Integration in progress", checking: "Checking changes", unverified: "Current changes unverified",
+            failed: "Check failed", ready: "Ready to review", reviewed: "Reviewed", applied: "Applied to project checkout",
+          }[review.state]}</span>
+          {review.revision && <code className="text-ink-muted">{review.revision.head.slice(0, 8)}</code>}
+          <span className="text-ink-muted">{!review.check_configured ? "No check configured" : {
+            working: "Check pending", checking: "Check running", unverified: "Awaiting current check evidence",
+            failed: "Check failed for this revision", ready: "Check passed", reviewed: "Check passed", applied: "Check passed",
+          }[review.state]}</span>
+          {review.state === "ready" && <Button size="sm" disabled={marking} onClick={() => void markReviewed()}>{marking ? "Saving…" : "Mark reviewed"}</Button>}
+          {review.state === "failed" && review.revision && <Button size="sm" disabled={marking || fixRequestedFor === review.revision.head}
+            onClick={() => void requestFix()}>{fixRequestedFor === review.revision.head ? "Fix requested" : "Fix"}</Button>}
+        </div>}
+        {reviewError && <p role="alert" className="px-5 py-2 text-xs text-neg">{reviewError}</p>}
         {ready && activeSession.project_id && sessionDiff && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-panel px-5 py-2.5 text-xs">
             {base && <span className="text-ink-muted">Session base <Tooltip asChild text={base}><code className="ml-1 select-text text-ink-soft">{base.slice(0, 8)}</code></Tooltip></span>}
@@ -226,7 +269,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
         )}
 
         {/* 2-Column Body: File Sidebar + Diff Pane */}
-        {sessionDiff?.files ? <FileDiffPanel key={activeSession.id} sessionId={activeSession.id} files={sessionDiff.files} /> : (
+        {sessionDiff?.files ? <FileDiffPanel key={`${activeSession.id}:${review?.revision?.base ?? ""}:${review?.revision?.head ?? ""}`} sessionId={activeSession.id} files={sessionDiff.files} revision={review?.revision} /> : (
         <div className="flex-1 flex min-h-0">
           {ready && sections.length > 0 && (
             <nav

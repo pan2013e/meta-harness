@@ -204,7 +204,6 @@ export function createSessionSlice(
       tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, pendingDraftSessions, questionDrafts,
       sessionActivity: Object.fromEntries(Object.entries(state.sessionActivity).filter(([id]) => !removed.has(id))),
-      seenMessageSeq: Object.fromEntries(Object.entries(state.seenMessageSeq).filter(([id]) => !removed.has(id))),
       ...(state.splitWorkspaceTabId && !tabs.some((tab) => tab.id === state.splitWorkspaceTabId) ? { splitWorkspaceTabId: null } : {}),
       ...(lostTab && { activeTabId: null }) });
     if (lostTab) {
@@ -319,7 +318,6 @@ export function createSessionSlice(
         );
         set({
           activeSession: detail.session,
-          seenMessageSeq: { ...get().seenMessageSeq, [sessionId]: Math.max(get().seenMessageSeq[sessionId] ?? 0, latest?.seq ?? 0) },
           sessionLoading: null,
           workspaceLoadError: null,
           questionDrafts: discardResolvedQuestionDrafts(get().questionDrafts, messages),

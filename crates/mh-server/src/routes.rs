@@ -1199,15 +1199,42 @@ pub async fn create_side_chat(
     AxumPath(parent_id): AxumPath<String>,
     Json(body): Json<CreateSideChatRequest>,
 ) -> ApiResult<Value> {
+    let session = create_side_chat_session(&state, &parent_id, body, true).await?;
+    Ok(Json(json!({"session": session})))
+}
+
+pub(crate) async fn create_recap_side_chat(
+    state: &AppState,
+    parent_id: &str,
+    member: &str,
+) -> Result<Session, (StatusCode, Json<Value>)> {
+    create_side_chat_session(
+        state,
+        parent_id,
+        CreateSideChatRequest {
+            member: Some(member.to_owned()),
+            title: Some("Inbox recap".into()),
+        },
+        false,
+    )
+    .await
+}
+
+async fn create_side_chat_session(
+    state: &AppState,
+    parent_id: &str,
+    body: CreateSideChatRequest,
+    include_parent_history: bool,
+) -> Result<Session, (StatusCode, Json<Value>)> {
     let runtime = state
         .switch
-        .runtime(&parent_id)
+        .runtime(parent_id)
         .await
         .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     let store = &state.switch.store;
     let parent = store
-        .get_session(&parent_id)
+        .get_session(parent_id)
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
     if parent.archived_at.is_some() || parent.side_chat_parent_id.is_some() {
@@ -1219,7 +1246,7 @@ pub async fn create_side_chat(
     let cfg = state.switch.config.read().await.clone();
     let ready = state.switch.chat_adapter_ids(&cfg).await;
     let mut members = store
-        .list_members(&parent_id)
+        .list_members(parent_id)
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
     members.retain(|member| ready.contains(&member.adapter_id));
@@ -1252,11 +1279,10 @@ pub async fn create_side_chat(
     } else {
         title
     };
-    let session = store
-        .create_side_chat(&parent, member, &title)
+    store
+        .create_side_chat_with_history(&parent, member, &title, include_parent_history)
         .map_err(SwitchError::from)
-        .map_err(map_switch_err)?;
-    Ok(Json(json!({"session": session})))
+        .map_err(map_switch_err)
 }
 
 #[derive(Deserialize)]
@@ -2623,6 +2649,10 @@ pub async fn get_session_diff_handler(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
         return Ok(Json(json!({ "diff": summary })));
     }
+    let before_review = crate::inbox::review::review(&state, &sess)
+        .await
+        .ok()
+        .flatten();
     let report = get_session_diff(
         &repo_root,
         Path::new(wt),
@@ -2632,12 +2662,22 @@ pub async fn get_session_diff_handler(
     )
     .await
     .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "diff": report })))
+    let after_review = crate::inbox::review::review(&state, &sess)
+        .await
+        .ok()
+        .flatten();
+    let mut diff = json!(report);
+    if before_review == after_review {
+        diff["review"] = json!(after_review);
+    }
+    Ok(Json(json!({ "diff": diff })))
 }
 
 #[derive(Deserialize)]
 pub struct FileDiffQuery {
     path: String,
+    review_base: Option<String>,
+    review_head: Option<String>,
 }
 
 pub async fn get_file_diff_handler(
@@ -2656,6 +2696,19 @@ pub async fn get_file_diff_handler(
             "This chat has no integration branch.",
         )
     })?;
+    let expected = match (query.review_base, query.review_head) {
+        (Some(base), Some(head)) => Some(crate::inbox::review::Revision { base, head }),
+        (None, None) => None,
+        _ => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Specify both commits for a pinned review.",
+            ));
+        }
+    };
+    if let Some(revision) = &expected {
+        crate::inbox::review::ensure_revision(&state, &session, revision).await?;
+    }
     let diff = mh_acp::worktree::get_file_diff(
         &repo,
         &root,
@@ -2666,6 +2719,9 @@ pub async fn get_file_diff_handler(
     )
     .await
     .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    if let Some(revision) = &expected {
+        crate::inbox::review::ensure_revision(&state, &session, revision).await?;
+    }
     Ok(Json(json!({"diff": diff})))
 }
 
@@ -3495,6 +3551,22 @@ async fn promote_session_changes(
     // is reported as a warning so the client does not treat the promotion as
     // undone; promoting again retries the sync without changing the target.
     let mut warning = None;
+    if body.mode == PromoteMode::Patch
+        && let Some(base) = sess.base_commit_sha.as_deref()
+    {
+        if let Err(error) = state.switch.store.record_inbox_review(
+            &session_id,
+            base,
+            &res.integration_commit_sha,
+            true,
+        ) {
+            tracing::warn!(%session_id, %error, "Could not record the applied review revision");
+            warning = Some(
+                "The patch was applied. The Inbox could not record the applied revision.".into(),
+            );
+        }
+        state.switch.publish_session_activity(&session_id).await;
+    }
     if let Some(new_sha) = res.new_head_sha.as_deref() {
         if let Some(wt) = sess.integration_wt_path.as_deref()
             && let Err(error) = mh_acp::worktree::sync_promoted_integration(

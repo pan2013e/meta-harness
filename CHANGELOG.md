@@ -4,6 +4,8 @@
 
 ### Added
 
+- Show a deterministic chat recap and a Ready to review Inbox group. Review decisions apply to the exact integration revision.
+
 - Open the workspace Inbox to find pending permissions, questions, dispatch confirmations, and paused handoffs across projects.
 - Import Codex, Claude Code, and Antigravity JSONL trajectories as transcript copies. Hide internal harness sessions from local import.
 - Switch signed-in harness accounts from Settings and sign out of supported CLI profiles after confirmation.

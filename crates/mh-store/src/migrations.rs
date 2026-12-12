@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 47;
+pub const LATEST_SCHEMA_VERSION: i64 = 48;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -925,6 +925,27 @@ pub(crate) fn apply_migrations_through(
             COMMIT;",
         ))?;
     }
+    if current_ver < 48 && latest_version >= 48 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE inbox_progress (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                seen_seq INTEGER NOT NULL DEFAULT 0,
+                reviewed_base TEXT,
+                reviewed_head TEXT,
+                applied_as_patch INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO inbox_progress(session_id, seen_seq)
+                SELECT id, COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0) FROM sessions;
+            CREATE TABLE inbox_dismissed_follow_ups (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                follow_up TEXT NOT NULL,
+                PRIMARY KEY(session_id, follow_up)
+            );
+            INSERT INTO schema_migrations(version) VALUES (48);
+            COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1198,6 +1219,7 @@ mod tests {
             .set_last_git_check(
                 "s",
                 &GitCheckStatus {
+                    command_sha256: None,
                     commit_sha: "oid".into(),
                     status: GitCheckOutcome::Passed,
                     summary: "passed".into(),

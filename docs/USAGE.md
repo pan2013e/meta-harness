@@ -101,6 +101,10 @@ Open **Inbox** from the workspace header to find questions, permissions, dispatc
 
 The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
 
+Open **Since you were away** in a chat for pending decisions, recorded check failures, Git activity and agent reports linked to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Earlier changes** browses history. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
+
+**Ready to review** lists settled integration changes whose current check passed or whose project has no check configured. Use **Mark reviewed** in the diff to record the displayed revision. New changes need a new review. Dismissing an interrupted-work follow-up keeps the recovery data available.
+
 ## 2. Multi-Agent Group Chat & Routing
 
 Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. Use **Side chats** in the parent chat to open or delete its side chats. The agent can inspect the parent’s integration folder, current chat, and turn steps. The side chat keeps its own transcript. Open its **Model and reasoning effort** menu to switch agents or adjust the model. Use **Split beside chat** on a wide screen or **Return to chat** to go back to the parent.

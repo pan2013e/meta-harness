@@ -136,11 +136,24 @@ export interface InboxChat {
   failed_check: boolean;
   recovery: InboxMessageTarget | null;
   result_at: number | null;
+  review?: import("../types/api").SessionReview;
 }
 
 export interface InboxSnapshot {
   chats: InboxChat[];
   unavailable_projects: { id: string; name: string }[];
+}
+
+export interface InboxRecap {
+  since: number;
+  through: number;
+  before: number | null;
+  older_before: number | null;
+  requests: InboxRequest[];
+  entries: { kind: "failure" | "git" | "result"; actor: string; excerpt: string; message: InboxMessageTarget; files: string[] }[];
+  check: Session["last_check_status"];
+  review: import("../types/api").SessionReview | null;
+  shared_files: boolean;
 }
 
 export interface TrajectoryPage {
@@ -377,7 +390,21 @@ export interface PackageStatus {
 }
 
 export const api = {
-  inbox: (signal?: AbortSignal) => apiFetch<InboxSnapshot>("/api/inbox", { signal }),
+  inbox: (signal?: AbortSignal, details = false) => apiFetch<InboxSnapshot>(details ? "/api/inbox?details=true" : "/api/inbox", { signal }),
+  inboxRecap: (session: string, query: { since?: number; before?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.since != null) params.set("since", String(query.since));
+    if (query.before != null) params.set("before", String(query.before));
+    return apiFetch<InboxRecap>(`/api/inbox/${encodeURIComponent(session)}/recap?${params}`, { signal });
+  },
+  markInboxSeen: (session: string, through: number) => apiFetch<{ seen: number }>(
+    `/api/inbox/${encodeURIComponent(session)}/seen`, { method: "PUT", body: JSON.stringify({ through }) }),
+  markInboxReviewed: (session: string, revision: import("../types/api").ReviewRevision) => apiFetch<import("../types/api").SessionReview>(
+    `/api/inbox/${encodeURIComponent(session)}/review`, { method: "PUT", body: JSON.stringify(revision) }),
+  dismissInboxFollowUp: (session: string, key: string) => apiFetch<{ dismissed: boolean }>(
+    `/api/inbox/${encodeURIComponent(session)}/dismiss`, { method: "POST", body: JSON.stringify({ key }) }),
+  summarizeInboxRecap: (session: string, member: string, since: number, through: number, before: number | null) => apiFetch<{ session: Session }>(
+    `/api/inbox/${encodeURIComponent(session)}/summarize`, { method: "POST", body: JSON.stringify({ member, since, through, before }) }),
   markInbox: (session: string, request: string, mark: { kind: "read" | "clear_snooze" } | { kind: "snooze"; minutes: number }) =>
     apiFetch<{ updated: boolean; hop: ChatSnapshot["hop_paused"] }>(`/api/inbox/${encodeURIComponent(session)}/${encodeURIComponent(request)}`, {
       method: "PATCH", body: JSON.stringify(mark),
@@ -1030,8 +1057,10 @@ export const api = {
       { method: "DELETE" }
     ),
 
-  getFileDiff: (sessionId: string, path: string, signal?: AbortSignal) =>
-    apiFetch<{ diff: FileDiff }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/file?${new URLSearchParams({ path })}`, { signal }),
+  getFileDiff: (sessionId: string, path: string, signal?: AbortSignal, revision?: import("../types/api").ReviewRevision | null) =>
+    apiFetch<{ diff: FileDiff }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/file?${new URLSearchParams({ path,
+      ...(revision && { review_base: revision.base, review_head: revision.head }),
+    })}`, { signal }),
   getSessionDiff: (sessionId: string) =>
     apiFetch<{ diff: SessionDiffReport | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/diff`

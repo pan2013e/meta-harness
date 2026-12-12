@@ -11,6 +11,7 @@ import { reportInAppError } from "../../inAppNotifications";
 
 const STARTUP_KEY = "mh.inboxOnStartup";
 const REFRESH_DELAY_MS = 1000;
+const CLOSED_REFRESH_MIN_MS = 5000;
 const FALLBACK_REFRESH_MS = 60_000;
 const RECENT_RESULTS_LIMIT = 10;
 const RECENT_RESULTS_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -20,6 +21,7 @@ function groupChats(chats: InboxChat[], now: number) {
   const waiting: InboxChat[] = [];
   const snoozed: InboxChat[] = [];
   const followUp: InboxChat[] = [];
+  const review: InboxChat[] = [];
   const working: InboxChat[] = [];
   const results: InboxChat[] = [];
   for (const chat of chats) {
@@ -29,17 +31,19 @@ function groupChats(chats: InboxChat[], now: number) {
       const sleeping = chat.requests.filter(request => (request.snoozed_until ?? 0) > now);
       if (awake.length) waiting.push({ ...chat, requests: awake });
       if (sleeping.length) snoozed.push({ ...chat, requests: sleeping });
-    } else if (chat.failed_check || chat.recovery) {
+    } else if (chat.failed_check || chat.recovery || chat.review?.state === "unverified" || chat.review?.state === "failed") {
       followUp.push(chat);
-    } else if (chat.active) {
+    } else if (chat.review?.state === "ready") {
+      review.push(chat);
+    } else if (chat.active || chat.review?.state === "working" || chat.review?.state === "checking") {
       working.push(chat);
-    } else if (chat.result_at != null && chat.result_at >= now - RECENT_RESULTS_WINDOW_MS) {
+    } else if (chat.review?.state !== "reviewed" && chat.review?.state !== "applied" && chat.result_at != null && chat.result_at >= now - RECENT_RESULTS_WINDOW_MS) {
       results.push(chat);
     }
   }
   waiting.sort((a, b) => a.requests[0].created_at - b.requests[0].created_at);
   results.sort((a, b) => (b.result_at ?? 0) - (a.result_at ?? 0));
-  return { waiting, snoozed, followUp, working, results: results.slice(0, RECENT_RESULTS_LIMIT) };
+  return { waiting, snoozed, followUp, review, working, results: results.slice(0, RECENT_RESULTS_LIMIT) };
 }
 
 function location(chat: InboxChat) {
@@ -64,9 +68,11 @@ export function Inbox() {
   const listRef = useRef<HTMLDivElement>(null);
   const scroll = useRef(0);
   const latest = useRef<InboxSnapshot | null>(null);
+  const openRef = useRef(false);
+  const lastRefresh = useRef(-Infinity);
 
   useEffect(() => {
-    if (startup && !window.location.search && !window.location.hash) setOpen(true);
+    if (startup && !window.location.search && !window.location.hash) { openRef.current = true; setOpen(true); }
     // Initial browser preference applies once. Direct session and notification links take priority.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -75,8 +81,9 @@ export function Inbox() {
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
+    lastRefresh.current = performance.now();
     try {
-      const result = await api.inbox(request.signal);
+      const result = await api.inbox(request.signal, openRef.current);
       if (request.signal.aborted) return;
       const unavailable = new Set(result.unavailable_projects.map(project => project.id));
       const retained = latest.current?.chats.filter(chat => chat.project_id && unavailable.has(chat.project_id)) ?? [];
@@ -106,7 +113,7 @@ export function Inbox() {
         scheduled = undefined;
         if (pending.current) schedule();
         else if (document.visibilityState === "visible") void refresh();
-      }, REFRESH_DELAY_MS);
+      }, Math.max(REFRESH_DELAY_MS, openRef.current ? 0 : CLOSED_REFRESH_MIN_MS - (performance.now() - lastRefresh.current)));
     };
     // Session activity is already broadcast for requests in other chats and projects.
     const unsubscribe = useAppStore.subscribe((state, previous) => {
@@ -145,6 +152,7 @@ export function Inbox() {
   const close = () => {
     scroll.current = listRef.current?.scrollTop ?? scroll.current;
     setOpen(false);
+    openRef.current = false;
   };
   const chats = useMemo(() => groupChats(snapshot?.chats ?? [], now), [snapshot, now]);
   const unavailable = new Set(snapshot?.unavailable_projects.map(project => project.id) ?? []);
@@ -172,7 +180,7 @@ export function Inbox() {
       if (reviewed && reviewed.hop && current.activeSession?.id === chat.session_id) {
         useAppStore.setState({ hopPaused: reviewed.hop });
       }
-      if (!request && chat.failed_check && !chat.recovery && current.activeSession?.id === chat.session_id) {
+      if (!request && (chat.failed_check || chat.review) && !chat.recovery && current.activeSession?.id === chat.session_id) {
         current.setDiffModalOpen(true);
       }
       if (request) setSelected(request.id);
@@ -206,9 +214,19 @@ export function Inbox() {
     }
   }
 
+  async function dismiss(chat: InboxChat, key: string) {
+    setBusy(true);
+    try {
+      await api.dismissInboxFollowUp(chat.session_id, key);
+      await refresh();
+    } catch (cause) { reportInAppError(cause); }
+    finally { setBusy(false); }
+  }
+
   return <>
     <Button variant="ghost" size="sm" icon={InboxIcon} aria-label={count ? `Inbox, ${count} waiting` : "Inbox"}
       className="shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
+        openRef.current = true;
         setOpen(true);
         if (wsStatus === "connected") void refresh();
       }}>
@@ -273,19 +291,28 @@ export function Inbox() {
             </div>;
           })}
         </section>)}
-        {([["Needs follow-up", chats.followUp], ["Working", chats.working], ["Recent results", chats.results]] as const)
+        {([["Needs follow-up", chats.followUp], ["Ready to review", chats.review], ["Working", chats.working], ["Recent results", chats.results]] as const)
           .filter(([, rows]) => rows.length > 0).map(([title, rows]) => <section key={title} className="space-y-2">
             <h3 className="settings-heading">{title}</h3>
-            {rows.map(chat => <Button key={chat.session_id} variant="plain" disabled={busy || !available(chat)}
+            {rows.map(chat => {
+              const followUp = chat.recovery?.id ?? (chat.review?.state === "failed" && chat.review.revision ? "check:" + chat.review.revision.head : null);
+              return <div key={chat.session_id} className="flex items-center gap-1">
+              <Button variant="plain" disabled={busy || !available(chat)}
               className="flex w-full items-center justify-between gap-3 rounded-md border border-line p-3 text-left hover:bg-hover"
               onClick={() => void openChat(chat)}>
               <span className="min-w-0 wrap-break-word text-sm font-medium">{chat.title}
                 <span className="block text-xs font-normal text-ink-muted">{location(chat)}</span>
               </span>
-              {(chat.recovery || chat.failed_check) && <span className="shrink-0 text-xs text-ink-muted">
-                {chat.recovery ? "Interrupted Git work" : "Check failed"}
+              {(chat.recovery || chat.failed_check || chat.review) && <span className="shrink-0 text-xs text-ink-muted">
+                {chat.recovery ? "Interrupted Git work" : chat.failed_check ? "Check failed" : chat.review?.state === "checking" ? "Check running"
+                  : chat.review?.changed_since_review ? "Changes since your review" : chat.review?.state === "unverified" ? "Current changes unverified"
+                    : chat.review?.state === "ready" ? (chat.review.check_configured ? "Check passed" : "No check configured") : null}
               </span>}
-            </Button>)}
+              </Button>
+              {followUp && <Button variant="ghost" size="sm" disabled={busy || !available(chat)}
+                onClick={() => void dismiss(chat, followUp)}>Dismiss</Button>}
+              </div>;
+            })}
           </section>)}
         {verified && Object.values(chats).every(rows => rows.length === 0) && <p className="text-sm text-ink-muted">You’re caught up.</p>}
       </div>

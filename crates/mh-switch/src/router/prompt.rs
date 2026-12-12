@@ -147,7 +147,9 @@ impl SwitchEngine {
                 Vec::new(),
             ));
         }
-        if let Some(parent) = &session.side_chat_parent_id {
+        if session.side_chat_parent_id.is_some() && session.side_chat_anchor_seq.is_none() {
+            buf.push_str("This read-only side chat summarizes the supplied excerpts. Use only the evidence in the request. Do not inspect files, run commands or ask other agents.\n");
+        } else if let Some(parent) = &session.side_chat_parent_id {
             buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
             buf.push_str(&mh_acp::read_only_command_hint());
             buf.push('\n');

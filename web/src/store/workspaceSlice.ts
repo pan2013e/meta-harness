@@ -48,7 +48,6 @@ export interface WorkspaceSlice {
   setWhiteboardSplitWidthPct: (pct: number) => void;
   openSessionTab: (sessionId: string) => Promise<void>;
   sessionActivity: Record<string, SessionActivity>;
-  seenMessageSeq: Record<string, number>;
   openNotificationSession: (id: string) => Promise<void>;
   openReferencedChat: (projectId: string | null, chat: string, side?: { id: string; title: string },
     jump?: { sessionId: string; messageId: string; seq: number }) => Promise<void>;
@@ -76,17 +75,6 @@ export function createWorkspaceSlice(
   let tabActivation = 0;
   let referenceRequest = 0;
 
-  const markChatSeen = (tab: WorkspaceTab | undefined) => {
-    const id = tab?.kind === "side" ? tab.sideId : tab?.kind === "session" ? tab.sessionId : null;
-    if (!id) return;
-    const state = get();
-    const loaded = state.activeSession?.id === id ? state.messages.at(-1)?.seq : undefined;
-    const seq = Math.max(state.sessionActivity[id]?.latest_msg_seq ?? 0, loaded ?? 0);
-    if (seq > (state.seenMessageSeq[id] ?? 0)) {
-      set({ seenMessageSeq: { ...state.seenMessageSeq, [id]: seq } });
-    }
-  };
-
   const showTab = (tab: WorkspaceTab, activate = true) => {
     if (activate && get().activeTabId !== tab.id) tabActivation++;
     set((state) => ({
@@ -95,7 +83,6 @@ export function createWorkspaceSlice(
         : [...state.workspaceTabs, tab],
       ...(activate && { activeTabId: tab.id }),
     }));
-    if (activate) markChatSeen(tab);
   };
 
   const showSessionTab = (session: Session, activate = true) => showTab({
@@ -126,7 +113,6 @@ export function createWorkspaceSlice(
     activeTabId: null,
     messageJump: null,
     sessionActivity: {},
-    seenMessageSeq: {},
     whiteboardSplitOpen: false,
     splitWorkspaceTabId: null,
     whiteboardSplitWidthPct: 46,
@@ -266,7 +252,6 @@ export function createWorkspaceSlice(
       if (!tab) return;
       const activation = ++tabActivation;
       set({ activeTabId: tabId });
-      markChatSeen(tab);
       if (tab.kind === "session") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
         else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);

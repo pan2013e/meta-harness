@@ -331,6 +331,7 @@ mod tests {
                 pending_question_count: 0,
                 hop_paused: false,
                 latest_msg_seq: 5,
+                seen_msg_seq: None,
             },
         };
         let subscriptions = HashSet::new();

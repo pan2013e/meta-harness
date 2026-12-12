@@ -224,7 +224,7 @@ pub async fn recover(
                     kind: mh_core::MessageKind::MergeNotice,
                     content: format!("Recovered Git work was {decision}. The recovery branch is available for review."),
                     turn_id: Some(turn.clone()),
-                    metadata: json!({"off_branch_decision_for": turn, "off_branch_decision": decision}),
+                    metadata: json!({"off_branch_decision_for": turn, "off_branch_decision": decision, "resolved_recovery_turn": turn}),
                 }).map_err(SwitchError::from).map_err(map_switch_err)?;
                 let _ = state.switch.events_tx.send(WsEvent::ChatMessageCreated { message: notice.clone() });
                 Ok(Json(json!({"recovered": true, "message": notice})))
@@ -263,7 +263,15 @@ pub async fn recover(
                         diff_stat: diff.diff_stat,
                     });
                 }
-                Ok(Json(json!({"recovered": true})))
+                let message = state.switch.store.append_message(mh_store::NewMessageParams {
+                    id: None, session_id: id.clone(), chain_id: format!("ch_{turn}"), parent_msg_id: None,
+                    sender_kind: mh_core::SenderKind::System, sender_id: "git-broker".into(),
+                    recipients: Vec::new(), kind: mh_core::MessageKind::MergeNotice,
+                    content: if apply { "Applied interrupted Git work." } else { "Discarded interrupted Git work." }.into(),
+                    turn_id: Some(turn.clone()), metadata: json!({"resolved_recovery_turn": turn}),
+                }).map_err(SwitchError::from).map_err(map_switch_err)?;
+                let _ = state.switch.events_tx.send(WsEvent::ChatMessageCreated { message: message.clone() });
+                Ok(Json(json!({"recovered": true,"message":message})))
             }
         }
     })

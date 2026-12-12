@@ -169,6 +169,16 @@ impl Store {
         member: &SessionMember,
         title: &str,
     ) -> Result<Session, StoreError> {
+        self.create_side_chat_with_history(parent, member, title, true)
+    }
+
+    pub fn create_side_chat_with_history(
+        &self,
+        parent: &Session,
+        member: &SessionMember,
+        title: &str,
+        include_parent_history: bool,
+    ) -> Result<Session, StoreError> {
         let id = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let now = now_millis();
         let mut conn = self.conn()?;
@@ -177,9 +187,9 @@ impl Store {
             "INSERT INTO sessions (id, project_id, title, isolation_mode, max_hops, permission_policy,
                                   created_at, updated_at, side_chat_parent_id, side_chat_anchor_seq, orchestrator_member)
              SELECT ?2, project_id, ?3, 'shared_cwd', 0, 'require_approval', ?4, ?4, id,
-                    COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0), ?5
+                    CASE WHEN ?6 THEN COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0) END, ?5
              FROM sessions WHERE id = ?1 AND side_chat_parent_id IS NULL AND archived_at IS NULL",
-            params![parent.id, id, title, now, member.handle],
+            params![parent.id, id, title, now, member.handle, include_parent_history],
         )?;
         if created == 0 {
             return Err(StoreError::Validation(

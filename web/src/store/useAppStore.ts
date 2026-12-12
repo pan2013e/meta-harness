@@ -940,7 +940,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
             set({
               authenticated: false, authRequired: true, previewPortRanges: [], wsClient: null,
               projects: [], activeProjectId: null, sessions: [], deletingSessionIds: [],
-              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {}, seenMessageSeq: {},
+              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {},
               whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [],
               whiteboardLoading: false, whiteboardSplitOpen: false,
               whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
@@ -1330,9 +1330,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (ev.type === "session.activity_updated") {
         set((state) => ({
           sessionActivity: { ...state.sessionActivity, [ev.session_id]: ev },
-          ...(state.activeTabId === `session:${ev.session_id}` || state.activeTabId === `side:${ev.session_id}`
-            ? { seenMessageSeq: { ...state.seenMessageSeq,
-              [ev.session_id]: Math.max(state.seenMessageSeq[ev.session_id] ?? 0, ev.latest_msg_seq) } } : {}),
         }));
         return;
       }

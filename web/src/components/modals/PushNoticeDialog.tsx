@@ -99,7 +99,7 @@ export function PushNoticeDialog() {
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" disabled={busy} onClick={close}>Dismiss</Button>
         {target && <>
-          <Button disabled={busy} onClick={() => void act("snooze")}>Snooze 1h</Button>
+          {target.snoozable !== false && <Button disabled={busy} onClick={() => void act("snooze")}>Snooze 1h</Button>}
           <Button variant="primary" disabled={busy} onClick={() => void act("open")}>Open</Button>
         </>}
       </div>

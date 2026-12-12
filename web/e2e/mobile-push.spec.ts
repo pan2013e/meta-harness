@@ -57,6 +57,16 @@ test("keeps worker previews private and supports both running and closed Home Sc
   await raise("notificationclick", { action: "snooze", notification: { close() {}, data } });
   expect(posts).toEqual(["/api/chat-push/notices/" + noticeId + "/snooze"]);
   expect(navigation).toHaveLength(2);
+
+  const reply_tag = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  for (const notice_id of [noticeId, "fedcba9876543210fedcba9876543210"]) {
+    await raise("push", { data: { json: () => ({ chat_alert: "reply", notice_id, reply_tag }) } });
+  }
+  expect(shown[2].options.tag).toBe("chat-reply-" + reply_tag);
+  expect(shown[3].options.tag).toBe(shown[2].options.tag);
+  expect(shown[3].options.actions).toEqual([{ action: "dismiss", title: "Dismiss" }]);
+  await raise("push", { data: { json: () => ({ chat_alert: "reply", notice_id: noticeId, reply_tag: "malformed" }) } });
+  expect(shown[4].options.tag).toBe("chat-" + noticeId);
 });
 
 test("revalidates an alert and opens the exact chat message without acting on it", async ({ page, request, workspace }) => {

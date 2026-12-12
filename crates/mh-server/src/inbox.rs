@@ -426,6 +426,26 @@ pub(crate) async fn list(
     Ok(Json(inbox))
 }
 
+pub(crate) async fn open_push_requests(
+    state: &AppState,
+) -> Result<Vec<(String, String)>, RouteError> {
+    let Json(inbox) = list(
+        State(state.clone()),
+        Extension(review_cache::ReviewCache::default()),
+        Query(InboxQuery::default()),
+    )
+    .await?;
+    Ok(inbox
+        .chats
+        .into_iter()
+        .flat_map(|chat| {
+            chat.requests
+                .into_iter()
+                .map(move |request| (chat.session_id.clone(), request.id))
+        })
+        .collect())
+}
+
 pub(crate) async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError> {
     let state = state.clone();
     let id = id.to_owned();

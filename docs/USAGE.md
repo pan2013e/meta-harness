@@ -355,9 +355,9 @@ Background jobs open a group chat from the current base branch. Same-chat follow
 
 On an HTTPS Docker deployment, turn on **Mobile push** under **Settings → Notifications** on each device. On iPhone or iPad, use **Share → Add to Home Screen**, then open the installed app and enable push there. Home Screen Web Push requires iOS or iPadOS 16.4 or later. [WebKit setup and availability](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
 
-New devices receive waiting and failure alerts by default. Enable **Ready to review** or **Finished replies** separately. Existing scheduled-job subscriptions keep their preferences and can turn on **Chat alerts** separately. Quiet hours use the device time zone selected when saving them. When quiet hours end, one catch-up alert can point to work that still needs you. Questions resolved or snoozed elsewhere do not trigger catch-up during their snooze.
+New devices receive waiting and failure alerts by default. Enable **Ready to review** or **Finished replies** separately. Finished replies alert you once after all agents and handoffs for your request finish. A newer reply alert replaces the previous one for that chat. Existing scheduled-job subscriptions keep their preferences and can turn on **Chat alerts** separately. Quiet hours use the device time zone selected when saving them. Finished reply alerts are skipped during quiet hours. When quiet hours end, one catch-up alert can point to work that still needs you. Questions resolved or snoozed elsewhere do not trigger catch-up during their snooze.
 
-Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request in **Inbox**. **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
+Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request in **Inbox**. For alerts about work that needs attention, **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
 
 ### Sharing a diagnostics report
 

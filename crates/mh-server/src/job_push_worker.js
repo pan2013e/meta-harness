@@ -20,12 +20,18 @@ self.addEventListener("push", event => {
     const data = event.data?.json();
     if (!data || (!chatNotice(data) && !has(jobTitles, data.kind))) return;
     const chat = chatNotice(data);
+    const reply = chat && data.chat_alert === "reply";
+    const notificationActions = [{ action: "dismiss", title: "Dismiss" }];
+    if (!reply) notificationActions.push({ action: "snooze", title: "Snooze 1h" });
     const actions = data.kind !== "test" && self.Notification?.maxActions > 0
-      ? [{ action: "dismiss", title: "Dismiss" }, { action: "snooze", title: "Snooze 1h" }].slice(0, self.Notification.maxActions)
+      ? notificationActions.slice(0, self.Notification.maxActions)
       : [];
+    const chatTag = reply && /^[a-f0-9]{32}$/.test(data.reply_tag ?? "")
+      ? `chat-reply-${data.reply_tag}`
+      : `chat-${data.notice_id}`;
     event.waitUntil(self.registration.showNotification(chat ? chatTitles[data.chat_alert] : jobTitles[data.kind], {
       data,
-      tag: chat ? `chat-${data.notice_id}` : `scheduled-${data.job_id}-${data.kind}`,
+      tag: chat ? chatTag : `scheduled-${data.job_id}-${data.kind}`,
       actions,
     }));
   } catch {
@@ -64,7 +70,7 @@ self.addEventListener("notificationclick", event => {
   } else if (data.kind !== "test") {
     return;
   }
-  if (event.action === "snooze") {
+  if (event.action === "snooze" && (!chat || data.chat_alert !== "reply")) {
     const path = chat ? `/api/chat-push/notices/${data.notice_id}/snooze` : "/api/job-push/snooze";
     event.waitUntil(fetch(path, {
       method: "POST", credentials: "same-origin",

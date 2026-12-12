@@ -9,6 +9,29 @@ pub struct ChatPushNotice {
 }
 
 impl Store {
+    /// Get the last visible terminal reply of a user-started request. Do not
+    /// promote an earlier success if a later member failed or was cancelled.
+    pub fn chat_push_chain_reply(
+        &self,
+        session: &str,
+        chain: &str,
+    ) -> Result<Option<(String, i64)>, StoreError> {
+        let conn = self.conn()?;
+        Ok(conn.query_row(
+            "SELECT tip.turn_id, tip.seq FROM (
+                SELECT m.turn_id, m.seq, t.status, m.content FROM messages m
+                JOIN turn_trajectories t ON t.turn_id = m.turn_id AND t.session_id = m.session_id
+                WHERE m.session_id = ?1 AND m.chain_id = ?2 AND m.kind = 'text'
+                AND m.sender_kind IN ('member','orchestrator')
+                AND CASE WHEN json_valid(m.metadata_json) THEN
+                    json_extract(m.metadata_json, '$.turn_complete') = 1
+                    AND json_extract(m.metadata_json, '$.forked_history') IS NOT 1 END
+                ORDER BY m.seq DESC LIMIT 1
+             ) tip WHERE tip.status = 'completed' AND LENGTH(TRIM(tip.content)) > 0
+             AND EXISTS(SELECT 1 FROM messages u WHERE u.session_id = ?1 AND u.chain_id = ?2 AND u.sender_kind = 'user')",
+            params![session, chain], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
     pub fn update_chat_push_settings(
         &self,
         login: &str,
@@ -129,6 +152,45 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn chat_push_selects_the_final_visible_reply_of_a_user_chain() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn().unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO sessions(id,title,created_at,updated_at) VALUES ('chat','Chat',1,2);
+             INSERT INTO turn_trajectories(turn_id,session_id,member_handle,adapter_id,status,started_at)
+                 VALUES ('draft','chat','codex','codex','completed',1),
+                        ('final','chat','claude','claude','completed',2),
+                        ('job','chat','codex','codex','completed',3);
+             INSERT INTO messages(seq,id,session_id,chain_id,sender_kind,sender_id,kind,content,turn_id,metadata_json,created_at)
+                 VALUES (1,'request','chat','user-chain','user','user','text','Review this',NULL,'{}',1),
+                        (2,'first','chat','user-chain','member','codex','text','Working draft','draft','{"turn_complete":true}',2),
+                        (3,'final-reply','chat','user-chain','orchestrator','claude','text','Done','final','{"turn_complete":true}',3),
+                        (4,'job-reply','chat','job-chain','member','codex','text','Job done','job','{"turn_complete":true}',4);"#,
+        ).unwrap();
+        drop(conn);
+        assert_eq!(
+            store.chat_push_chain_reply("chat", "user-chain").unwrap(),
+            Some(("final".into(), 3))
+        );
+        assert_eq!(
+            store.chat_push_chain_reply("chat", "job-chain").unwrap(),
+            None
+        );
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE turn_trajectories SET status = 'failed' WHERE turn_id = 'final'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.chat_push_chain_reply("chat", "user-chain").unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn chat_delivery_deduplicates_per_device_and_keeps_job_preferences() {

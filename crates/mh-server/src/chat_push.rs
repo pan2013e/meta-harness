@@ -168,6 +168,9 @@ pub(crate) async fn snooze(
     Path(notice): Path<String>,
 ) -> ApiResult<Value> {
     let target = target(&state, &login, &notice).await?;
+    if target.kind() == Kind::Reply {
+        return Err(expired_notice());
+    }
     target.resolve(&state).await.ok_or_else(expired_notice)?;
     let (store, login, session, key) = (
         state.switch.store.clone(),
@@ -193,6 +196,7 @@ async fn deliver(
     subscription: &webpush::Subscription,
     kind: Kind,
     id: &str,
+    reply_tag: Option<&str>,
 ) -> Result<reqwest::StatusCode, ()> {
     if !job_push::supported_endpoint(&subscription.endpoint) {
         return Err(());
@@ -200,7 +204,11 @@ async fn deliver(
     let key = job_push::push_key(state)?;
     let push =
         webpush::Client::new(key, "https://github.com/pan2013e/meta-harness").map_err(|_| ())?;
-    let payload = serde_json::to_vec(&json!({"chat_alert":kind,"notice_id":id})).map_err(|_| ())?;
+    let mut payload = json!({"chat_alert":kind,"notice_id":id});
+    if let Some(tag) = reply_tag {
+        payload["reply_tag"] = json!(tag);
+    }
+    let payload = serde_json::to_vec(&payload).map_err(|_| ())?;
     let request = push.request(subscription, &payload).map_err(|_| ())?;
     let request = reqwest::Request::try_from(request).map_err(|_| ())?;
     let client = mh_acp::platform::outbound_http_builder()

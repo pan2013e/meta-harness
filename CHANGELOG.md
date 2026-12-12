@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- Keep mobile chat alert intake responsive during slow push delivery. Send one finished-reply alert after a request's queued turns and handoffs settle.
 - Limit Inbox review inspections to recent work, add per-revision dismissal, and keep pinned file diffs tied to their reviewed commits.
 
 - Move snoozed Inbox requests out of the waiting badge and queue. Refresh the Inbox on live activity and cap recent results at ten chats from the past day.

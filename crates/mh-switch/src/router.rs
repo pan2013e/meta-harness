@@ -1290,6 +1290,34 @@ impl SwitchEngine {
         runtime.git_check.lock().await.pending_chain().is_some()
     }
 
+    /// None means the request was cancelled. A reaped chain has no queued work.
+    pub async fn chain_settled(&self, session_id: &str, chain_id: &str) -> Option<bool> {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return Some(true);
+        };
+        let chains = runtime.chains.lock().await;
+        if let Some(chain) = chains.get(chain_id) {
+            if chain.cancelled {
+                return None;
+            }
+            if chain.has_pending_turns() || chain.has_paused_work() {
+                return Some(false);
+            }
+        }
+        let dispatches = runtime.pending_dispatches.lock().await;
+        if dispatches
+            .values()
+            .any(|dispatch| dispatch.chain_id == chain_id)
+        {
+            return Some(false);
+        }
+        let dispatched = runtime.orchestrator_dispatched_turn.lock().await;
+        Some(
+            !dispatched.contains(chain_id)
+                && runtime.git_check.lock().await.pending_chain() != Some(chain_id),
+        )
+    }
+
     pub async fn publish_session_activity(&self, session_id: &str) {
         let store = self.store.clone();
         let id = session_id.to_owned();
@@ -5303,6 +5331,10 @@ mod reclamation_tests {
         })
         .await
         .unwrap();
+        assert_eq!(engine.chain_settled(sid, "finished").await, Some(true));
+        for id in ["paused", "confirmation", "queued"] {
+            assert_eq!(engine.chain_settled(sid, id).await, Some(false));
+        }
         assert_eq!(engine.reap_idle_runtimes().await, 0);
         {
             let chains = runtime.chains.lock().await;
@@ -5320,6 +5352,7 @@ mod reclamation_tests {
         );
 
         engine.cancel_all_in_session(sid).await;
+        assert_eq!(engine.chain_settled(sid, "paused").await, None);
         assert!(matches!(queued.await.unwrap(), Err(SwitchError::Cancelled)));
         drop(blocked);
         drop(runtime);

@@ -1114,6 +1114,7 @@ export interface PushNoticeTarget {
   message: { id: string; seq: number } | null;
   request_id?: string | null;
   diff?: boolean;
+  snoozable?: boolean;
 }
 export interface SketchboardPlanPreview {
   board_id: string;

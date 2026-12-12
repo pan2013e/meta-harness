@@ -17,6 +17,11 @@ pub(super) enum Target {
         id: String,
         failed: bool,
     },
+    Reply {
+        session: String,
+        chain: String,
+        turn: String,
+    },
     Check {
         session: String,
         head: String,
@@ -33,6 +38,7 @@ impl Target {
         match self {
             Self::Blocker { session, .. }
             | Self::Turn { session, .. }
+            | Self::Reply { session, .. }
             | Self::Check { session, .. }
             | Self::Review { session, .. } => session,
         }
@@ -42,7 +48,7 @@ impl Target {
         match self {
             Self::Blocker { .. } => Kind::Blocker,
             Self::Turn { failed: true, .. } | Self::Check { .. } => Kind::Failed,
-            Self::Turn { failed: false, .. } => Kind::Reply,
+            Self::Turn { failed: false, .. } | Self::Reply { .. } => Kind::Reply,
             Self::Review { .. } => Kind::Ready,
         }
     }
@@ -51,6 +57,7 @@ impl Target {
         match self {
             Self::Blocker { id, .. } => id.clone(),
             Self::Turn { id, .. } => format!("turn:{id}"),
+            Self::Reply { chain, .. } => format!("reply:{chain}"),
             Self::Check { head, .. } => format!("check:{head}"),
             Self::Review { base, head, .. } => format!("review:{base}:{head}"),
         }
@@ -95,18 +102,12 @@ impl Target {
             WsEvent::ActivityNotification {
                 session_id,
                 id,
-                kind: ActivityNotificationKind::TurnCompleted | ActivityNotificationKind::TurnFailed,
+                kind: ActivityNotificationKind::TurnFailed,
                 ..
             } => Some(Self::Turn {
                 session: session_id.clone(),
                 id: id.clone(),
-                failed: matches!(
-                    event,
-                    WsEvent::ActivityNotification {
-                        kind: ActivityNotificationKind::TurnFailed,
-                        ..
-                    }
-                ),
+                failed: true,
             }),
             WsEvent::GitCheckUpdated { session_id, check }
                 if check.status == mh_core::GitCheckOutcome::Failed =>
@@ -137,8 +138,13 @@ impl Target {
 
         let message = match self {
             Self::Blocker { id, .. } => inbox::push_request_target(state, &session.id, id).await?,
-            Self::Turn { id, failed, .. } => {
-                let (id, session, failed) = (id.clone(), session.id.clone(), *failed);
+            Self::Turn { .. } | Self::Reply { .. } => {
+                let (id, failed, chain) = match self {
+                    Self::Turn { id, failed, .. } => (id.clone(), *failed, None),
+                    Self::Reply { turn, chain, .. } => (turn.clone(), false, Some(chain.clone())),
+                    _ => unreachable!(),
+                };
+                let session = session.id.clone();
                 let store = state.switch.store.clone();
                 Some(
                     tokio::task::spawn_blocking(move || {
@@ -154,11 +160,12 @@ impl Target {
                         let pointer = store.turn_reply_pointer(&session, &id).ok()??;
                         let message = store.get_message(&pointer.0).ok()?;
                         if message.chain_id.starts_with("scheduled_follow_up_")
+                            || chain.is_some_and(|chain| message.chain_id != chain)
                             || (failed && store.has_newer_user_message(&session, pointer.1).ok()?)
                         {
                             return None;
                         }
-                        if failed && !store.resume_notice(&session, &id).ok()?.is_none() {
+                        if failed && store.resume_notice(&session, &id).ok()?.is_some() {
                             return None;
                         }
                         Some(pointer)
@@ -223,7 +230,7 @@ impl Target {
             "message": message.map(|(id, seq)| json!({"id": id, "seq": seq})),
             "request_id": match self { Self::Blocker { id, .. } => Some(id), _ => None },
             "diff": matches!(self, Self::Check { .. } | Self::Review { .. }),
-            "snoozable": true,
+            "snoozable": self.kind() != Kind::Reply,
         }))
     }
 }

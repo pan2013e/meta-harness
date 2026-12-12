@@ -348,6 +348,62 @@ fn link_mock_antigravity(command: &std::path::Path) {
 }
 
 #[tokio::test]
+async fn claude_rotation_replaces_an_idle_client_and_resumes_its_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("claude");
+    std::fs::create_dir(&profile).unwrap();
+    let file = profile.join(".credentials.json");
+    std::fs::write(&file, r#"{"accessToken":"first"}"#).unwrap();
+    let sup = AcpSupervisor::new(300);
+    let callbacks = Arc::new(NoopCallbacks {
+        events: Mutex::new(Vec::new()),
+        touched: Mutex::new(Vec::new()),
+    });
+    let mut spec = MemberSpawnSpec {
+        effective_scope: Default::default(),
+        fs_isolation: None,
+        session_id: "s_auth".into(),
+        member_handle: "claude".into(),
+        adapter_id: "claude".into(),
+        adapter: AdapterConfig {
+            quota_provider: "claude_local".into(),
+            profile_dir: Some(profile),
+            ..mock_adapter_config()
+        },
+        project_root: tmp.path().into(),
+        member_worktree: tmp.path().into(),
+        skill_read_roots: Vec::new(),
+        permission_policy: PermissionPolicy::RequireApproval,
+        existing_acp_session_id: None,
+        startup_deadline: None,
+        startup_cancel: None,
+        extra_env: Vec::new(),
+        mcp_bridge_spec: None,
+        orchestrator_mcp_tools: false,
+        rules: Arc::new(RwLock::new(Vec::new())),
+    };
+    let first = sup
+        .get_or_spawn(spec.clone(), callbacks.clone())
+        .await
+        .unwrap();
+    let session = first.client.acp_session_id.read().await.clone().unwrap();
+    spec.existing_acp_session_id = Some(session.clone());
+    let same = sup
+        .get_or_spawn(spec.clone(), callbacks.clone())
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &same));
+    std::fs::write(file, r#"{"accessToken":"second"}"#).unwrap();
+    let renewed = sup.get_or_spawn(spec, callbacks).await.unwrap();
+    assert!(!Arc::ptr_eq(&first, &renewed));
+    assert_eq!(
+        renewed.client.acp_session_id.read().await.as_ref(),
+        Some(&session)
+    );
+    sup.retire_member("s_auth", "claude").await;
+}
+
+#[tokio::test]
 async fn cancellation_interrupts_a_stalled_acp_initialize() {
     let tmp = tempfile::tempdir().unwrap();
     let marker = tmp.path().join("started");

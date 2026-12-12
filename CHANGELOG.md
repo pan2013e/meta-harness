@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask Claude Code to renew expired OAuth access before turns and during live usage checks. Resume the conversation with a fresh worker when the profile token changes.
+
 - Keep managed Git metadata scoped to the agent checkout when agents work in other repositories.
 - Give private worker commits per-agent authors and add a project setting for the configured Git author.
 - Publish a pull request from a managed commit or selected paths through the agent’s GitHub access.

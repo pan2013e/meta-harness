@@ -1,4 +1,5 @@
 mod claude;
+pub(crate) use claude::prepare_claude_turn;
 use claude::probe_claude_live;
 
 use std::collections::HashMap;
@@ -171,7 +172,11 @@ impl QuotaTracker {
     pub async fn configure_launch_profile(&self, adapter_id: &str, cfg: &AdapterConfig) {
         let mut prefs = self.prefs.write().await;
         let entry = prefs.entry(adapter_id.to_string()).or_default();
-        entry.profile_dir = cfg.profile_dir.clone();
+        entry.profile_dir = if cfg.quota_provider == "claude_local" {
+            claude::claude_profile(cfg).map(Path::to_owned)
+        } else {
+            cfg.profile_dir.clone()
+        };
         entry.outbound_proxy = cfg.outbound_proxy.clone();
         entry.configured_timezone = cfg.timezone.clone();
         entry.locale = cfg.locale.clone();
@@ -432,6 +437,8 @@ impl QuotaTracker {
                         "https://api.anthropic.com/api/oauth/usage",
                         now,
                         pref.profile_dir.as_deref(),
+                        &adapter_env,
+                        || find_cli_binary("claude"),
                     )
                     .await
                 }
@@ -1112,7 +1119,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                 )
             }
             "claude_local" => {
-                let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude");
+                let dir = profile_home(claude::claude_profile(cfg), "CLAUDE_CONFIG_DIR", ".claude");
                 let has_creds = dir
                     .as_ref()
                     .is_some_and(|d| d.join(".credentials.json").is_file());

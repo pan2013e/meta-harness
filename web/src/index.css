@@ -48,7 +48,7 @@
   --radius-menu: var(--corner-menu);
 
   --font-sans: "Plus Jakarta Sans Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
-  --font-mono: "Fira Code Variable", "Cascadia Mono", "Sarasa Mono SC", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: "JetBrains Mono Variable", "Cascadia Mono", "Sarasa Mono SC", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 /* 1. Obsidian Studio (default dark) */
@@ -701,7 +701,7 @@ body { margin: 0; }
 .workspace-tab-strip[data-fade-start="true"] { --tab-fade-start: 12px; }
 .workspace-tab-strip[data-fade-end="true"] { --tab-fade-end: 12px; }
 
-/* Fira Code ships programming ligatures. They stay off unless Appearance > Code
+/* JetBrains Mono ships programming ligatures. They stay off unless Appearance > Code
    ligatures is on, so diffs and commands show the characters actually typed. */
 :root:not([data-code-ligatures="on"]) :where(code, pre, kbd, samp, .font-mono) {
   font-variant-ligatures: none;

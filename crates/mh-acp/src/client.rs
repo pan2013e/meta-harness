@@ -828,6 +828,9 @@ impl AcpClient {
                         "Codex ended the turn while reconnecting.".into(),
                     ));
                 }
+                if self.is_codex && is_codex_workspace_connection_error(&output.final_text) {
+                    return Err(AcpError::Network(output.final_text));
+                }
                 if self.is_agy && crate::is_antigravity_model_error(&output.final_text) {
                     return Err(AcpError::ModelUnavailable(output.final_text));
                 }
@@ -926,6 +929,9 @@ impl AcpClient {
                 return Err(AcpError::AuthenticationRequired);
             }
             let lower = err.message.to_ascii_lowercase();
+            if self.is_codex && is_codex_workspace_connection_error(&err.message) {
+                return Err(AcpError::Network(err.message));
+            }
             if err.code == 429
                 || lower.contains("429")
                 || lower.contains("rate limit")
@@ -1376,6 +1382,12 @@ impl AcpClient {
             _ => {}
         }
     }
+}
+
+fn is_codex_workspace_connection_error(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("Codex can't reach chatgpt.com to look up your ChatGPT workspace.")
+        && text.ends_with("(workspace routing discovery failed)")
 }
 
 async fn wait_for_network_recovery(mut signal: watch::Receiver<Option<tokio::time::Instant>>) {

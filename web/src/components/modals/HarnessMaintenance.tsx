@@ -123,10 +123,12 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
     else await start("sign_in");
   };
   const signOut = async () => {
-    const scope = profile || imageManaged ? "this separate profile" : "the default CLI profile";
+    const scope = profile || imageManaged
+      ? "Sign out of this separate profile on this machine."
+      : "Sign out of the default CLI profile, including when you use the CLI in your terminal.";
     if (await confirm({
       title: "Sign out of this harness?",
-      body: `Sign out of ${scope} on this machine. Chats stay saved. This profile will need to sign in again to run new turns.`,
+      body: `${scope} Wait for running turns for @${adapterId} to finish first. This closes the harness’s saved connections. Chats stay saved.`,
       confirmLabel: "Sign out",
       tone: "danger",
     })) await start("sign_out");

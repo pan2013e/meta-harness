@@ -20,6 +20,7 @@ import { Composer, type ComposerPreset } from "./Composer";
 import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
 import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
+import { connectionNotices } from "./connectionNotices";
 
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
 const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
@@ -93,15 +94,15 @@ function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pendi
     <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col items-end gap-1 px-4 py-2 sm:px-6">
       <div className="max-h-36 max-w-[90%] overflow-auto rounded-lg border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
         {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
-        {message.imageCount > 0 && (
-          <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "attachment" : "attachments"}</p>
+        {message.attachmentCount > 0 && (
+          <p className="text-xs text-ink-muted">{message.attachmentCount} {message.attachmentCount === 1 ? "attachment" : "attachments"}</p>
         )}
       </div>
       <p role="status" className="flex items-center gap-1.5 text-xs text-ink-muted">
         <Loader2 aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin" />
-        {message.preparing ? "Preparing workspace…" : message.imageCount > 0 && message.uploadProgress !== 100 ? "Uploading attachments…" : "Sending…"}
+        {message.preparing ? "Preparing workspace…" : message.attachmentCount > 0 && message.uploadProgress !== 100 ? "Uploading attachments…" : "Sending…"}
       </p>
-      {!message.preparing && message.imageCount > 0 && message.uploadProgress !== 100 && (
+      {!message.preparing && message.attachmentCount > 0 && message.uploadProgress !== 100 && (
         <progress className="w-32 accent-brand" aria-label="Attachment upload" max={100} value={message.uploadProgress} />
       )}
     </div>
@@ -204,6 +205,7 @@ export function ChatPane() {
 
   const [linkedPermissionId] = useState(() => new URLSearchParams(window.location.search).get("job_permission"));
   const linkedPermission = pendingPermissions.find(permission => permission.request_id === linkedPermissionId);
+  const outages = useMemo(() => connectionNotices(messages), [messages]);
   const { visibleMessages, repliesByParent, legacySkillsByTurn, replyByTurn, turnsWithQuestion } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
     const legacySkills = new Map<string, string[]>();
@@ -212,6 +214,7 @@ export function ChatPane() {
     const questions = new Set<string>();
     const visible: ChatMessage[] = [];
     for (const m of messages) {
+      if (outages.anchorByMessage.has(m.id)) continue;
       if (m.kind === "permission_card" && (m.metadata.request_id === linkedPermission?.request_id ||
           !pendingIds.has(String(m.metadata.request_id)))) continue;
       if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
@@ -240,7 +243,7 @@ export function ChatPane() {
       }
     }
     return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, replyByTurn: repliesWithTurn, turnsWithQuestion: questions };
-  }, [messages, pendingPermissions, linkedPermission?.request_id]);
+  }, [messages, pendingPermissions, linkedPermission?.request_id, outages]);
 
   const liveTurns = Object.entries(memberStatuses).flatMap(([handle, { status, turnId }]) => {
     const label = LIVE_ACTIVITY_LABELS[status];
@@ -276,7 +279,8 @@ export function ChatPane() {
       }
       return () => observer.disconnect();
     }
-    const match = visibleMessages.findIndex((message) => message.id === messageJump.messageId ||
+    const anchor = outages.anchorByMessage.get(messageJump.messageId) ?? messageJump.messageId;
+    const match = visibleMessages.findIndex((message) => message.id === anchor ||
       repliesByParent.get(message.id)?.some(({ id }) => id === messageJump.messageId));
     if (match >= 0) {
       setHighlightedMessage(visibleMessages[match].id);
@@ -298,7 +302,7 @@ export function ChatPane() {
       if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
     }
   }, [activeSession, chatStore, hasOlderMessages, jumpVisibility, loadOlderMessages, loadingOlderMessages, messageJump,
-      messages, repliesByParent, sessionLoading, virtualizer, visibleMessages]);
+      messages, outages, repliesByParent, sessionLoading, virtualizer, visibleMessages]);
 
   const viewSourceTurn = useCallback((turnId: string) => {
     const reply = replyByTurn.get(turnId);
@@ -557,6 +561,8 @@ export function ChatPane() {
                 )}
                 {virtualizer.getVirtualItems().map((vItem) => {
                   const msg = visibleMessages[vItem.index];
+                  const outage = outages.groups.get(msg.id);
+                  const showOutcome = !outage?.recovered || outage.mergePending;
                   return (
                     <div
                       key={msg.id}
@@ -571,7 +577,7 @@ export function ChatPane() {
                         transform: `translateY(${vItem.start}px)`,
                       }}
                     >
-                      <MessageRow
+                      {showOutcome && <MessageRow
                         message={msg}
                         showTimeline={!!msg.turn_id && replyByTurn.get(msg.turn_id)?.message.id === msg.id
                           && !bottomTurnIds.has(msg.turn_id)}
@@ -588,7 +594,16 @@ export function ChatPane() {
                         consultReplies={
                           repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES
                         }
-                      />
+                      />}
+                      {outage && <details className="mx-auto my-1 max-w-[48rem] px-4 text-xs text-ink-muted sm:px-6">
+                        <summary className="cursor-pointer py-2">
+                          {outage.recovered ? `Connection restored for @${msg.sender_id}` : "Connection and recovery details"}
+                          {outage.attempts.size > 1 ? ` · ${outage.attempts.size} interrupted attempts` : ""}
+                        </summary>
+                        {outage.notices.filter(notice => !showOutcome || notice.id !== msg.id).map(notice => (
+                          <MessageRow key={notice.id} message={notice} consultReplies={NO_CONSULT_REPLIES} />
+                        ))}
+                      </details>}
                     </div>
                   );
                 })}

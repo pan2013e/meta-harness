@@ -43,6 +43,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
 import { AccessScopeBadges } from "../common/AccessScopeFields";
 import type { AgentActionProposal } from "./AgentActionCard";
+import { isConnectionFailure } from "./connectionNotices";
 
 const AgentActionCard = lazy(() => import("./AgentActionCard").then(module => ({ default: module.AgentActionCard })));
 
@@ -102,6 +103,9 @@ function readTurnOutcome(message: ChatMessage) {
   if (message.sender_kind === "user") return null;
   const { metadata, content } = message;
   if (metadata.cancelled === true) return { title: "Turn cancelled", cancelled: true };
+  if (metadata.error !== true && isConnectionFailure(message)) {
+    return { title: "Connection interrupted", message: "The harness lost its connection.", detail: content.trim() };
+  }
 
   // Profile data created before ACP model diagnostics were classified as failures.
   const legacyModelError = metadata.turn_complete === true && message.turn_id &&

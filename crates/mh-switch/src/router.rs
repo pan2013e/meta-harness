@@ -2363,6 +2363,13 @@ impl SwitchEngine {
                 .await
                 && !matches!(error, SwitchError::Cancelled)
             {
+                if matches!(error, SwitchError::Acp(AcpError::Network(_)))
+                    && engine.store.get_session(&session).is_ok_and(|chat| {
+                        chat.orchestrator_member.as_deref() == Some(conflict.member_handle.as_str())
+                    })
+                {
+                    return;
+                }
                 engine
                     .schedule_orchestrator_resolution(&session, &chain, conflict)
                     .await;
@@ -7066,7 +7073,9 @@ impl SwitchStreamListener {
                     .send(WsEvent::ChatMessageCompleted { message });
                 return Ok(());
             }
-            if let Some((AcpError::ModelUnavailable(detail), _)) = notice {
+            if let Some((AcpError::ModelUnavailable(detail) | AcpError::Network(detail), _)) =
+                notice
+            {
                 let existing = engine.store.get_message(id)?;
                 if existing.content.trim() == detail.trim() {
                     params.metadata["continuation"] = existing.metadata["continuation"].clone();

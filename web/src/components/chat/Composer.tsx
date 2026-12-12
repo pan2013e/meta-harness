@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { SideChatAgentContext } from "./sideChatContext";
 import { api } from "../../api/client";
-import { notifyInApp } from "../../inAppNotifications";
 import { updateAndReloadSession } from "../../store/sessionSlice";
 import { composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides, useAppStore } from "../../store/useAppStore";
 import type {
@@ -806,7 +805,7 @@ export const Composer = memo(function Composer({
       ? retry.id : crypto.randomUUID();
     updateComposerDraft(draftKey, () => ({
       text: "", sending: true,
-      pending: { id, content: raw, imageCount: images.length, preparing: !activeSession },
+      pending: { id, content: raw, attachmentCount: images.length, preparing: !activeSession },
       retry: { id, content: outgoing, overrides: overridesKey, imageUrls },
     }));
     try {
@@ -823,7 +822,6 @@ export const Composer = memo(function Composer({
         ...(imageAttachments.length ? { images: imageAttachments.map(({ mime_type, data }) => ({ mime_type, data })) } : {}),
         ...(otherAttachments.length ? { attachments: otherAttachments } : {}),
       } : opts);
-      if (files.length) notifyInApp(files.length === 1 ? "Attachment uploaded." : `${files.length} attachments uploaded.`, "success");
       clearSentQuotes();
       for (const { url } of images) URL.revokeObjectURL(url);
       updateComposerDraft(draftKey, (draft) => ({ retry: undefined, images: draft.images.filter((image) => !images.includes(image)) }));

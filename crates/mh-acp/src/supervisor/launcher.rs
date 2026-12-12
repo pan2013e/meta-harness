@@ -46,7 +46,7 @@ pub fn resolve_adapter_command(adapter: &AdapterConfig) -> Result<(String, Vec<S
     Err(AcpError::CommandNotFound(missing))
 }
 
-fn default_npm_adapter(adapter: &AdapterConfig) -> Option<(&'static str, &'static str)> {
+pub(crate) fn default_npm_adapter(adapter: &AdapterConfig) -> Option<(&'static str, &'static str)> {
     let (package, executable) = match adapter.quota_provider.as_str() {
         "codex_local" => ("@agentclientprotocol/codex-acp", "codex-acp"),
         "claude_local" => ("@agentclientprotocol/claude-agent-acp", "claude-agent-acp"),

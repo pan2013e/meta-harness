@@ -107,7 +107,7 @@ export interface ChatSnapshot {
   permission_rules: PermissionRule[];
   statuses: Record<string, [MemberStatus, string | null]>;
   pending_permissions: PendingPermissionView[];
-  hop_paused?: { chain_id: string; hops_used: number; max_hops: number; pending_targets: string[] } | null;
+  hop_paused?: { chain_id: string; hops_used: number; max_hops: number; handoff?: [string, number] | null; pending_targets: string[] } | null;
   discovered_options?: Record<string, DiscoveredConfigOption[]>;
   context?: SessionContextReport | null;
 }

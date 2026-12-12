@@ -153,7 +153,11 @@ function AppContent() {
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
-    requestAnimationFrame(() => drawerTrigger.current?.focus());
+    const trigger = drawerTrigger.current;
+    requestAnimationFrame(() => {
+      // A tap in the newly opened chat can already have focused its editor.
+      if (document.activeElement === document.body) trigger?.focus();
+    });
   }, []);
   const toggleNavigation = useCallback(() => {
     if (docked) toggleSidebar();

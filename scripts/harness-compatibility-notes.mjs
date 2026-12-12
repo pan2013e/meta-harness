@@ -10,6 +10,9 @@ const formatPin = version => {
   return `\`${version}\``;
 };
 const resultText = (result, adapter) => {
+  for (const [key, pin] of Object.entries(pins)) {
+    if (key.endsWith("_VERSION") && result.versions?.[key] !== pin) throw new Error(`Untested harness pin for ${key}: ${pin}`);
+  }
   const status = result[adapter];
   if (status === "session opened") return status;
   throw new Error(`Missing compatibility result for ${adapter}`);

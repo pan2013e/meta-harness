@@ -118,3 +118,57 @@ async function expectTouchTarget(locator: Locator) {
   expect(size.width).toBeGreaterThanOrEqual(44);
   expect(size.height).toBeGreaterThanOrEqual(44);
 }
+
+test("activates composer controls once while editing a draft", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const editor = page.getByRole("textbox", { name: "Message group chat" });
+  const composer = page.locator(".chat-composer").filter({ has: editor });
+  const model = composer.locator(".composer-model-trigger");
+  const attach = composer.getByRole("button", { name: "Attach images or files" });
+  const send = composer.getByRole("button", { name: "Send", exact: true });
+  const draft = "Verify one tap";
+  await editor.fill(draft);
+  const activate = async (control: Locator) => {
+    await editor.focus();
+    if (hasTouch) {
+      await expect(editor).toBeFocused();
+      await control.tap();
+    } else await control.press("Enter");
+  };
+  await activate(model);
+  await expect(model).toHaveAttribute("aria-expanded", "true");
+  if (hasTouch) await expect(editor).toBeFocused();
+  await page.keyboard.press("Escape");
+  if (await model.getAttribute("aria-expanded") === "true") await activate(model);
+  await expect(editor).toHaveText(draft);
+  const chooser = page.waitForEvent("filechooser");
+  await activate(attach);
+  await (await chooser).setFiles([]);
+  await expect(editor).toHaveText(draft);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  let sends = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.postData()?.includes(draft)) sends++;
+  });
+  await activate(send);
+  await expect(editor).toHaveText("");
+  await expect.poll(() => sends).toBe(1);
+  await expect(page.getByText(draft, { exact: true })).toHaveCount(1);
+});
+
+test("dismisses touch help without releasing the control and keeps hover help accessible", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const model = page.locator(".chat-composer .composer-model-trigger");
+  const help = page.getByRole("tooltip");
+  if (hasTouch) {
+    await model.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 7, isPrimary: true });
+    await expect(help).toBeVisible();
+    await expect(help).toBeHidden({ timeout: 4500 });
+    await model.dispatchEvent("pointercancel", { pointerType: "touch", pointerId: 7, isPrimary: true });
+  } else {
+    await model.hover();
+    await expect(help).toBeVisible();
+    await model.press("Escape");
+    await expect(help).toBeHidden();
+  }
+});

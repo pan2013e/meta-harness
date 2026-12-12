@@ -4,6 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+export function verifyCapabilities(executable, initialized, session) {
+  const fail = reason => { throw new Error(`${executable} ACP compatibility check failed. ${reason}. Check staged CLI and wrapper versions before promotion.`); };
+  const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  const caps = initialized.agentCapabilities;
+  if (caps !== undefined && !object(caps)) fail("Invalid agentCapabilities");
+  if (caps?.loadSession !== undefined && typeof caps.loadSession !== "boolean") fail("Invalid loadSession");
+  for (const key of ["sessionCapabilities", "promptCapabilities"]) {
+    if (caps?.[key] !== undefined && !object(caps[key])) fail(`Invalid ${key}`);
+  }
+  if (session.configOptions !== undefined && !Array.isArray(session.configOptions)) fail("Invalid configOptions");
+  const options = session.configOptions ?? [];
+  for (const option of options) {
+    if (!option?.id || typeof option.id !== "string") fail("Missing config option id");
+    if (option.type === "select" && !Array.isArray(option.options)) fail(`Invalid ${option.id} choices`);
+  }
+  const mode = options.find(option => option.category === "mode" || ["mode", "permissionMode"].includes(option.id));
+  const choices = mode?.options?.flatMap(item => item.options ?? [item]).map(item => item.value)
+    ?? session.modes?.availableModes?.map(item => item.id);
+  const modes = { "codex-acp": [["read-only"], ["agent","auto"]], "claude-agent-acp": [["plan","read-only"], ["auto","acceptEdits","default"]] };
+  if (choices && modes[executable]?.some(group => !group.some(id => choices.includes(id)))) {
+    fail(`Required approval mode missing from ${JSON.stringify(choices)}`);
+  }
+}
+
 export async function checkHandshake(executable, args, { fixtureEnv, prepare, authMethod } = {}) {
   const path = await mkdtemp(join(tmpdir(), "mh-acp-probe-"));
   await using home = {
@@ -89,6 +113,7 @@ export async function checkHandshake(executable, args, { fixtureEnv, prepare, au
     if (typeof session.result?.sessionId !== "string" || !session.result.sessionId) {
       throw new Error(`${executable} returned no session ID`);
     }
+    verifyCapabilities(executable, initialized.result, session.result);
     return "session opened";
   } finally {
     lines.close();

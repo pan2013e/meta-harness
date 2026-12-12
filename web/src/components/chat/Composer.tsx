@@ -311,6 +311,7 @@ export const Composer = memo(function Composer({
   const [draftEstimate, setDraftEstimate] = useState<{ text: string; model: string | null; tokens: number } | null>(null);
   const [contextMemberHandle, setContextMemberHandle] = useState<string | null>(null);
   const editorRef = useRef<MentionEditorHandle | null>(null);
+  const touchControl = useRef<HTMLButtonElement | null>(null);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuId = useId();
   const options = useContextMenu("Composer options");
@@ -1076,7 +1077,7 @@ export const Composer = memo(function Composer({
                   <figcaption className="flex items-center gap-1.5 text-xs font-semibold text-ink-soft">
                     <Quote aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
                     <span className="min-w-0 flex-1 truncate">Quoted from {quote.author === "You" ? "you" : quote.author}</span>
-                    <Button variant="plain" type="button" aria-label={`Remove quote ${index + 1} from ${quote.author}`} tooltip="Remove quote"
+                    <Button variant="plain" type="button" aria-label={`Remove quote ${index + 1} from ${quote.author}`}
                       disabled={sending}
                       className="shrink-0 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
                       onClick={() => {
@@ -1215,7 +1216,31 @@ export const Composer = memo(function Composer({
             </div>
           )}
 
-          <div className="composer-toolbar relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
+          <div
+            onPointerDownCapture={(event) => {
+              // Keep the software keyboard from moving the button before click.
+              // Leave activation (including the file picker) to the native click.
+              const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button:enabled") : null;
+              const editor = document.activeElement;
+              touchControl.current = event.pointerType === "touch" && event.isPrimary &&
+                editor?.matches('[contenteditable="true"]') &&
+                event.currentTarget.closest(".composer-field")?.contains(editor) ? button : null;
+              if (touchControl.current) event.preventDefault();
+            }}
+            onPointerCancelCapture={() => { touchControl.current = null; }}
+            onMouseDownCapture={(event) => {
+              // Some mobile browsers also synthesize a focus-changing mousedown.
+              if (touchControl.current?.contains(event.target as Node)) event.preventDefault();
+            }}
+            onClickCapture={(event) => {
+              const button = touchControl.current;
+              touchControl.current = null;
+              if (event.detail && button === modelButtonRef.current && button?.contains(event.target as Node) &&
+                  (document.activeElement === button || document.activeElement === document.body)) {
+                editorRef.current?.focus();
+              }
+            }}
+            className="composer-toolbar relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
             <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-xs">
               {(availableMembers.length > 0 || (sideChat && sideChatAgent && sideChatAgent.choices.length > 0)) && (
                 <div className="@min-[48rem]:relative">
@@ -1464,7 +1489,6 @@ export const Composer = memo(function Composer({
                   hidden={sideChat}
                   aria-label={`${approval.label}, permission policy`}
                   aria-expanded={permOpen}
-                  tooltip={approval.label + " approval"}
                   onClick={() => {
                     const next = !permOpen;
                     closeAllMenus();
@@ -1612,7 +1636,6 @@ export const Composer = memo(function Composer({
               )}
               <Button variant="plain"
                 type="button"
-                tooltip="Attach images or files"
                 aria-label="Attach images or files"
                 disabled={sending || (images.length >= MAX_IMAGES + MAX_FILES)}
                 onClick={() => imageInput.current?.click()}
@@ -1629,7 +1652,6 @@ export const Composer = memo(function Composer({
                 type="button"
                 aria-label="Send"
                 aria-busy={sending || undefined}
-                tooltip="Send message"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
                 className="composer-send-btn inline-flex h-7 items-center gap-1.5 rounded-md bg-brand px-3 text-xs font-medium text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-40 max-sm:gap-0 max-sm:px-0"

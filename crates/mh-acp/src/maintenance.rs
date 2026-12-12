@@ -14,7 +14,7 @@ use crate::platform::{
 use crate::profile::{apply_profile, is_agy};
 use crate::supervisor::{codex_model_command, resolve_adapter_command};
 
-const CODEX_ACP: &str = "@agentclientprotocol/codex-acp";
+use crate::supervisor::launcher::default_npm_adapter;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CliKind {
@@ -57,12 +57,6 @@ fn adapter_binary(adapter: &AdapterConfig, kind: CliKind) -> Option<Command> {
     Some(cli_process(&binary))
 }
 
-fn npm_codex_launcher(adapter: &AdapterConfig) -> bool {
-    adapter.command == "npx"
-        && adapter.args == ["-y", CODEX_ACP]
-        && std::env::var_os("CODEX_PATH").is_none_or(|value| value.is_empty())
-}
-
 fn npm_command(args: &[&str], binary: &str) -> Option<Command> {
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_string()).collect();
     let (program, args) = resolve_command(binary, &args).ok()?;
@@ -71,36 +65,98 @@ fn npm_command(args: &[&str], binary: &str) -> Option<Command> {
     Some(command)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum WrapperInstall {
+    Npx,
+    Global(std::path::PathBuf),
+}
+
+fn wrapper_install(launcher: &Path, package: &str) -> Option<(WrapperInstall, Option<String>)> {
+    if launcher.file_stem()?.eq_ignore_ascii_case("npx") {
+        return Some((WrapperInstall::Npx, None));
+    }
+    let bin = launcher.parent()?;
+    let candidates = [
+        (bin.join("node_modules"), bin),
+        (bin.join("../lib/node_modules"), bin.parent().unwrap_or(bin)),
+    ];
+    let cached = bin.file_name().is_some_and(|name| name == ".bin")
+        && bin
+            .ancestors()
+            .nth(3)?
+            .file_name()?
+            .eq_ignore_ascii_case("_npx");
+    let (install, modules) = if cached {
+        (WrapperInstall::Npx, bin.parent()?.to_path_buf())
+    } else {
+        let (modules, prefix) = candidates.into_iter().find(|(dir, prefix)| {
+            (*prefix == bin || bin.ends_with("bin"))
+                && dir.join(package).join("package.json").is_file()
+        })?;
+        (WrapperInstall::Global(prefix.to_owned()), modules)
+    };
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(modules.join(package).join("package.json")).ok()?)
+            .ok()?;
+    if manifest["name"] != package {
+        return None;
+    }
+    let version = manifest["version"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    Some((install, version))
+}
+
+fn selected_wrapper(
+    adapter: &AdapterConfig,
+    package: &str,
+    executable: &str,
+) -> Option<(WrapperInstall, Option<String>)> {
+    let (launcher, args) = resolve_adapter_command(adapter).ok()?;
+    let path = Path::new(&launcher);
+    if !path.file_stem()?.eq_ignore_ascii_case(executable)
+        && args != ["--prefer-offline", "-y", package]
+    {
+        return None;
+    }
+    wrapper_install(path, package)
+}
+
+pub fn wrapper_upgrade_command(adapter: &AdapterConfig) -> Option<Command> {
+    let (package, executable) = default_npm_adapter(adapter)?;
+    let (install, _) = selected_wrapper(adapter, package, executable)?;
+    match install {
+        WrapperInstall::Npx => npm_command(&["--prefer-online", "-y", package, "--version"], "npx"),
+        WrapperInstall::Global(prefix) => npm_command(
+            &[
+                "install",
+                "-g",
+                "--prefix",
+                prefix.to_str()?,
+                &format!("{package}@latest"),
+            ],
+            "npm",
+        ),
+    }
+}
+
+fn bundled_codex(adapter: &AdapterConfig) -> bool {
+    adapter.quota_provider == "codex_local"
+        && default_npm_adapter(adapter).is_some()
+        && std::env::var_os("CODEX_PATH").is_none_or(|value| value.is_empty())
+        && codex_model_command(adapter).is_some_and(|cmd| {
+            cmd.as_std()
+                .get_args()
+                .any(|arg| Path::new(arg).ends_with("codex/bin/codex.js"))
+        })
+}
+
 pub fn cli_upgrade_command(adapter: &AdapterConfig) -> Option<Command> {
     let kind = kind(adapter)?;
-    if kind == CliKind::Codex && npm_codex_launcher(adapter) {
-        let (launcher, _) = resolve_adapter_command(adapter).ok()?;
-        let cached = Path::new(&launcher)
-            .components()
-            .any(|part| part.as_os_str() == "_npx")
-            || Path::new(&launcher)
-                .file_stem()
-                .is_some_and(|name| name.eq_ignore_ascii_case("npx"));
-        if cached {
-            return npm_command(&["--prefer-online", "-y", CODEX_ACP, "--version"], "npx");
-        }
-        if Path::new(&launcher).parent().is_some_and(|parent| {
-            parent
-                .join("node_modules")
-                .join(CODEX_ACP)
-                .join("package.json")
-                .is_file()
-                || parent
-                    .join("../lib/node_modules")
-                    .join(CODEX_ACP)
-                    .join("package.json")
-                    .is_file()
-        }) {
-            return npm_command(
-                &["install", "-g", "@agentclientprotocol/codex-acp@latest"],
-                "npm",
-            );
-        }
+    if matches!(kind, CliKind::Codex | CliKind::Claude)
+        && (default_npm_adapter(adapter).is_none() || bundled_codex(adapter))
+    {
         return None;
     }
     let mut command = adapter_binary(adapter, kind)?;
@@ -174,7 +230,16 @@ pub async fn cli_login_command(
 }
 
 #[derive(Serialize)]
+pub struct WrapperVersion {
+    pub installed: Option<String>,
+    pub published: Option<String>,
+    pub can_upgrade: bool,
+    pub bundled_cli: bool,
+}
+
+#[derive(Serialize)]
 pub struct CliVersion {
+    pub wrapper: Option<WrapperVersion>,
     pub installed: Option<String>,
     pub published: Option<String>,
     pub can_upgrade: bool,
@@ -256,52 +321,59 @@ pub async fn installed_cli_version(adapter: &AdapterConfig) -> Option<String> {
         .and_then(parse_version)
 }
 
+async fn npm_latest(package: &str) -> Option<String> {
+    let http = crate::platform::outbound_http_builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let package = package.replace('/', "%2f");
+    let data: Value = http
+        .get(format!("https://registry.npmjs.org/{package}/latest"))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    data["version"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
 pub async fn cli_version(adapter: &AdapterConfig) -> CliVersion {
     let kind = kind(adapter);
-    let installed = installed_cli_version(adapter).await;
-    let published = match kind {
-        Some(CliKind::Agy) => published_agy_version().await,
-        Some(kind) => {
-            let package = match kind {
-                CliKind::Codex if npm_codex_launcher(adapter) => "@agentclientprotocol%2fcodex-acp",
-                CliKind::Codex => "@openai%2fcodex",
-                CliKind::Claude => "@anthropic-ai%2fclaude-code",
-                CliKind::Gemini => "@google%2fgemini-cli",
-                CliKind::Agy => "",
-            };
-            let result = async {
-                let http = crate::platform::outbound_http_builder()
-                    .timeout(Duration::from_secs(5))
-                    .build()
-                    .ok()?;
-                let version: Value = http
-                    .get(format!("https://registry.npmjs.org/{package}/latest"))
-                    .send()
-                    .await
-                    .ok()?
-                    .error_for_status()
-                    .ok()?
-                    .json()
-                    .await
-                    .ok()?;
-                if kind == CliKind::Codex && npm_codex_launcher(adapter) {
-                    parse_version(
-                        version
-                            .get("dependencies")?
-                            .get("@openai/codex")?
-                            .as_str()?,
-                    )
-                } else {
-                    parse_version(version.get("version")?.as_str()?)
-                }
-            };
-            result.await
-        }
-        None => None,
+    let wrapper = async {
+        let (package, executable) = match adapter.quota_provider.as_str() {
+            "codex_local" => ("@agentclientprotocol/codex-acp", "codex-acp"),
+            "claude_local" => ("@agentclientprotocol/claude-agent-acp", "claude-agent-acp"),
+            _ => return None,
+        };
+        Some(WrapperVersion {
+            installed: selected_wrapper(adapter, package, executable)
+                .and_then(|(_, version)| version),
+            published: npm_latest(package).await,
+            can_upgrade: wrapper_upgrade_command(adapter).is_some(),
+            bundled_cli: bundled_codex(adapter),
+        })
     };
+    let published = async {
+        match adapter.quota_provider.as_str() {
+            "codex_local" => npm_latest("@openai/codex").await,
+            "claude_local" => npm_latest("@anthropic-ai/claude-code").await,
+            _ if kind == Some(CliKind::Agy) => published_agy_version().await,
+            _ if kind == Some(CliKind::Gemini) => npm_latest("@google/gemini-cli").await,
+            _ => None,
+        }
+    };
+    let (installed, published, wrapper) =
+        tokio::join!(installed_cli_version(adapter), published, wrapper);
     CliVersion {
         installed,
         published,
+        wrapper,
         can_upgrade: cli_upgrade_command(adapter).is_some(),
         can_sign_in: kind.is_some_and(|kind| kind != CliKind::Gemini),
     }
@@ -310,6 +382,50 @@ pub async fn cli_version(adapter: &AdapterConfig) -> CliVersion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_the_selected_npm_wrapper_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["codex-acp", "claude-agent-acp"] {
+            let package = format!("@agentclientprotocol/{name}");
+            for (bin, modules, install) in [
+                (
+                    "bin",
+                    "lib/node_modules",
+                    WrapperInstall::Global(root.to_owned()),
+                ),
+                (
+                    "win",
+                    "win/node_modules",
+                    WrapperInstall::Global(root.join("win")),
+                ),
+                (
+                    "_npx/key/node_modules/.bin",
+                    "_npx/key/node_modules",
+                    WrapperInstall::Npx,
+                ),
+            ] {
+                let launcher = root.join(bin).join(name);
+                let dir = root.join(modules).join(&package);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+                let file = dir.join("package.json");
+                assert!(wrapper_install(&launcher, &package).is_none());
+                std::fs::write(&file, serde_json::json!({"name":package}).to_string()).unwrap();
+                assert_eq!(wrapper_install(&launcher, &package).unwrap().1, None);
+                std::fs::write(
+                    &file,
+                    serde_json::json!({"name":package,"version":"1.2.3"}).to_string(),
+                )
+                .unwrap();
+                assert_eq!(
+                    wrapper_install(&launcher, &package),
+                    Some((install, Some("1.2.3".into())))
+                );
+            }
+        }
+    }
 
     #[test]
     fn profile_login_uses_browser_by_default_and_device_code_on_request() {

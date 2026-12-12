@@ -1838,6 +1838,7 @@ pub async fn get_session(
                     "chain_id": chain.chain_id,
                     "hops_used": chain.hops_used,
                     "max_hops": chain.max_hops,
+                    "handoff": chain.paused_handoff(),
                     "pending_targets": chain.paused_targets().collect::<Vec<_>>()
                 })
             })

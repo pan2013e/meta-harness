@@ -15,6 +15,7 @@ use mh_acp::{
     ProcessTreeGuard,
     maintenance::{
         CodexLoginMode, cli_login_command, cli_upgrade_command, cli_version, installed_cli_version,
+        wrapper_upgrade_command,
     },
     platform::prepare_isolated_command,
 };
@@ -38,6 +39,7 @@ const MAX_OUTPUT_CHARS: usize = 8_000;
 enum Operation {
     SignIn,
     Upgrade,
+    UpgradeWrapper,
 }
 
 #[derive(Clone, Serialize)]
@@ -238,6 +240,9 @@ pub async fn version(
     let mut version = cli_version(&adapter).await;
     if state.auth.workspace_root.is_some() {
         version.can_upgrade = false;
+        if let Some(wrapper) = &mut version.wrapper {
+            wrapper.can_upgrade = false;
+        }
     }
     Ok(Json(json!({ "version": version })))
 }
@@ -252,7 +257,7 @@ pub async fn start(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<StartOperation>,
 ) -> ApiResult<Value> {
-    if state.auth.workspace_root.is_some() && request.kind == Operation::Upgrade {
+    if state.auth.workspace_root.is_some() && request.kind != Operation::SignIn {
         return Err(error(
             StatusCode::FORBIDDEN,
             "Upgrade this harness by replacing the Docker image on the host.",
@@ -295,6 +300,12 @@ pub async fn start(
                 .await
                 .map_err(|cause| error(StatusCode::BAD_REQUEST, cause.to_string()))?
         }
+        Operation::UpgradeWrapper => wrapper_upgrade_command(&adapter).ok_or_else(|| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "This ACP launcher has no supported upgrade command.",
+            )
+        })?,
         Operation::Upgrade => cli_upgrade_command(&adapter).ok_or_else(|| {
             error(
                 StatusCode::BAD_REQUEST,
@@ -495,10 +506,10 @@ async fn run_operation(
 ) {
     let OperationCommand { mut command, env } = launch;
     let result: Result<(), String> = async {
-        if kind == Operation::Upgrade {
+        if kind != Operation::SignIn {
             state.switch.supervisor.retire_adapter(&id).await;
         }
-        if kind == Operation::Upgrade {
+        if kind != Operation::SignIn {
             command.stdin(Stdio::null());
         }
         command

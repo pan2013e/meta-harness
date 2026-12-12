@@ -348,6 +348,25 @@ impl ChainState {
             || !self.paused_dispatches.is_empty()
             || !self.paused_conflicts.is_empty()
     }
+
+    pub fn has_paused_work(&self) -> bool {
+        !self.cancelled && self.paused()
+    }
+
+    pub fn paused_request_targets(&self) -> Vec<&str> {
+        self.paused_targets()
+            .chain(
+                self.paused_dispatches.iter().flat_map(|dispatch| {
+                    dispatch.dispatches.iter().map(|task| task.target.as_str())
+                }),
+            )
+            .chain(
+                self.paused_conflicts
+                    .iter()
+                    .map(|(conflict, _)| conflict.member_handle.as_str()),
+            )
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -4,6 +4,7 @@
 
 ### Added
 
+- Open the workspace Inbox to find pending permissions, questions, dispatch confirmations, and paused handoffs across projects.
 - Import Codex, Claude Code, and Antigravity JSONL trajectories as transcript copies. Hide internal harness sessions from local import.
 - Switch signed-in harness accounts from Settings and sign out of supported CLI profiles after confirmation.
 
@@ -17,7 +18,6 @@
 ### Fixed
 
 - Group repeated harness connection failures and saved-work notices into one chat status per member, with recovery details available on demand.
-
 - A Claude Code credential refresh is no longer interrupted when a turn is stopped or its startup times out. Interrupting it could discard a rotated refresh token and force a new sign-in.
 - Keep Sketchboard cards and arrows proportional when zoomed out.
 - Close the orchestrator menu when its trigger is tapped again. Align the mobile Settings header and make composer actions easier to tap.

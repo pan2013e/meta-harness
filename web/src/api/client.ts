@@ -112,6 +112,38 @@ export interface ChatSnapshot {
   context?: SessionContextReport | null;
 }
 
+interface InboxMessageTarget { id: string; seq: number }
+
+export interface InboxRequest {
+  id: string;
+  kind: "question" | "permission" | "dispatch" | "handoff";
+  title: string;
+  actor: string | null;
+  created_at: number;
+  message: InboxMessageTarget | null;
+  read: boolean;
+  snoozed_until: number | null;
+}
+
+export interface InboxChat {
+  session_id: string;
+  title: string;
+  project_id: string | null;
+  project_name: string;
+  parent: [string, string] | null;
+  requests: InboxRequest[];
+  active: boolean;
+  failed_check: boolean;
+  recovery: InboxMessageTarget | null;
+  latest_message_seq: number;
+  updated_at: number;
+}
+
+export interface InboxSnapshot {
+  chats: InboxChat[];
+  unavailable_projects: { id: string; name: string }[];
+}
+
 export interface TrajectoryPage {
   trajectory: TurnTrajectory;
   events: TrajectoryEvent[];
@@ -346,6 +378,11 @@ export interface PackageStatus {
 }
 
 export const api = {
+  inbox: (signal?: AbortSignal) => apiFetch<InboxSnapshot>("/api/inbox", { signal }),
+  markInbox: (session: string, request: string, mark: { kind: "read" | "clear_snooze" } | { kind: "snooze"; minutes: number }) =>
+    apiFetch<{ updated: boolean; hop: ChatSnapshot["hop_paused"] }>(`/api/inbox/${encodeURIComponent(session)}/${encodeURIComponent(request)}`, {
+      method: "PATCH", body: JSON.stringify(mark),
+    }),
   sendJobPushTest: () => apiFetch<{ sent: boolean }>("/api/job-push/test", { method: "POST" }),
   jobPushStatus: (signal?: AbortSignal) =>
     apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean }>("/api/job-push", { signal }),

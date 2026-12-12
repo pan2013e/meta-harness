@@ -72,6 +72,11 @@ async fn handle_socket(
                     if !should_forward(&ev, active_session.as_deref(), &subscribed_turns) {
                         continue;
                     }
+                    if let WsEvent::ActivityNotification { session_id, id, kind: mh_core::ActivityNotificationKind::ApprovalRequired, .. } = &ev
+                        && state.switch.store.inbox_request_is_snoozed(session_id, id, chrono::Utc::now().timestamp_millis()).unwrap_or(false)
+                    {
+                        continue;
+                    }
                     if let Ok(txt) = serde_json::to_string(&ev)
                         && socket.send(Message::Text(txt.into())).await.is_err() {
                             break;

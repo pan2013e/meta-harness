@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 45;
+pub const LATEST_SCHEMA_VERSION: i64 = 46;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -892,6 +892,22 @@ pub(crate) fn apply_migrations_through(
             "BEGIN;
             ALTER TABLE session_members ADD COLUMN model_settings_revision INTEGER NOT NULL DEFAULT 0;
             INSERT INTO schema_migrations(version) VALUES (45);
+            COMMIT;",
+        )?;
+    }
+    if current_ver < 46 && latest_version >= 46 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE inbox_marks (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                snoozed_until INTEGER,
+                PRIMARY KEY (session_id, request_id)
+            );
+            CREATE INDEX idx_messages_inbox ON messages(session_id, kind)
+            WHERE kind IN ('permission_card', 'user_question', 'dispatch_card');
+            INSERT INTO schema_migrations(version) VALUES (46);
             COMMIT;",
         )?;
     }

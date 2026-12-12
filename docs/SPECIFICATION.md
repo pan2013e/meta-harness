@@ -448,6 +448,10 @@ Use the shared action buttons, status badges, and confirmation dialogs. Text use
 - The composer and dialogs fit the visible viewport as the mobile keyboard opens. Focused text fields scroll into view when the keyboard covers them.
 - The authenticated startup response includes the initial project and chat snapshot. Recent chats can display an in-memory transcript during revalidation. The composer shows a pending send immediately while workspace setup and routing finish.
 
+#### Workspace Inbox
+
+`GET /api/inbox` indexes live questions and permission requests, durable dispatch confirmations, and paused routing chains by chat. It reports unavailable project folders separately and includes active chats, failed checks, and recent recovery links. `PATCH /api/inbox/{session}/{request}` verifies the request is still open before updating its workspace read or snooze state. Decisions use the existing chat endpoints. Fetching the Inbox does not start a turn.
+
 #### Native session import
 
 `GET /api/import/sessions` discovers readable local transcripts in the built-in adapters' active profiles. It supports `adapter`, `profile=default|separate`, `q`, and `include_managed=true`. Codex uses rollout JSONL, Claude Code uses project JSONL, and Antigravity CLI uses readable trajectory logs and the workspace history index when present. Files over 64 MiB and sessions without a readable transcript are excluded. `GET /api/import/sessions/{adapter}/{native_id}/preview` returns recent messages and checks ACP's advertised fork capability without loading the source conversation.

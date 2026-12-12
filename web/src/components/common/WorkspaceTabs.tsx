@@ -9,6 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { PortPreview } from "./PortPreview";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import { sketchboardTitle } from "../../sketchboardLinks";
+import { Inbox } from "./Inbox";
 
 const FilePreview = lazy(() => import("../modals/FilePreviewModal").then(({ FilePreview }) => ({ default: FilePreview })));
 const DockedDiffReview = lazy(() => import("../modals/DiffReviewModal").then(({ DiffReviewModal }) => ({ default: DiffReviewModal })));
@@ -203,6 +204,7 @@ export function WorkspaceTabs({ children, navigation }: {
           <PanelLeftOpen className="h-4 w-4" />
         </Button>
       )}
+      <Inbox />
       <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
           <h2 className="shrink-0 truncate px-2 text-xs font-medium text-ink-muted">

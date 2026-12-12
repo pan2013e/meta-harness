@@ -95,6 +95,12 @@ The import creates a separate chat with searchable messages and their recorded t
 
 Choose **Upload trajectory file…** to import a Codex, Claude Code, or Antigravity CLI JSONL transcript up to 64 MiB. Choose an existing project or a Quick Session. The upload creates a fresh harness conversation that uses the copied transcript as context.
 
+### Find requests in the Inbox
+
+Open **Inbox** from the workspace header to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the oldest request you can act on. **Open request** takes you to its chat card. A snoozed request stays in the list and count. Its snooze and read state follow the workspace across browsers.
+
+The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
+
 ## 2. Multi-Agent Group Chat & Routing
 
 Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. Use **Side chats** in the parent chat to open or delete its side chats. The agent can inspect the parent’s integration folder, current chat, and turn steps. The side chat keeps its own transcript. Open its **Model and reasoning effort** menu to switch agents or adjust the model. Use **Split beside chat** on a wide screen or **Return to chat** to go back to the parent.

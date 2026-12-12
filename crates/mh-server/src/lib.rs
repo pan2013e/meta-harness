@@ -4,6 +4,7 @@ mod git_status;
 pub mod github;
 mod harness_config;
 pub mod harness_jobs;
+mod inbox;
 mod job_push;
 pub mod mcp_bridge;
 mod native_import;
@@ -131,6 +132,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/import/sessions/{adapter}/{native_id}/preview",
             get(native_import::preview),
         )
+        .route("/api/inbox", get(inbox::list))
+        .route("/api/inbox/{session}/{request}", patch(inbox::mark))
         .route(
             "/api/import/sessions/upload",
             post(native_import::import_upload).layer(axum::extract::DefaultBodyLimit::max(

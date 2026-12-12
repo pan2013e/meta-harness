@@ -73,20 +73,20 @@ impl SwitchEngine {
             let peer_message = Arc::new(msg.clone());
             let dispatches = target_handles
                 .into_iter()
-                .map(|target| QueuedDispatch {
-                    spec: DispatchTaskSpec {
+                .map(|target| {
+                    let mut spec = DispatchTaskSpec {
                         access: Default::default(),
-                        model: direct
-                            .get(&target)
-                            .and_then(|settings| settings.model.clone()),
-                        effort: direct
-                            .get(&target)
-                            .and_then(|settings| settings.effort.clone()),
+                        model: None,
+                        effort: None,
                         target,
                         task_brief: String::new(),
                         mode: "parallel".into(),
-                    },
-                    peer_message: Some(Arc::clone(&peer_message)),
+                    };
+                    dispatch::apply_member_selection(&mut spec, &direct);
+                    QueuedDispatch {
+                        spec,
+                        peer_message: Some(Arc::clone(&peer_message)),
+                    }
                 })
                 .collect();
             match self

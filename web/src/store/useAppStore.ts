@@ -32,11 +32,13 @@ import type {
 } from "../types/api";
 
 import { createDraftSlice, discardResolvedQuestionDrafts, type DraftSlice } from "./draftSlice";
+import { chatAdapterAvailable } from "./orchestratorSelection";
 import { compareSessions, createSessionSlice, streamRevision, type SessionSlice } from "./sessionSlice";
 import { createWorkspaceSlice, type WorkspaceSlice } from "./workspaceSlice";
 
 export { composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides } from "./draftSlice";
 export type { ComposerDraft, DraftSettings } from "./draftSlice";
+export { chatAdapterAvailable } from "./orchestratorSelection";
 export type { FileLocation, WorkspaceTab } from "./workspaceSlice";
 
 const MAX_TURN_EVENTS = 300;
@@ -65,10 +67,6 @@ function mergeQuestions(previous: Record<string, ChatMessage[]>, turnId: string,
   const merged = new Map(incoming.map((message) => [message.id, message]));
   for (const message of previous[turnId] ?? []) merged.set(message.id, message);
   return { ...previous, [turnId]: [...merged.values()] };
-}
-
-export function chatAdapterAvailable(probe: AdapterProbeStatus, remote: boolean): boolean {
-  return probe.installed && (!remote || probe.auth_detected);
 }
 
 const VALID_DARK_THEMES: DarkThemeId[] = ["obsidian", "tokyo-night", "catppuccin"];
@@ -925,7 +923,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
               whiteboardLoading: false, whiteboardSplitOpen: false,
               whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
               memoryJobs: [], memoryFacts: [], skills: [], skillsDir: "", skillsLoading: false,
-              composerDrafts: {}, questionDrafts: {}, composerFocusKey: null,
+              composerDrafts: {}, pendingDraftSessions: new Map(), questionDrafts: {}, composerFocusKey: null,
               folderModalOpen: false, pickingFolder: false, settingsOpen: false,
               memoryModalOpen: false, diffModalOpen: false, storageSummary: null,
               adapterCatalogs: {}, adapterDefaults: {}, globalPersonas: [], savedProfiles: [],

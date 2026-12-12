@@ -20,7 +20,7 @@ import {
 import { SideChatAgentContext } from "./sideChatContext";
 import { api } from "../../api/client";
 import { updateAndReloadSession } from "../../store/sessionSlice";
-import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides, useAppStore } from "../../store/useAppStore";
+import { composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides, useAppStore } from "../../store/useAppStore";
 import type {
   ChatImageInput,
   MemberContextBreakdown,
@@ -31,7 +31,8 @@ import type {
   SessionMember,
 } from "../../types/api";
 import { HarnessAvatar, quotaWindowName, quotaWindows } from "../common/Badges";
-import { composerAvailableMembers, composerOrchestrator, routingMentions } from "./composerRouting";
+import { routingMentions } from "./composerRouting";
+import { selectOrchestrator } from "../../store/orchestratorSelection";
 import { formatCompactTokens } from "./contextUsage";
 import { Tooltip } from "../common/Tooltip";
 import { modelDisplayName } from "../common/ModelLabel";
@@ -210,6 +211,7 @@ export const Composer = memo(function Composer({
   const sideChat = Boolean(activeSession?.side_chat_parent_id);
   const sideChatAgent = useContext(SideChatAgentContext);
   const draftKey = useChatStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
+  const pendingDraft = useChatStore(state => state.pendingDraftSessions.get(state.activeProjectId));
   const { text, quotes, sending, images, settings, modelOverrides: draftOverrides } = useChatStore(
     (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
@@ -296,19 +298,12 @@ export const Composer = memo(function Composer({
     if (composerFocusKey === draftKey) editorRef.current?.focus();
   }, [chatStore, composerFocusKey, draftKey]);
 
-  const readyProbes = useMemo(
-    () => probes.filter((p) => chatAdapterAvailable(p, remoteAccess)),
-    [probes, remoteAccess]
-  );
-
-  const availableMembers = useMemo(
-    () => composerAvailableMembers(activeSession, members, readyProbes, adapterDefaults, globalPersonas),
-    [activeSession, members, readyProbes, adapterDefaults, globalPersonas],
-  );
-
-  const orchestrator = useMemo(
-    () => composerOrchestrator(activeSession, availableMembers, settings?.orchestrator_member),
-    [activeSession, availableMembers, settings?.orchestrator_member],
+  const { availableMembers, orchestrator } = useMemo(
+    () => selectOrchestrator({
+      session: activeSession, members, probes, remote: remoteAccess, adapterDefaults, globalPersonas,
+      preferredHandle: settings?.orchestrator_member, pending: pendingDraft,
+    }),
+    [activeSession, members, probes, remoteAccess, adapterDefaults, globalPersonas, settings?.orchestrator_member, pendingDraft],
   );
 
   const validHandleSet = useMemo(() => {

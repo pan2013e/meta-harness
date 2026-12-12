@@ -3,25 +3,41 @@ import { expect, it, vi } from "vitest";
 import { api } from "./api/client";
 import { cachedChatMessage, setupAppTest, testSession } from "./appTestFixtures";
 import { ChatPane } from "./components/chat/ChatPane";
+import { Composer } from "./components/chat/Composer";
 import { serializeMentionDom } from "./components/chat/MentionEditor";
 import { MessageRow } from "./components/chat/MessageRow";
+import { OrchestratorPicker } from "./components/common/OrchestratorPicker";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { composerDraftKey, createAppStore, useAppStore } from "./store/useAppStore";
-import type { ChatMessage, Session } from "./types/api";
+import type { AdapterProbeStatus, ChatMessage, Session, SessionMember } from "./types/api";
 
 setupAppTest();
+
+const codexProbe: AdapterProbeStatus = {
+  adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+  resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [],
+};
+
+function draftMember(probe: AdapterProbeStatus, sessionId: string): SessionMember {
+  return {
+    session_id: sessionId, handle: probe.adapter_id, adapter_id: probe.adapter_id, display_name: probe.display_name,
+    role: "both", persona_prompt: "", worktree_branch: null, worktree_path: null, acp_session_id: null,
+    active_model: null, active_effort: null, last_seen_msg_seq: 0,
+  };
+}
 
 it("retries a failed welcome-screen send in the same session", async () => {
   const session = {
     id: "s_0123456789", project_id: null, title: "New session", base_branch: null, base_commit_sha: null,
     integration_branch: null, integration_wt_path: null, isolation_mode: "shared_cwd" as const,
-    orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6,
+    orchestrator_member: "claude", confirm_before_dispatch: false, max_hops: 6,
     permission_policy: "require_approval" as const, working_summary: "", created_at: 0, updated_at: 0,
   };
+  const claude = { ...codexProbe, adapter_id: "claude", display_name: "Claude" };
   const selectSession = vi.fn().mockResolvedValue(undefined);
-  useAppStore.setState({ selectSession });
-  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [] });
+  useAppStore.setState({ selectSession, probes: [claude] });
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [draftMember(claude, session.id)] });
   const post = vi.spyOn(api, "postMessage")
     .mockRejectedValueOnce(new Error("Connection lost"))
     .mockResolvedValueOnce({ message: {
@@ -41,10 +57,56 @@ it("retries a failed welcome-screen send in the same session", async () => {
   await sendMessage("Hello");
   expect(create).toHaveBeenCalledTimes(1);
   expect(create).toHaveBeenCalledWith(expect.objectContaining(settings));
-  expect(patch).toHaveBeenCalledExactlyOnceWith(session.id, settings);
+  expect(patch).toHaveBeenCalledExactlyOnceWith(session.id, { confirm_before_dispatch: true, permission_policy: "require_approval" });
   expect(useAppStore.getState().composerDrafts["welcome:"]?.settings).toBeUndefined();
   expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
   expect(selectSession).toHaveBeenCalledExactlyOnceWith(session.id);
+});
+
+it("uses the same available draft orchestrator in the picker, composer, and both send attempts", async () => {
+  const claude = { ...codexProbe, adapter_id: "claude", display_name: "Claude" };
+  const gemini = { ...codexProbe, adapter_id: "gemini", display_name: "Gemini" };
+  const antigravity = { ...codexProbe, adapter_id: "antigravity", display_name: "Antigravity" };
+  const session = { ...testSession, id: "draft-orchestrator", orchestrator_member: "codex" };
+  useAppStore.setState({
+    remoteAccess: true,
+    probes: [claude, codexProbe, gemini],
+    globalPersonas: [{ handle: "reviewer", adapter_id: "claude", display_name: "Reviewer", persona_prompt: "Review changes",
+      active_model: null, active_effort: null }],
+    selectSession: vi.fn().mockResolvedValue(undefined),
+  });
+  useAppStore.getState().updateComposerDraft(composerDraftKey(undefined, null), () => ({
+    text: "Review this change", settings: { orchestrator_member: "reviewer" },
+  }));
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({
+    session, members: [draftMember(codexProbe, session.id), draftMember(gemini, session.id)],
+  });
+  const patch = vi.spyOn(api, "patchSession").mockResolvedValue({ session: { ...session, orchestrator_member: "gemini" } });
+  const post = vi.spyOn(api, "postMessage")
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValueOnce({ message: { ...cachedChatMessage, session_id: session.id } });
+
+  render(<><OrchestratorPicker /><Composer /></>);
+  const picker = (handle: string) => screen.getByRole("button", { name: `Orchestrator @${handle}` });
+  expect(picker("reviewer")).toBeTruthy();
+  act(() => useAppStore.setState({ probes: [{ ...claude, auth_detected: false }, codexProbe, gemini] }));
+  expect(picker("codex")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /model and reasoning effort$/ }));
+  const model = screen.getByRole("group", { name: "Model and effort for @codex" });
+  fireEvent.keyDown(model, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => {
+    expect(post).toHaveBeenCalledOnce();
+    expect(serializeMentionDom(screen.getByRole("textbox", { name: "Message group chat" }))).toBe("Review this change");
+  });
+  expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ orchestrator_member: "codex" }));
+
+  act(() => useAppStore.setState({ probes: [antigravity, claude, { ...codexProbe, auth_detected: false }, gemini] }));
+  expect(picker("gemini")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(patch).toHaveBeenCalledExactlyOnceWith(session.id, { orchestrator_member: "gemini" });
+  expect(create).toHaveBeenCalledOnce();
 });
 
 it.each([undefined, 4])("applies the hop limit %s on first-send retry", async (maxHops) => {
@@ -192,11 +254,9 @@ it("shows a pending first message during workspace setup and restores a failed d
 });
 
 it("reuses the message ID when retrying a draft after losing the response", async () => {
-  useAppStore.setState({ probes: [{
-    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
-    resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [],
-  }] });
-  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session: testSession, members: [] });
+  const session = { ...testSession, orchestrator_member: "codex" };
+  useAppStore.setState({ probes: [codexProbe] });
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [draftMember(codexProbe, session.id)] });
   const post = vi.spyOn(api, "postMessage").mockRejectedValue(new TypeError("Connection dropped"));
   render(<ChatPane />);
   const editor = screen.getByRole("textbox", { name: "Message group chat" });

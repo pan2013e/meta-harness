@@ -2910,10 +2910,7 @@ impl SwitchEngine {
                     // An earlier turn already has a recovery record for this message.
                     return Err(SwitchError::Cancelled);
                 };
-                if let Some(settings) = chain.peer_turn_overrides.get(&task.target) {
-                    task.model.clone_from(&settings.model);
-                    task.effort.clone_from(&settings.effort);
-                }
+                dispatch::apply_member_selection(&mut task, &chain.peer_turn_overrides);
                 let mut brief = if handoffs.len() > 1 {
                     String::from(
                         "Handle these queued peer handoffs in order. Address each distinct request.\n\n",

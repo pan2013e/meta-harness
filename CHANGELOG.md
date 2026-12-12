@@ -6,6 +6,7 @@
 
 - **Settings → Appearance → Code Editor → Code ligatures** turns on JetBrains Mono programming ligatures in code, diffs and the editor (off by default). The file editor, diff viewer and terminal now use the app's code font.
 - The default agent hop limit is 12 (was 6), and sessions can raise it to 32 (was 16). Existing sessions keep their saved limit.
+- Replying to a message still shows the longer excerpt in chat, but agents now receive only the source and the first 150 characters, with a pointer to the full message. This saves tokens on every reply.
 - Non-image chat attachments can be up to 20 MiB each and 40 MiB combined (was 5 MiB and 15 MiB). Images stay at 5 MiB each.
 
 ### Fixed

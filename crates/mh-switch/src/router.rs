@@ -1615,9 +1615,12 @@ impl SwitchEngine {
         let mut dispatch_content = if content.trim().is_empty() {
             "The user attached files.".to_string()
         } else if directive_prefix.is_empty() {
-            content.clone()
+            chat_updates::condense_reply_quotes(&content).into_owned()
         } else {
-            format!("{directive_prefix}\n{content}")
+            format!(
+                "{directive_prefix}\n{}",
+                chat_updates::condense_reply_quotes(&content)
+            )
         };
 
         if !client_context.attachments.is_empty() {

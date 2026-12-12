@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Preserve each executor’s model and reasoning effort from the latest direct user turn when the orchestrator delegates work in the same chat.
 - Refresh mobile header touch targets on rotation, align notifications to the viewport and add dismissal controls for feedback.
 - Give Antigravity explicit tool instructions for saving project memory.
 

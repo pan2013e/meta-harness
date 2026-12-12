@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use mh_core::TurnModelSelection;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +15,44 @@ pub struct MemberPromptState {
 }
 
 impl Store {
+    /// Keep the user's last executor configuration separate from persona defaults
+    /// and from the transient settings used for utility and orchestrator turns.
+    pub fn remember_direct_settings(
+        &self,
+        session_id: &str,
+        handle: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE session_members SET direct_model = ?3, direct_effort = ?4
+             WHERE session_id = ?1 AND handle = ?2",
+            params![session_id, handle, model, effort],
+        )?;
+        Ok(())
+    }
+
+    pub fn direct_settings(
+        &self,
+        session_id: &str,
+    ) -> Result<HashMap<String, TurnModelSelection>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT handle, direct_model, direct_effort FROM session_members
+             WHERE session_id = ?1 AND (direct_model IS NOT NULL OR direct_effort IS NOT NULL)",
+        )?;
+        let rows = stmt.query_map([session_id], |row| {
+            Ok((
+                row.get(0)?,
+                TurnModelSelection {
+                    model: row.get(1)?,
+                    effort: row.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn member_prompt_state(
         &self,
         session_id: &str,

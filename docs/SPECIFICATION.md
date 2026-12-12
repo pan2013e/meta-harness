@@ -281,8 +281,8 @@ Tracked per `HarnessAdapter` (so multiple personas of the same CLI share one quo
 ### 5.2 Orchestrator Decision Modes & Self-Brand Dispatch
 When an unmentioned user prompt arrives:
 1. `mh-switch` injects `<orchestrator_telemetry>` with executable availability, cached quota data, discovered model and effort options, and up to five FTS5 memory matches. Live quota refreshes run independently of prompt setup.
-2. The orchestrator can answer directly or call `orchestrator_dispatch` with target, model, effort, task brief, and requested execution mode for each task. Its instructions recommend effort and model choices based on workload complexity and quota headroom.
-3. Dispatch validates target availability before creating a card. With `confirm_before_dispatch` set through the session API, the card waits for **Confirm & Run** or cancellation. The composer exposes `/plan` as a separate workflow prompt.
+2. The orchestrator can answer directly or call `orchestrator_dispatch` with target, model, effort, task brief, and requested execution mode for each task. For members with no direct user turn, it recommends choices based on workload complexity and quota headroom. For each directly addressed executor, the switch saves the effective model and effort on the session member after ACP configuration. The next direct turn replaces the pair. Editing member model settings or changing the adapter clears it. Utility and orchestrator turns leave it unchanged.
+3. Dispatch applies the saved pair before creating the card and validates target availability. Confirmation and recovery use the choices recorded on that card. An orchestrator handoff through `chat_send_message` also uses the saved pair when the chain has no explicit overrides for that target. With `confirm_before_dispatch` set through the session API, the card waits for **Confirm & Run** or cancellation. The composer exposes `/plan` as a separate workflow prompt.
 
 ---
 

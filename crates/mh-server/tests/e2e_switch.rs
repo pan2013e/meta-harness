@@ -1,5 +1,7 @@
 #[path = "e2e_switch/cache_cleanup.rs"]
 mod cache_cleanup;
+#[path = "e2e_switch/dispatch_settings.rs"]
+mod dispatch_settings;
 #[path = "e2e_switch/interrupted_git.rs"]
 mod interrupted_git;
 #[path = "e2e_switch/peer_handoff.rs"]

@@ -797,6 +797,8 @@ impl Store {
                 persona_prompt, worktree_branch, worktree_path, read_only, writable_paths_json, read_only_paths_json
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(session_id, handle) DO UPDATE SET
+                direct_model = CASE WHEN adapter_id = excluded.adapter_id THEN direct_model END,
+                direct_effort = CASE WHEN adapter_id = excluded.adapter_id THEN direct_effort END,
                 adapter_id = excluded.adapter_id,
                 display_name = excluded.display_name,
                 role = excluded.role,
@@ -984,7 +986,9 @@ impl Store {
         conn.query_row(
             "UPDATE session_members
              SET active_model = CASE WHEN ?1 THEN ?2 ELSE active_model END,
-                 active_effort = CASE WHEN ?3 THEN ?4 ELSE active_effort END
+                 active_effort = CASE WHEN ?3 THEN ?4 ELSE active_effort END,
+                 direct_model = CASE WHEN NOT (?1 OR ?3) THEN direct_model END,
+                 direct_effort = CASE WHEN NOT (?1 OR ?3) THEN direct_effort END
              WHERE session_id = ?5 AND handle = ?6
              RETURNING session_id, handle, adapter_id, display_name, role, persona_prompt,
                        worktree_branch, worktree_path, acp_session_id, active_model, active_effort,

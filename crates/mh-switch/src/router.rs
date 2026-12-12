@@ -2250,8 +2250,15 @@ impl SwitchEngine {
         turn: Option<&ActiveMemberTurn>,
     ) -> Result<String, SwitchError> {
         let session = self.store.get_session(session_id)?;
+        // Resolve once so the card, the persisted confirmation and the eventual
+        // executor all agree, including after a restart or hop-limit pause.
+        let direct = self.store.direct_settings(session_id)?;
         for dispatch in &mut dispatches {
             dispatch.target = dispatch.target.trim().trim_start_matches('@').to_string();
+            if let Some(selection) = direct.get(&dispatch.target) {
+                dispatch.model.clone_from(&selection.model);
+                dispatch.effort.clone_from(&selection.effort);
+            }
             dispatch.access = std::mem::take(&mut dispatch.access)
                 .validate()
                 .map_err(|error| SwitchError::Validation(error.to_string()))?;
@@ -4009,6 +4016,17 @@ impl SwitchEngine {
                 .store
                 .set_trajectory_settings(&turn_id, effective_model, effective_effort)
                 .and_then(|()| {
+                    if matches!(context, TurnContext::UserMessage(_))
+                        && matches!(purpose, TurnPurpose::Normal)
+                        && side_chat.is_none()
+                    {
+                        self.store.remember_direct_settings(
+                            session_id,
+                            &member.handle,
+                            effective_model.or(wanted_model),
+                            effective_effort.or(wanted_effort),
+                        )?;
+                    }
                     self.store.list_member_prompt_messages(
                         session_id,
                         (!fresh_context).then_some(member.last_seen_msg_seq),

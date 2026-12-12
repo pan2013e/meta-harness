@@ -115,6 +115,8 @@ Choose the crown in the header to change the orchestrator. On mobile, open **Wor
 
 Use `@orchestrator` to address the current coordinator and a handle such as `@claude` for an executor turn. **Reply** on a dispatched answer addresses its member and quotes the answer. Use distinct persona handles for independently addressable agents on the same harness.
 
+After you address a member directly, the orchestrator reuses that member’s model and reasoning effort in the same chat. For example, if you run `@claude` with Opus and High, a later dispatch to `@claude` keeps both even if the orchestrator proposes Medium. Send another direct message with a different selection to change it. Editing that member’s model or effort in Session settings clears the remembered pair. Already proposed dispatches keep the settings shown on their cards.
+
 When an unmentioned prompt reaches the **Orchestrator**, Meta-Harness supplies current subscription quota headroom, discovered model/effort catalogs, and top matches from **Project Memory** so the orchestrator can pick suitable harnesses, models, and reasoning efforts.
 
 Turn on **Settings → Session → Confirm agent dispatch** to review the orchestrator's proposed assignments first. Choose **Confirm & Run** on the dispatch card to start them, or **Cancel** to decline. In an isolated Git session, parallel assignments can edit separate worktrees and contribute their changes to the same integration checkout.

@@ -23,21 +23,24 @@ export function contextMenuLocation(event: Pick<MouseEvent, "clientX" | "clientY
   return { x: rect.left, y: rect.bottom + 4, anchor };
 }
 
-export function useContextMenu(label: string) {
+export function useContextMenu(label: string, toggleOnAnchor = false) {
   const [request, setRequest] = useState<{ location: MenuLocation; items: ContextMenuItem[] } | null>(null);
   const close = useCallback(() => setRequest(null), []);
-  const openMenu = useCallback((location: MenuLocation, items: ContextMenuItem[]) => setRequest({ location, items }), []);
+  const openMenu = useCallback((location: MenuLocation, items: ContextMenuItem[]) => {
+    setRequest(current => toggleOnAnchor && current?.location.anchor === location.anchor ? null : { location, items });
+  }, [toggleOnAnchor]);
   return {
     openMenu,
-    contextMenu: request && <ContextMenu {...request} label={label} onClose={close} />,
+    contextMenu: request && <ContextMenu {...request} label={label} onClose={close} toggleOnAnchor={toggleOnAnchor} />,
   };
 }
 
-export function ContextMenu({ location, items, label, onClose }: {
+export function ContextMenu({ location, items, label, onClose, toggleOnAnchor = false }: {
   location: MenuLocation;
   items: ContextMenuItem[];
   label: string;
   onClose: () => void;
+  toggleOnAnchor?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -63,6 +66,7 @@ export function ContextMenu({ location, items, label, onClose }: {
     const dismissOutside = (event: Event) => {
       const node = ref.current;
       if (event.target instanceof Node && node?.contains(event.target)) return;
+      if (toggleOnAnchor && event.type === "pointerdown" && event.target instanceof Node && anchor.contains(event.target)) return;
       onClose();
     };
     doc.addEventListener("pointerdown", dismissOutside, true);
@@ -73,7 +77,7 @@ export function ContextMenu({ location, items, label, onClose }: {
       doc.removeEventListener("scroll", dismissOutside, true);
       doc.defaultView?.removeEventListener("resize", onClose);
     };
-  }, [doc, onClose]);
+  }, [anchor, doc, onClose, toggleOnAnchor]);
 
   const dismiss = () => {
     if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });

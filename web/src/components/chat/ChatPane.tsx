@@ -94,13 +94,16 @@ function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pendi
       <div className="max-h-36 max-w-[90%] overflow-auto rounded-lg border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
         {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
         {message.imageCount > 0 && (
-          <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "image" : "images"}</p>
+          <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "attachment" : "attachments"}</p>
         )}
       </div>
       <p role="status" className="flex items-center gap-1.5 text-xs text-ink-muted">
         <Loader2 aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin" />
-        {message.preparing ? "Preparing workspace…" : "Sending…"}
+        {message.preparing ? "Preparing workspace…" : message.imageCount > 0 && message.uploadProgress !== 100 ? "Uploading attachments…" : "Sending…"}
       </p>
+      {!message.preparing && message.imageCount > 0 && message.uploadProgress !== 100 && (
+        <progress className="w-32 accent-brand" aria-label="Attachment upload" max={100} value={message.uploadProgress} />
+      )}
     </div>
   );
 }

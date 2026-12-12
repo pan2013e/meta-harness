@@ -18,7 +18,7 @@ export function OrchestratorPicker({ className = "" }: { className?: string }) {
   const key = useAppStore(s => composerDraftKey(undefined, s.activeProjectId));
   const draft = useAppStore(s => s.composerDrafts[key]);
   const [saving, setSaving] = useState(false);
-  const menu = useContextMenu("Choose orchestrator");
+  const menu = useContextMenu("Choose orchestrator", true);
   const { availableMembers, currentHandle: current } = selectOrchestrator({
     session, members, probes, remote, adapterDefaults, globalPersonas,
     preferredHandle: draft?.settings?.orchestrator_member, pending,

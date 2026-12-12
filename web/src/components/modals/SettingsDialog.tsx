@@ -74,7 +74,7 @@ const HarnessConversations = lazy(() => import("./HarnessConversations").then(mo
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   let idx = 0;
   let val = bytes;
   while (val >= 1024 && idx < units.length - 1) {
@@ -113,6 +113,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
   const [confirmRecovery, setConfirmRecovery] = useState<string | null>(null);
   const [discardingRecovery, setDiscardingRecovery] = useState(false);
+  const [cleanupAction, setCleanupAction] = useState<"clear_caches" | "delete_archived" | "dependencies" | null>(null);
   const [showUninstalled, setShowUninstalled] = useState(false);
   const [buildInfo, setBuildInfo] = useState<Awaited<ReturnType<typeof api.buildInfo>> | null>(null);
 
@@ -269,6 +270,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   const handleCleanup = async (action: "clear_caches" | "delete_archived") => {
+    setCleanupAction(action);
     try {
       const res = await cleanupStorage(action);
       if (action === "clear_caches") {
@@ -288,6 +290,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
       if (res.harness_warnings?.length) notifyInApp(res.harness_warnings.join(" "), "warning");
     } catch (cause) {
       reportInAppError(cause);
+    } finally {
+      setCleanupAction(null);
     }
   };
 
@@ -368,7 +372,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
-        <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 sm:gap-4 sm:px-6 sm:py-3 shrink-0 bg-elevated/40">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-elevated/40 px-5 sm:gap-4 sm:px-6 sm:py-3">
           <div className="flex min-w-0 items-center gap-2">
             {mobileDetail && <div className="sm:hidden">
               <IconButton icon={ArrowLeft} label="Back to Settings sections" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
@@ -378,7 +382,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               }} />
             </div>}
             <h1 id="settings-title" ref={heading} tabIndex={-1}
-              className={`truncate text-lg font-semibold leading-tight text-ink outline-none ${mobileDetail ? "sr-only sm:not-sr-only" : ""}`}>
+              className={`truncate text-base font-semibold leading-tight text-ink outline-none ${mobileDetail ? "sr-only sm:not-sr-only" : ""}`}>
               Settings
             </h1>
             {mobileDetail && <h2 className="min-w-0 text-base font-semibold leading-tight text-ink sm:hidden">{settingsSectionLabel(section)}</h2>}
@@ -391,13 +395,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
           <SettingsNavigation navRef={sectionNav} remote={remote} section={section} mobileDetail={mobileDetail}
             onSelect={(id) => { setShowLicenses(false); setSection(id); setMobileDetail(true); }} />
 
-          <div ref={page} className={`${mobileDetail ? "block" : "hidden sm:block"} flex-1 min-w-0 overflow-y-auto bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
+          <div ref={page} className={`settings-detail ${mobileDetail ? "block" : "hidden sm:block"} flex-1 min-w-0 overflow-y-auto bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
               <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 border-b border-line pb-3 ${
                 section === "session" && activeSession ? "" : "hidden sm:block"
               }`}>
               <div className="flex items-center gap-1">
-                <h2 className="hidden text-lg font-semibold leading-tight tracking-tight text-ink sm:block">
+                <h2 className="hidden text-base font-semibold leading-tight text-ink sm:block">
                   {settingsSectionLabel(section)}
                 </h2>
               </div>
@@ -476,9 +480,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               <div className="space-y-4 text-xs">
                 <SettingsBackup />
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="settings-heading">
+                  <h3 className="settings-heading">
                     Disk usage and cleanup
-                  </h2>
+                  </h3>
                   <Button variant="plain"
                     type="button"
                     disabled={storageLoading}
@@ -495,16 +499,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                 {storageSummary ? (
                   <>
-                    <div className="rounded-lg border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
+                    <div className="settings-card flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div>
                         <div className="text-xs text-ink-muted">
                           Total Meta-Harness storage
                         </div>
-                        <div className="text-xl font-semibold font-mono text-ink mt-0.5">
+                        <div className="mt-0.5 whitespace-nowrap text-lg font-semibold tabular-nums text-ink">
                           {formatBytes(storageSummary.total_bytes)}
                         </div>
                       </div>
-                      <div className="text-right font-mono text-xs text-ink-muted space-y-0.5 min-w-0">
+                      <div className="min-w-0 space-y-0.5 font-mono text-xs text-ink-muted sm:text-right">
                         <Tooltip asChild text={storageSummary.data_dir}><div className="truncate" >
                           Data: {storageSummary.data_dir}
                         </div></Tooltip>
@@ -516,9 +520,19 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                     {storageSummary.shared_dependency_cache_max_gib != null && <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>Shared dependency caches · {formatBytes(storageSummary.shared_dependency_cache_bytes ?? 0)}</span>
-                      <Button size="sm" disabled={!storageSummary.shared_dependency_cache_bytes} onClick={async () => {
+                      <Button size="sm" loading={cleanupAction === "dependencies"}
+                        disabled={cleanupAction !== null || !storageSummary.shared_dependency_cache_bytes} onClick={async () => {
                         if (await confirm({ title: "Clean shared dependency caches?", body: `Clear ${formatBytes(storageSummary.shared_dependency_cache_bytes ?? 0)} from the shared cache. The next build will download packages again.`, confirmLabel: "Clean dependency caches", tone: "default" })) {
-                          try { await api.cleanDependencyCaches(); void loadStorage(); } catch (error) { reportInAppError(error); }
+                          setCleanupAction("dependencies");
+                          try {
+                            await api.cleanDependencyCaches();
+                            await loadStorage();
+                            notifyInApp("Shared dependency caches cleaned.", "success");
+                          } catch (error) {
+                            reportInAppError(error);
+                          } finally {
+                            setCleanupAction(null);
+                          }
                         }
                       }}>Clean dependency caches</Button>
                     </div>}
@@ -527,16 +541,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
-                      <Button variant="plain"
-                        type="button"
-                        disabled={storageLoading}
+                      <Button size="sm" icon={Trash2} loading={cleanupAction === "clear_caches"}
+                        disabled={storageLoading || cleanupAction !== null}
                         onClick={async () => {
                           if (await confirm({ title: "Clean up caches and orphan directories?", body: "Eligible temporary files will be removed. Active workspaces, chats, and recovery bundles are kept.", confirmLabel: "Clean up", tone: "default" })) void handleCleanup("clear_caches");
                         }}
-                        className="settings-button"
                       >
-                        <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
-                        <span>Clean up</span>
+                        {cleanupAction === "clear_caches" ? "Cleaning up…" : "Clean up"}
                       </Button>
 
                     </div>
@@ -727,9 +738,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   </SettingRow>
                 </section>
                 <div className="settings-card space-y-3">
-                  <h2 className="settings-heading">
+                  <h3 className="settings-heading">
                     Color theme
-                  </h2>
+                  </h3>
                   <div className="grid gap-2.5 sm:grid-cols-2" aria-label="Color theme">
                     {THEMES.map((choice) => {
                       const desc = choice.id === "system"
@@ -796,7 +807,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                 <div className="settings-card space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="settings-heading">Code Editor</h2>
+                    <h3 className="settings-heading">Code editor</h3>
                     {editorFontSize !== DEFAULT_EDITOR_FONT_SIZE && (
                       <Button variant="plain"
                         type="button"
@@ -884,9 +895,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "harnesses" && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="settings-heading">
+                  <h3 className="settings-heading">
                     Installed harnesses
-                  </h2>
+                  </h3>
                   <Button variant="plain"
                     type="button"
                     disabled={quotasRefreshing || saving !== null}
@@ -925,32 +936,35 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         key={probe.adapter_id}
                         className="settings-card space-y-3"
                       >
-                        <div className="flex items-start gap-3">
-                          <HarnessAvatar
-                            handle={probe.adapter_id}
-                            accentColor={probe.accent_color}
-                            size="sm"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="text-sm font-semibold">{probe.display_name}</h3>
-                              {quota?.plan_label && (
-                                <Badge>{quota.plan_label}</Badge>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-xs text-ink-muted">{probe.auth_hint}</p>
-                            {!remote && adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
-                          </div>
-                          <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
-                            {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
-                          </Badge>
-                        </div>
                         <HarnessMaintenance
                           adapterId={probe.adapter_id}
                           profile={adapter?.profile_dir}
+                          signedIn={probe.profile_signed_in}
                           hasSavedProfile={savedProfiles.includes(probe.adapter_id)}
                           offersDeviceCode={adapter?.quota_provider === "codex_local"}
                           offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
+                          header={
+                            <div className="flex items-start gap-3">
+                              <HarnessAvatar
+                                handle={probe.adapter_id}
+                                accentColor={probe.accent_color}
+                                size="sm"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h3 className="text-sm font-semibold">{probe.display_name}</h3>
+                                  {quota?.plan_label && (
+                                    <Badge>{quota.plan_label}</Badge>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-xs text-ink-muted">{probe.auth_hint}</p>
+                                {!remote && adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
+                              </div>
+                              <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
+                                {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
+                              </Badge>
+                            </div>
+                          }
                         />
 
                         {quota && <QuotaSnapshotSummary quota={quota} />}
@@ -1069,9 +1083,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     <SessionBehaviorSettings key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
                       onHopsChange={setHops} />
                     {readyAdapters.length > 0 && <section className="space-y-2.5">
-                      <h2 className="settings-heading">
+                      <h3 className="settings-heading">
                         Session members
-                      </h2>
+                      </h3>
                       <div className="space-y-1.5">
                         {visibleMembers.map((m) => {
                           const isOrch = activeSession.orchestrator_member === m.handle;

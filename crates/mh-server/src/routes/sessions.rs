@@ -377,27 +377,33 @@ pub(crate) async fn create_session_workspace(
     let mut cleanup_adapter = None;
     let history = if let Some(source) = imported {
         let native_id = &source.transcript.session.native_id;
-        let fork = state
-            .switch
-            .fork_native_conversation(
-                &params,
-                &root_path,
-                &source.adapter_id,
-                source.adapter.clone(),
-                native_id,
-            )
-            .await;
-        let source_reference =
-            mh_acp::store_profile_session(source.adapter.profile_dir.as_deref(), native_id);
-        let fork_reference = match fork {
-            Ok(reference) => {
-                cleanup_adapter = Some(source.adapter);
-                Some(reference)
+        let (source_reference, fork_reference) = match source.adapter {
+            Some(adapter) => {
+                let source_reference =
+                    mh_acp::store_profile_session(adapter.profile_dir.as_deref(), native_id);
+                let fork = state
+                    .switch
+                    .fork_native_conversation(
+                        &params,
+                        &root_path,
+                        &source.adapter_id,
+                        adapter.clone(),
+                        native_id,
+                    )
+                    .await;
+                let fork_reference = match fork {
+                    Ok(reference) => {
+                        cleanup_adapter = Some(adapter);
+                        Some(reference)
+                    }
+                    Err(error) => {
+                        tracing::debug!(adapter = %source.adapter_id, %error, "Native import will use fresh context");
+                        None
+                    }
+                };
+                (source_reference, fork_reference)
             }
-            Err(error) => {
-                tracing::debug!(adapter = %source.adapter_id, %error, "Native import will use fresh context");
-                None
-            }
+            None => (format!("mh-upload:{native_id}"), None),
         };
         Some(mh_store::native_import::ImportHistory {
             adapter_id: source.adapter_id,

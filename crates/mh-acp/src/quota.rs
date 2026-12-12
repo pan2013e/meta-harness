@@ -39,6 +39,8 @@ pub struct AdapterProbeStatus {
     pub resolved_command: Option<String>,
     pub auth_detected: bool,
     #[serde(default)]
+    pub profile_signed_in: bool,
+    #[serde(default)]
     pub auth_required: bool,
     pub auth_hint: String,
     pub strengths: Vec<String>,
@@ -989,7 +991,6 @@ async fn probe_google_live(
             let week = limiting(10_080);
             return (
                 LiveProbeOutcome {
-                    plan_label: Some("Google Account".into()),
                     window_5h_remaining_pct: five.map(|window| window.remaining_pct),
                     window_5h_resets_at: five.and_then(|window| window.resets_at),
                     weekly_remaining_pct: week.map(|window| window.remaining_pct),
@@ -1073,20 +1074,16 @@ async fn probe_google_live(
 
     let harness = executable.as_ref().map(|_| false);
 
-    let (plan, note) = if harness.is_some_and(|agy| has_google_cli_auth(profile, agy)) {
-        (
-            Some("Google Account".into()),
-            "Credentials detected · no public OAuth quota percentage",
-        )
+    let note = if harness.is_some_and(|agy| has_google_cli_auth(profile, agy)) {
+        "Credentials detected · no public OAuth quota percentage"
     } else if harness.is_some() {
-        (None, "CLI found · local sign-in status unavailable")
+        "CLI found · local sign-in status unavailable"
     } else {
-        (None, "CLI (`agy` / `gemini`) not installed")
+        "CLI (`agy` / `gemini`) not installed"
     };
 
     (
         LiveProbeOutcome {
-            plan_label: plan,
             status_note: Some(note.into()),
             source: Some(QuotaSource::Unavailable),
             ..Default::default()
@@ -1124,12 +1121,13 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
         let command = resolve_adapter_command(cfg);
         let agy = command.as_ref().is_ok_and(|(command, _)| is_agy(command));
         let profile = cfg.profile_dir.as_deref();
-        let (auth_detected, auth_hint) = match cfg.quota_provider.as_str() {
+        let (auth_detected, profile_signed_in, auth_hint) = match cfg.quota_provider.as_str() {
             "codex_local" => {
                 let has_oauth = codex_credentials_present(profile);
                 let has_key = codex_api_key_present();
                 (
                     has_oauth || has_key,
+                    has_oauth,
                     if has_oauth || has_key {
                         "Codex credentials detected"
                     } else {
@@ -1147,6 +1145,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                     .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
                 (
                     has_creds || has_key,
+                    has_creds,
                     if has_creds || has_key {
                         "Claude credentials detected"
                     } else {
@@ -1167,9 +1166,9 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                     }
                     _ => "CLI sign-in status unavailable",
                 };
-                (signed_in || has_key, hint)
+                (signed_in || has_key, signed_in, hint)
             }
-            _ => (true, "Custom ACP adapter"),
+            _ => (true, false, "Custom ACP adapter"),
         };
         let (resolved, auth_hint) = match command {
             Ok((command, _)) => (Some(command), auth_hint.into()),
@@ -1182,6 +1181,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
             installed: resolved.is_some(),
             resolved_command: resolved,
             auth_detected,
+            profile_signed_in,
             auth_required: !auth_detected
                 && matches!(cfg.quota_provider.as_str(), "codex_local" | "claude_local"),
             auth_hint,

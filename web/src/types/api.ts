@@ -334,7 +334,7 @@ export interface HarnessCliVersion {
 }
 
 export interface HarnessOperation {
-  kind: "sign_in" | "upgrade" | "upgrade_wrapper";
+  kind: "sign_in" | "sign_out" | "upgrade" | "upgrade_wrapper";
   status: "running" | "completed" | "failed";
   output: string;
   accepts_input: boolean;
@@ -436,6 +436,7 @@ export interface MessageOptions {
   effort?: string | null;
   recipient_overrides?: Record<string, ModelSelection>;
   images?: ChatImageInput[];
+  onUploadProgress?: (percent: number) => void;
 }
 
 export interface ChatImageInput {
@@ -529,6 +530,7 @@ export interface AdapterProbeStatus {
   installed: boolean;
   resolved_command: string | null;
   auth_detected: boolean;
+  profile_signed_in?: boolean;
   auth_required?: boolean;
   auth_hint: string;
   strengths: string[];

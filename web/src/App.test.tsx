@@ -1114,6 +1114,7 @@ describe("Chat approvals and image inputs", () => {
     fireEvent.click(send);
     await waitFor(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(command, {
       images: [{ data: "iVBORw==", mime_type: "image/png" }],
+      onUploadProgress: expect.any(Function),
     }));
     expect(serializeMentionDom(editor)).toBe(command);
     expect(screen.getByRole("img", { name: file.name })).toBeTruthy();
@@ -1171,6 +1172,7 @@ describe("Chat approvals and image inputs", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith("", {
       images: [{ mime_type: "image/png", data: "iVBORw==" }],
+      onUploadProgress: expect.any(Function),
     }));
     await waitFor(() => expect(screen.queryByRole("img", { name: "clipboard.png" })).toBeNull());
   });
@@ -2055,7 +2057,7 @@ describe("UI primitives", () => {
     vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.15.0", commit: null, release_build: true });
     render(<SettingsDialog onClose={() => {}} />);
     await screen.findByText("Version 0.15.0");
-    expect(screen.getByRole("link", { name: "Update the container image" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "Container update guide" }).getAttribute("href"))
       .toMatch(/REMOTE\.md#update-a-deployment$/);
     fireEvent.click(screen.getByRole("button", { name: "Check for image update" }));
     await screen.findByText("node scripts/update-container.mjs 1.2.3");
@@ -3455,12 +3457,12 @@ describe("UI primitives", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Advanced\b/ }));
 
     await waitFor(() => {
-      expect(screen.getByText("5.06 MB")).toBeTruthy();
+      expect(screen.getByText("5.06 MiB")).toBeTruthy();
       expect(screen.getByText("Archived sessions (2)")).toBeTruthy();
       expect(screen.getByText("Git Blob Cache")).toBeTruthy();
-      expect(screen.getByText("128.0 KB")).toBeTruthy();
+      expect(screen.getByText("128.0 KiB")).toBeTruthy();
       expect(screen.getByText("Recovered workspaces")).toBeTruthy();
-      expect(screen.getByText("64.0 KB")).toBeTruthy();
+      expect(screen.getByText("64.0 KiB")).toBeTruthy();
       expect(screen.getByText(/Storage totals may omit database backups or workspace recovery files/)).toBeTruthy();
     });
 

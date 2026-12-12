@@ -13,7 +13,7 @@ export interface ComposerDraft {
   images: Array<{ file: File; url: string }>;
   modelOverrides: Record<string, ModelSelection>;
   sending: boolean;
-  pending?: { id: string; content: string; imageCount: number; preparing: boolean };
+  pending?: { id: string; content: string; imageCount: number; preparing: boolean; uploadProgress?: number };
   retry?: { id: string; content: string; overrides: string; imageUrls: string[] };
 }
 

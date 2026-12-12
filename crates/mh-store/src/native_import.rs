@@ -49,7 +49,11 @@ impl ImportHistory {
                 "system",
                 "system",
                 "system_notice",
-                "The harness could not fork the native conversation. The source member will start a fresh conversation with the imported transcript.",
+                if self.source_reference.starts_with("mh-upload:") {
+                    "The source member will start a fresh conversation with the uploaded transcript."
+                } else {
+                    "The harness could not fork the native conversation. The source member will start a fresh conversation with the imported transcript."
+                },
                 None,
                 now_millis(),
             )?;

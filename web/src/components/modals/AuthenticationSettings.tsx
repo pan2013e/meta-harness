@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { useEffect, useState } from "react";
 import { Fingerprint, Trash2 } from "lucide-react";
@@ -61,8 +62,8 @@ export function AuthenticationSettings() {
 
   return <div className="space-y-4">
     <section className="settings-card space-y-3">
-      <h2 className="settings-heading">Passkeys</h2>
-      {!passkeyOrigin() ? <p className="text-sm text-ink-muted">Open your remote HTTPS hostname to manage its passkeys.</p> : error ? <p role="alert" className="text-sm">{error} <button className="settings-button" onClick={() => refresh(v => v + 1)}>Retry</button></p>
+      <h3 className="settings-heading">Passkeys</h3>
+      {!passkeyOrigin() ? <p className="text-sm text-ink-muted">Open your remote HTTPS hostname to manage its passkeys.</p> : error ? <p role="alert" className="text-sm">{error} <Button size="sm" onClick={() => refresh(v => v + 1)}>Retry</Button></p>
         : loading ? <LoadingRows label="Loading passkeys" rows={2} />
         : !keys.length && <p className="text-sm text-ink-muted">No passkeys registered for this address.</p>}
       {keys.map(key => <div key={key.id} className="space-y-3 border-t border-line pt-3">
@@ -75,44 +76,44 @@ export function AuthenticationSettings() {
             <p className="text-xs text-ink-muted">{key.last_used_at ? "Last used " + new Date(key.last_used_at * 1000).toLocaleDateString()
               : key.created_at ? "Added " + new Date(key.created_at * 1000).toLocaleDateString() : "Previously registered"}</p>
           </div>
-          <button type="button" disabled={busy} className="settings-button" aria-label={"Remove " + keyName(key)}
-            onClick={() => { setToken(""); setRemoving(key); }}><Trash2 className="h-4 w-4" />Remove</button>
+          <Button size="sm" icon={Trash2} disabled={busy} aria-label={"Remove " + keyName(key)}
+            onClick={() => { setToken(""); setRemoving(key); }}>Remove</Button>
         </div>
         {removing?.id === key.id && <div className="space-y-2 rounded-lg bg-inset p-3">
           <p className="text-sm">Verify your identity to remove {keyName(key)}.</p>
-          {capable && <button className="settings-button" disabled={busy} onClick={() => void run(() => remove(key))}>Verify with a passkey</button>}
+          {capable && <Button size="sm" disabled={busy} onClick={() => void run(() => remove(key))}>Verify with a passkey</Button>}
           <AdvancedSettings label="Use pairing token instead">
           <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); void run(() => remove(key, token.trim())); }}>
-            <input className="min-w-0 flex-1 rounded-md border border-line bg-panel px-2 py-1 text-sm" type="password" autoComplete="off"
+            <input className="mh-input w-auto flex-1" type="password" autoComplete="off"
               placeholder="Pairing token" aria-label="Pairing token for removal" value={token} onChange={e => setToken(e.target.value)} />
-            <button className="settings-button" disabled={busy || !token.trim()}>Remove with token</button>
-            <button type="button" className="settings-button" disabled={busy} onClick={() => { setRemoving(null); setToken(""); }}>Cancel</button>
+            <Button size="sm" type="submit" disabled={busy || !token.trim()}>Remove with token</Button>
+            <Button size="sm" disabled={busy} onClick={() => { setRemoving(null); setToken(""); }}>Cancel</Button>
           </form>
           </AdvancedSettings>
         </div>}
       </div>)}
       {capable && !verifyEnrollment && <form className="flex flex-wrap gap-2 border-t border-line pt-3" onSubmit={e => { e.preventDefault(); void run(enroll); }}>
         <input aria-label="New passkey name" placeholder="Passkey name (optional)" maxLength={64} value={name} onChange={e => setName(e.target.value)}
-          className="min-w-0 flex-1 rounded-md border border-line bg-inset px-2 py-1 text-sm" />
-        <button className="settings-button" disabled={busy}>Add passkey</button>
+          className="mh-input w-auto flex-1" />
+        <Button variant="primary" size="sm" type="submit" disabled={busy}>Add passkey</Button>
       </form>}
       {verifyEnrollment && <div className="space-y-2 rounded-lg bg-inset p-3">
         <p className="text-sm">Verify this login before adding a passkey.</p>
-        {capable && keys.length > 0 && <button className="settings-button" disabled={busy}
-          onClick={() => void run(() => verify())}>Verify with an existing passkey</button>}
+        {capable && keys.length > 0 && <Button size="sm" disabled={busy}
+          onClick={() => void run(() => verify())}>Verify with an existing passkey</Button>}
         <AdvancedSettings label="Use pairing token instead">
         <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); void run(() => verify(enrollmentToken.trim())); }}>
           <input type="password" autoComplete="off" aria-label="Pairing token for enrollment" placeholder="Pairing token"
-            className="min-w-0 flex-1 rounded-md border border-line bg-panel px-2 py-1 text-sm"
+            className="mh-input w-auto flex-1"
             value={enrollmentToken} onChange={e => setEnrollmentToken(e.target.value)} />
-          <button className="settings-button" disabled={busy || !enrollmentToken.trim()}>Verify with token</button>
-          <button type="button" className="settings-button" disabled={busy} onClick={() => { setVerifyEnrollment(false); setEnrollmentToken(""); }}>Cancel</button>
+          <Button size="sm" type="submit" disabled={busy || !enrollmentToken.trim()}>Verify with token</Button>
+          <Button size="sm" disabled={busy} onClick={() => { setVerifyEnrollment(false); setEnrollmentToken(""); }}>Cancel</Button>
         </form>
         </AdvancedSettings>
       </div>}
     </section>
     <DeviceSessions />
-    <button type="button" className="settings-button" disabled={busy}
-      onClick={() => void run(async () => { await api.logout(); window.location.reload(); })}>Log out</button>
+    <Button size="sm" disabled={busy}
+      onClick={() => void run(async () => { await api.logout(); window.location.reload(); })}>Log out</Button>
   </div>;
 }

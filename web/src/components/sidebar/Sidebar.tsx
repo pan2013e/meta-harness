@@ -168,9 +168,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       tone: "danger",
     });
     if (!approved) return;
-    void deleteSessionById(id).catch((error: unknown) => {
-      setError(`Could not delete “${title}”. ${error instanceof Error ? error.message : String(error)}`);
-    });
+    try {
+      await deleteSessionById(id);
+      notifyInApp(`Deleted “${title}”.`, "success");
+    } catch (error) {
+      notifyInApp(`Could not delete “${title}”. ${error instanceof Error ? error.message : String(error)}`, "error");
+    }
   };
 
   if (!drawer && sidebarCollapsed) {
@@ -405,7 +408,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
               type="button"
               key={id}
               aria-pressed={sidebarTab === id}
-              className={`-mb-px flex-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors ${
+              className={`-mb-px flex-1 rounded-none border-b-2 px-2 py-2 text-xs font-medium transition-colors pointer-coarse:min-h-11 ${
                 sidebarTab === id
                   ? "border-brand text-ink"
                   : "border-transparent text-ink-muted hover:text-ink-soft"

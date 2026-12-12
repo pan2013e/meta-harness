@@ -84,6 +84,8 @@ test("keeps Sketchboard titles and arrows attached at overview zoom", async ({ p
   });
   const source = await visibleBounds(card);
   const target = await visibleBounds(note);
+  expect(Math.abs(source.width / source.height - 1)).toBeLessThan(0.01);
+  expect(Math.abs(target.width / target.height - 320 / 270)).toBeLessThan(0.01);
   expect(Math.abs(start - (source.y + source.height))).toBeLessThan(1);
   expect(Math.abs(end - target.y)).toBeLessThan(1);
 

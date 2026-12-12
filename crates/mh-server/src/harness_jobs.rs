@@ -14,8 +14,8 @@ use axum::{
 use mh_acp::{
     ProcessTreeGuard,
     maintenance::{
-        CodexLoginMode, cli_login_command, cli_upgrade_command, cli_version, installed_cli_version,
-        wrapper_upgrade_command,
+        CodexLoginMode, cli_login_command, cli_logout_command, cli_upgrade_command, cli_version,
+        installed_cli_version, wrapper_upgrade_command,
     },
     platform::prepare_isolated_command,
 };
@@ -38,6 +38,7 @@ const MAX_OUTPUT_CHARS: usize = 8_000;
 #[serde(rename_all = "snake_case")]
 enum Operation {
     SignIn,
+    SignOut,
     Upgrade,
     UpgradeWrapper,
 }
@@ -283,7 +284,9 @@ pub async fn start(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<StartOperation>,
 ) -> ApiResult<Value> {
-    if state.auth.workspace_root.is_some() && request.kind != Operation::SignIn {
+    if state.auth.workspace_root.is_some()
+        && matches!(request.kind, Operation::Upgrade | Operation::UpgradeWrapper)
+    {
         return Err(error(
             StatusCode::FORBIDDEN,
             "Upgrade this harness by replacing the Docker image on the host.",
@@ -313,6 +316,9 @@ pub async fn start(
     let mut activated = None;
     let adapter_env = mh_acp::adapter_network_and_identity_env(&adapter);
     let command = match request.kind {
+        Operation::SignOut => cli_logout_command(&adapter)
+            .await
+            .map_err(|cause| error(StatusCode::BAD_REQUEST, cause.to_string()))?,
         Operation::SignIn => {
             if state.auth.workspace_root.is_some() || adapter.profile_dir.is_none() {
                 let profile =
@@ -584,7 +590,7 @@ async fn run_operation(
                 .await
                 .map_err(|cause| cause.to_string())?;
             activate_profile(&state, &id, Some(path)).await;
-        } else if kind == Operation::SignIn {
+        } else if matches!(kind, Operation::SignIn | Operation::SignOut) {
             let current = state
                 .switch
                 .config
@@ -608,11 +614,12 @@ async fn run_operation(
         let summary = match result {
             Ok(()) => {
                 job.snapshot.status = "completed";
-                if kind == Operation::SignIn {
-                    "Sign-in completed.".into()
-                } else {
-                    "Upgrade command completed.".into()
+                match kind {
+                    Operation::SignIn => "Sign-in completed.",
+                    Operation::SignOut => "Sign-out completed.",
+                    Operation::Upgrade | Operation::UpgradeWrapper => "Upgrade command completed.",
                 }
+                .into()
             }
             Err(message) => {
                 job.snapshot.status = "failed";

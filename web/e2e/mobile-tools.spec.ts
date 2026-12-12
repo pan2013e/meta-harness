@@ -197,7 +197,15 @@ test("switches orchestrator from the workspace header", async ({ page, workspace
   const header = page.getByRole("banner");
   const actions = header.getByRole("button", { name: "Workspace actions" });
   if (await actions.isVisible()) await actions.click();
-  await header.getByRole("button", { name: "Orchestrator @codex", exact: true }).click();
+  const picker = header.getByRole("button", { name: "Orchestrator @codex", exact: true });
+  const menu = page.getByRole("menu", { name: "Choose orchestrator" });
+  const toggle = () => hasTouch ? picker.tap() : picker.click();
+  await toggle();
+  await expect(menu).toBeVisible();
+  await toggle();
+  await expect(menu).toBeHidden();
+  await expect(picker).toHaveAttribute("aria-expanded", "false");
+  await toggle();
   await page.getByRole("menuitem", { name: "@claude", exact: true }).click();
   await expect(header.getByRole("button", { name: "Orchestrator @claude", exact: true })).toBeVisible();
 });

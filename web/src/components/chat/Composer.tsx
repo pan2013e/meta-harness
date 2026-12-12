@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { SideChatAgentContext } from "./sideChatContext";
 import { api } from "../../api/client";
+import { notifyInApp } from "../../inAppNotifications";
 import { updateAndReloadSession } from "../../store/sessionSlice";
 import { composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides, useAppStore } from "../../store/useAppStore";
 import type {
@@ -811,9 +812,12 @@ export const Composer = memo(function Composer({
       checkSendTarget();
       await sendMessage(outgoing, files.length ? {
         ...opts,
+        onUploadProgress: (percent) => updateComposerDraft(draftKey, ({ pending }) =>
+          pending?.id === id ? { pending: { ...pending, uploadProgress: percent } } : {}),
         ...(imageAttachments.length ? { images: imageAttachments.map(({ mime_type, data }) => ({ mime_type, data })) } : {}),
         ...(otherAttachments.length ? { attachments: otherAttachments } : {}),
       } : opts);
+      if (files.length) notifyInApp(files.length === 1 ? "Attachment uploaded." : `${files.length} attachments uploaded.`, "success");
       clearSentQuotes();
       for (const { url } of images) URL.revokeObjectURL(url);
       updateComposerDraft(draftKey, (draft) => ({ retry: undefined, images: draft.images.filter((image) => !images.includes(image)) }));

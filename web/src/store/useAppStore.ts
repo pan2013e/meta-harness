@@ -1053,6 +1053,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       const { project } = githubRepository
         ? await api.cloneProject(source, destination, signal, githubRepository)
         : await api.cloneProject(source, destination, signal);
+      notifyInApp(`Cloned “${project.name}”.`, "success");
       await openAddedProject(project, signal);
     },
 

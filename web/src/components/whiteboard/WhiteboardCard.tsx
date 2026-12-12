@@ -40,7 +40,7 @@ import { contextMenuLocation, useContextMenu, type MenuLocation } from "../commo
 import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { Checkbox, Select } from "../common/FormControls";
-import { overviewCardHeight, OVERVIEW_ZOOM } from "./overviewGeometry";
+import { OVERVIEW_ZOOM } from "./overviewGeometry";
 
 export type PortSide = "top" | "right" | "bottom" | "left";
 
@@ -234,7 +234,7 @@ export function WhiteboardCard({
   const effectiveZoom = Math.max(0.25, zoom);
   const actionSize = Math.ceil(24 / Math.min(1, effectiveZoom));
   const overview = zoom < OVERVIEW_ZOOM && !editing && !isGroup;
-  const height = overview ? overviewCardHeight(node, effectiveZoom) : expanded ? Math.max(800, node.h) : node.h;
+  const height = !overview && expanded ? Math.max(800, node.h) : node.h;
   const heightOverride = height === node.h ? null : height;
   const statusLabel = planTask
     ? (planTask.status === "pending" ? "Queued" : planTask.status.replace(/^./, first => first.toUpperCase()))
@@ -478,18 +478,27 @@ export function WhiteboardCard({
       {/* Card Body */}
       <div
         data-wb-scrollable="true"
-        className={`min-h-0 flex-1 px-3 text-xs ${overview ? "flex items-center gap-2 overflow-hidden" : "overflow-y-auto py-2"} ${isGroup ? "pointer-events-none" : ""}`}
+        className={`min-h-0 flex-1 px-3 text-xs ${overview ? "flex flex-col gap-2 overflow-hidden py-3" : "overflow-y-auto py-2"} ${isGroup ? "pointer-events-none" : ""}`}
       >
         {overview ? (
           <>
-            {statusLabel && (
-              <span className={`shrink-0 rounded-control border px-1.5 py-0.5 text-[calc(var(--text-2xs)*var(--overview-text-scale))] font-medium leading-none ${node.status ? STATUS_META[node.status].badge : "border-line text-ink-soft"}`}>
-                {statusLabel}
-              </span>
+            {(statusLabel || checklist.length > 0) && (
+              <div className="flex items-center gap-2">
+                {statusLabel && (
+                  <span className={`shrink-0 rounded-control border px-1.5 py-0.5 text-[calc(var(--text-2xs)*var(--overview-text-scale))] font-medium leading-none ${node.status ? STATUS_META[node.status].badge : "border-line text-ink-soft"}`}>
+                    {statusLabel}
+                  </span>
+                )}
+                {checklist.length > 0 && (
+                  <progress className="h-2 min-w-0 flex-1 accent-brand" aria-label="Checklist progress" max={checklist.length} value={doneCount} />
+                )}
+              </div>
             )}
-            {checklist.length > 0 && (
-              <progress className="h-2 min-w-0 flex-1 accent-brand" aria-label="Checklist progress" max={checklist.length} value={doneCount} />
-            )}
+            <div aria-hidden="true" className="flex min-h-10 flex-1 flex-col justify-evenly gap-2">
+              <div className="h-2 w-4/5 rounded-full bg-line" />
+              <div className="h-2 w-3/5 rounded-full bg-line" />
+              <div className="h-2 w-2/3 rounded-full bg-line" />
+            </div>
           </>
         ) : editing && node.kind !== "mermaid" ? (
           <div className="flex h-full flex-col gap-2">

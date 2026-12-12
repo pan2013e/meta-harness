@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- Import Codex, Claude Code, and Antigravity JSONL trajectories as transcript copies. Hide internal harness sessions from local import.
+- Switch signed-in harness accounts from Settings and sign out of supported CLI profiles after confirmation.
+
+### Fixed
+
+- Keep Sketchboard cards and arrows proportional when zoomed out.
+- Close the orchestrator menu when its trigger is tapped again. Align the mobile Settings header and make composer actions easier to tap.
+- Report upload progress and show completion feedback for long workspace actions.
+
 ## 2.7.0
 
 ### Added

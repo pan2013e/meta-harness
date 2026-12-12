@@ -35,7 +35,7 @@ import type {
 import { WhiteboardCard, type PortSide } from "./WhiteboardCard";
 import { sketchboardTitle } from "../../sketchboardLinks";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
-import { EDGE_LABEL_ZOOM, OVERVIEW_ZOOM, overviewCardHeight } from "./overviewGeometry";
+import { EDGE_LABEL_ZOOM } from "./overviewGeometry";
 
 const GRID = 16;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
@@ -304,11 +304,7 @@ export function WhiteboardCanvas({
       1.2
     );
     const cx = (minX + maxX) / 2;
-    // At overview zoom, use the same collapsed geometry as the cards and edge anchors.
-    const visibleBottom = nextZoom < OVERVIEW_ZOOM
-      ? Math.max(...targetNodes.map(node => node.y + overviewCardHeight(node, nextZoom)))
-      : maxY;
-    const cy = (minY + visibleBottom) / 2;
+    const cy = (minY + maxY) / 2;
     setCamera({
       zoom: nextZoom,
       pan: { x: rect.width / 2 - cx * nextZoom, y: rect.height / 2 - cy * nextZoom },

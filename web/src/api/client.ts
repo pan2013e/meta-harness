@@ -170,6 +170,31 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+function postWithUploadProgress<T>(
+  path: string, body: string | Blob, onProgress: (percent: number) => void, tooLarge: string,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.responseType = "json";
+    xhr.setRequestHeader("Content-Type", typeof body === "string" ? "application/json" : "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total) onProgress(Math.floor(event.loaded * 100 / event.total));
+    };
+    xhr.upload.onload = () => onProgress(100);
+    xhr.onerror = () => reject(new ApiError("The upload connection failed.", 0));
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+        resolve(xhr.response as T);
+      } else {
+        const response = xhr.response as { error?: string } | null;
+        reject(new ApiError(response?.error ?? (xhr.status === 413 ? tooLarge : "Could not complete the upload."), xhr.status));
+      }
+    };
+    xhr.send(body);
+  });
+}
+
 function encodeFilePath(relPath: string): string {
   return relPath
     .replace(/\\/g, "/")
@@ -437,6 +462,12 @@ export const api = {
     apiFetch<{ session: Session; members: SessionMember[] }>("/api/import/sessions", {
       method: "POST", body: JSON.stringify(input),
     }),
+  uploadNativeSession: (file: File, projectId: string, onProgress: (percent: number) => void) => {
+    const target = projectId ? `?${new URLSearchParams({ project_id: projectId })}` : "";
+    return postWithUploadProgress<{ session: Session; members: SessionMember[] }>(
+      `/api/import/sessions/upload${target}`, file, onProgress, "The trajectory exceeds the 64 MiB upload limit.",
+    );
+  },
   exportSession: async (sessionId: string, format: "json" | "markdown") => {
     const response = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`);
     if (!response.ok) throw new ApiError(`Export failed (${response.status})`, response.status);
@@ -898,12 +929,9 @@ export const api = {
     sessionId: string,
     content: string,
     opts?: MessageOptions
-  ) =>
-    apiFetch<{ message: ChatMessage }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-      {
-        method: "POST",
-        body: JSON.stringify({
+  ) => {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/messages`;
+    const body = JSON.stringify({
           content,
           client_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           ...(opts?.model ? { model: opts.model } : {}),
@@ -912,9 +940,11 @@ export const api = {
           ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
           ...(opts?.images?.length ? { images: opts.images } : {}),
           ...(opts?.client_message_id ? { client_message_id: opts.client_message_id } : {}),
-        }),
-      }
-    ),
+    });
+    return opts?.onUploadProgress
+      ? postWithUploadProgress<{ message: ChatMessage }>(path, body, opts.onUploadProgress, "The message exceeds the upload limit.")
+      : apiFetch<{ message: ChatMessage }>(path, { method: "POST", body });
+  },
   cancelSession: (sessionId: string, handle?: string) =>
     apiFetch<{ cancelled: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,

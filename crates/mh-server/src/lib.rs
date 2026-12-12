@@ -132,6 +132,12 @@ pub fn build_router(state: AppState) -> Router {
             get(native_import::preview),
         )
         .route(
+            "/api/import/sessions/upload",
+            post(native_import::import_upload).layer(axum::extract::DefaultBodyLimit::max(
+                mh_acp::native_import::MAX_TRANSCRIPT_BYTES,
+            )),
+        )
+        .route(
             "/api/sessions/{id}/diff/file",
             get(routes::get_file_diff_handler),
         )

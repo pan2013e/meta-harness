@@ -229,6 +229,35 @@ pub async fn cli_login_command(
     Ok(process)
 }
 
+pub async fn cli_logout_command(adapter: &AdapterConfig) -> Result<Command, AcpError> {
+    let unavailable = || {
+        AcpError::InvalidProfile(
+            "This installed launcher has no supported profile sign-out command.".into(),
+        )
+    };
+    let kind = kind(adapter).ok_or_else(unavailable)?;
+    let (mut args, cli, variable) = match kind {
+        CliKind::Codex => (vec!["logout".into()], "codex", "CODEX_HOME"),
+        CliKind::Claude => (
+            vec!["auth".into(), "logout".into()],
+            "claude",
+            "CLAUDE_CONFIG_DIR",
+        ),
+        CliKind::Agy | CliKind::Gemini => return Err(unavailable()),
+    };
+    let mut process = adapter_binary(adapter, kind).ok_or_else(unavailable)?;
+    let mut env = adapter
+        .extra_env
+        .get(variable)
+        .filter(|path| !path.trim().is_empty())
+        .map(|path| (variable.to_owned(), path.clone()))
+        .into_iter()
+        .collect::<Vec<_>>();
+    apply_profile(adapter, cli, &mut args, &mut env).await?;
+    process.args(args).envs(env).stdin(Stdio::null());
+    Ok(process)
+}
+
 #[derive(Serialize)]
 pub struct WrapperVersion {
     pub installed: Option<String>,

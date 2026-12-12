@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use mh_core::{MessageKind, ProjectKind, Session};
+use mh_core::{MessageKind, Project, ProjectKind, Session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -55,8 +55,7 @@ struct Chat {
     active: bool,
     failed_check: bool,
     recovery: Option<MessageTarget>,
-    latest_message_seq: i64,
-    updated_at: i64,
+    result_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -75,165 +74,271 @@ fn storage_error(error: mh_store::StoreError) -> (StatusCode, Json<serde_json::V
     err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-async fn requests(
-    state: &AppState,
-    session: &Session,
-) -> Result<Vec<Request>, mh_store::StoreError> {
-    let store = &state.switch.store;
-    let live = state.switch.list_pending_permissions(&session.id).await;
-    let permission_ids: Vec<_> = live.iter().map(|entry| entry.request_id.as_str()).collect();
-    let mut rows = store.inbox_cards(&session.id, &permission_ids)?;
-    state
-        .switch
-        .mark_inactive_questions(&session.id, &mut rows)
-        .await;
-    let mut cards = rows
-        .into_iter()
-        .filter_map(|row| {
-            let (kind, id) = match row.kind {
-                MessageKind::PermissionCard => {
-                    let id = row.metadata["request_id"].as_str()?;
-                    (RequestKind::Permission, id)
-                }
-                MessageKind::UserQuestion if row.metadata["question_state"] == "pending" => {
-                    (RequestKind::Question, row.id.as_str())
-                }
-                MessageKind::DispatchCard => {
-                    (RequestKind::Dispatch, row.metadata["dispatch_id"].as_str()?)
-                }
-                _ => return None,
-            };
-            Some(Request {
-                id: id.to_owned(),
-                kind,
-                title: row.content.chars().take(240).collect(),
-                actor: Some(row.sender_id),
-                created_at: row.created_at,
-                message: Some(MessageTarget {
-                    id: row.id,
-                    seq: row.seq,
-                }),
-                read: false,
-                snoozed_until: None,
-            })
-        })
-        .collect::<Vec<_>>();
+const RECENT_RESULTS_LIMIT: usize = 10;
+const RECENT_RESULTS_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
-    if let Some(runtime) = state.switch.get_runtime(&session.id).await {
-        for chain in runtime
-            .chains
-            .lock()
-            .await
-            .values()
-            .filter(|chain| chain.has_paused_work())
-        {
-            cards.push(Request {
-                id: handoff_id(chain),
-                kind: RequestKind::Handoff,
-                title: "Continue paused agent work".into(),
-                actor: None,
-                created_at: session.updated_at,
-                message: chain
-                    .paused_handoff()
-                    .map(|(id, seq)| MessageTarget { id, seq }),
-                read: false,
-                snoozed_until: None,
-            });
-        }
+type RouteError = (StatusCode, Json<serde_json::Value>);
+
+fn blocking_error(error: tokio::task::JoinError) -> RouteError {
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
+#[derive(Default)]
+struct LiveRequests {
+    permission_ids: Vec<String>,
+    question_ids: HashSet<String>,
+    handoffs: Vec<Request>,
+    active: bool,
+}
+
+async fn live_requests(state: &AppState, session_id: &str) -> LiveRequests {
+    let Some(runtime) = state.switch.get_runtime(session_id).await else {
+        return LiveRequests::default();
+    };
+    let active = runtime.active_turn_count().await > 0;
+    let permission_ids = runtime
+        .pending_permissions
+        .lock()
+        .await
+        .keys()
+        .cloned()
+        .collect();
+    let question_ids = runtime.pending_question_ids().await;
+    let handoffs = runtime
+        .chains
+        .lock()
+        .await
+        .values()
+        .filter(|chain| chain.has_paused_work())
+        .map(|chain| Request {
+            id: handoff_id(chain),
+            kind: RequestKind::Handoff,
+            title: "Continue paused agent work".into(),
+            actor: None,
+            created_at: chain.paused_handoff_created_at().unwrap_or_default(),
+            message: chain
+                .paused_handoff()
+                .map(|(id, seq)| MessageTarget { id, seq }),
+            read: false,
+            snoozed_until: None,
+        })
+        .collect();
+    LiveRequests {
+        permission_ids,
+        question_ids,
+        handoffs,
+        active,
     }
-    let marks = store.inbox_marks(&session.id)?;
-    let now = chrono::Utc::now().timestamp_millis();
-    for card in &mut cards {
-        if let Some((read, snoozed_until)) = marks.get(&card.id) {
-            card.read = *read;
-            card.snoozed_until = snoozed_until.filter(|until| *until > now);
-        }
+}
+
+fn load_requests(
+    store: &mh_store::Store,
+    session_id: &str,
+    live: LiveRequests,
+    has_dispatch: bool,
+) -> Result<Vec<Request>, mh_store::StoreError> {
+    let should_load_cards =
+        has_dispatch || !live.permission_ids.is_empty() || !live.question_ids.is_empty();
+    let mut requests = live.handoffs;
+    if should_load_cards {
+        let permission_ids: Vec<_> = live.permission_ids.iter().map(String::as_str).collect();
+        let rows = store.inbox_cards(session_id, &permission_ids)?;
+        let cards = rows
+            .into_iter()
+            .filter_map(|row| {
+                let (kind, id) = match row.kind {
+                    MessageKind::PermissionCard => {
+                        let id = row.metadata["request_id"].as_str()?;
+                        (RequestKind::Permission, id)
+                    }
+                    MessageKind::UserQuestion if live.question_ids.contains(&row.id) => {
+                        (RequestKind::Question, row.id.as_str())
+                    }
+                    MessageKind::DispatchCard => {
+                        (RequestKind::Dispatch, row.metadata["dispatch_id"].as_str()?)
+                    }
+                    _ => return None,
+                };
+                Some(Request {
+                    id: id.to_owned(),
+                    kind,
+                    title: row.content.chars().take(240).collect(),
+                    actor: Some(row.sender_id),
+                    created_at: row.created_at,
+                    message: Some(MessageTarget {
+                        id: row.id,
+                        seq: row.seq,
+                    }),
+                    read: false,
+                    snoozed_until: None,
+                })
+            })
+            .collect::<Vec<_>>();
+        requests.extend(cards);
     }
-    cards.sort_unstable_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-    Ok(cards)
+    if !requests.is_empty() {
+        let marks = store.inbox_marks(session_id)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        for request in &mut requests {
+            if let Some((read, snoozed_until)) = marks.get(&request.id) {
+                request.read = *read;
+                request.snoozed_until = snoozed_until.filter(|until| *until > now);
+            }
+        }
+        requests.sort_unstable_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    }
+    Ok(requests)
+}
+
+struct InboxCatalog {
+    projects: HashMap<String, Project>,
+    unavailable_projects: Vec<ProjectName>,
+    sessions: Vec<Session>,
+    recoveries: HashMap<String, (String, i64)>,
+    result_times: HashMap<String, i64>,
+    dispatch_sessions: HashSet<String>,
+}
+
+impl InboxCatalog {
+    fn load(state: &AppState) -> Result<Self, RouteError> {
+        let mut projects = HashMap::new();
+        let mut unavailable_projects = Vec::new();
+        for project in visible_projects(state, true)? {
+            if project.kind == ProjectKind::Local
+                && !std::path::Path::new(&project.root_path).is_dir()
+            {
+                unavailable_projects.push(ProjectName {
+                    id: project.id,
+                    name: project.name,
+                });
+            } else {
+                projects.insert(project.id.clone(), project);
+            }
+        }
+        unavailable_projects.sort_unstable_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        let store = &state.switch.store;
+        Ok(Self {
+            projects,
+            unavailable_projects,
+            sessions: store.list_all_sessions(false).map_err(storage_error)?,
+            recoveries: store.inbox_recoveries().map_err(storage_error)?,
+            result_times: store
+                .inbox_recent_results(
+                    chrono::Utc::now().timestamp_millis() - RECENT_RESULTS_WINDOW_MS,
+                )
+                .map_err(storage_error)?,
+            dispatch_sessions: store.inbox_dispatch_sessions().map_err(storage_error)?,
+        })
+    }
+
+    fn finish(
+        mut self,
+        store: &mh_store::Store,
+        mut live: HashMap<String, LiveRequests>,
+    ) -> Result<Inbox, mh_store::StoreError> {
+        let parents: HashMap<_, _> = self
+            .sessions
+            .iter()
+            .map(|session| (&session.id, &session.title))
+            .collect();
+        let mut chats = Vec::new();
+        let mut results = Vec::new();
+        for session in &self.sessions {
+            let Some(runtime) = live.remove(&session.id) else {
+                continue;
+            };
+            let project = session
+                .project_id
+                .as_ref()
+                .and_then(|id| self.projects.get(id));
+            let parent = session
+                .side_chat_parent_id
+                .as_ref()
+                .and_then(|id| parents.get(id).map(|title| (id.clone(), (*title).clone())));
+            if session.side_chat_parent_id.is_some() && parent.is_none() {
+                continue;
+            }
+            let active = runtime.active;
+            let requests = load_requests(
+                store,
+                &session.id,
+                runtime,
+                self.dispatch_sessions.contains(&session.id),
+            )?;
+            let recovery = self
+                .recoveries
+                .remove(&session.id)
+                .map(|(id, seq)| MessageTarget { id, seq });
+            let failed_check = session
+                .last_check_status
+                .as_ref()
+                .is_some_and(|check| check.status == mh_core::GitCheckOutcome::Failed);
+            if project.is_some_and(|project| !project.in_recents)
+                && requests.is_empty()
+                && recovery.is_none()
+            {
+                continue;
+            }
+            let needs_attention =
+                !requests.is_empty() || recovery.is_some() || failed_check || active;
+            let result_at = self.result_times.remove(&session.id);
+            if !needs_attention && result_at.is_none() {
+                continue;
+            }
+            let chat = Chat {
+                session_id: session.id.clone(),
+                title: session.title.clone(),
+                project_id: session.project_id.clone(),
+                project_name: project
+                    .map_or("Quick Sessions", |project| project.name.as_str())
+                    .to_owned(),
+                parent,
+                requests,
+                active,
+                failed_check,
+                recovery,
+                result_at,
+            };
+            if needs_attention {
+                chats.push(chat);
+            } else {
+                results.push(chat);
+            }
+        }
+        results.sort_unstable_by(|a, b| {
+            b.result_at
+                .cmp(&a.result_at)
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        chats.extend(results.into_iter().take(RECENT_RESULTS_LIMIT));
+        Ok(Inbox {
+            chats,
+            unavailable_projects: self.unavailable_projects,
+        })
+    }
 }
 
 pub(crate) async fn list(State(state): State<AppState>) -> ApiResult<Inbox> {
-    let projects = visible_projects(&state, true)?;
-    let projects: HashMap<_, _> = projects
-        .iter()
-        .map(|project| (&project.id, project))
-        .collect();
-    let store = &state.switch.store;
-    let sessions = store.list_all_sessions(false).map_err(storage_error)?;
-    let sessions_by_id: HashMap<_, _> = sessions
-        .iter()
-        .map(|session| (&session.id, session))
-        .collect();
-    let mut unavailable_projects = HashMap::new();
-    let mut chats = Vec::new();
-    for session in &sessions {
-        let project = match session.project_id.as_ref() {
-            Some(id) => match projects.get(id) {
-                Some(project)
-                    if project.kind == ProjectKind::Local
-                        && !std::path::Path::new(&project.root_path).is_dir() =>
-                {
-                    unavailable_projects
-                        .entry(id.clone())
-                        .or_insert_with(|| ProjectName {
-                            id: id.clone(),
-                            name: project.name.clone(),
-                        });
-                    continue;
-                }
-                Some(project) => Some(*project),
-                None => continue,
-            },
-            None => None,
-        };
-        let parent = session
-            .side_chat_parent_id
+    let catalog_state = state.clone();
+    let catalog = tokio::task::spawn_blocking(move || InboxCatalog::load(&catalog_state))
+        .await
+        .map_err(blocking_error)??;
+    let mut live = HashMap::new();
+    for session in &catalog.sessions {
+        if session
+            .project_id
             .as_ref()
-            .and_then(|id| sessions_by_id.get(id))
-            .map(|parent| (parent.id.clone(), parent.title.clone()));
-        if session.side_chat_parent_id.is_some() && parent.is_none() {
-            continue;
-        }
-        let requests = requests(&state, session).await.map_err(storage_error)?;
-        let recovery = store
-            .inbox_recovery(&session.id)
-            .map_err(storage_error)?
-            .map(|(id, seq)| MessageTarget { id, seq });
-        if project.is_some_and(|project| !project.in_recents)
-            && requests.is_empty()
-            && recovery.is_none()
+            .is_none_or(|id| catalog.projects.contains_key(id))
         {
-            continue;
+            live.insert(session.id.clone(), live_requests(&state, &session.id).await);
         }
-        let activity = state
-            .switch
-            .session_activity(session)
-            .await
-            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        chats.push(Chat {
-            session_id: session.id.clone(),
-            title: session.title.clone(),
-            project_id: session.project_id.clone(),
-            project_name: project
-                .map_or("Quick Sessions", |project| project.name.as_str())
-                .into(),
-            parent,
-            requests,
-            active: activity.active_turn_count != 0,
-            failed_check: session
-                .last_check_status
-                .as_ref()
-                .is_some_and(|check| check.status == mh_core::GitCheckOutcome::Failed),
-            recovery,
-            latest_message_seq: activity.latest_msg_seq,
-            updated_at: session.updated_at,
-        });
     }
-    Ok(Json(Inbox {
-        chats,
-        unavailable_projects: unavailable_projects.into_values().collect(),
-    }))
+    let store = state.switch.store.clone();
+    let inbox = tokio::task::spawn_blocking(move || catalog.finish(&store, live))
+        .await
+        .map_err(blocking_error)?
+        .map_err(storage_error)?;
+    Ok(Json(inbox))
 }
 
 #[derive(Deserialize)]
@@ -249,25 +354,6 @@ pub(crate) async fn mark(
     Path((session_id, request_id)): Path<(String, String)>,
     Json(mark): Json<Mark>,
 ) -> ApiResult<serde_json::Value> {
-    let store = &state.switch.store;
-    let session = store.get_session(&session_id).map_err(storage_error)?;
-    let projects = visible_projects(&state, true)?;
-    if session.archived_at.is_some()
-        || session
-            .project_id
-            .as_ref()
-            .is_some_and(|id| !projects.iter().any(|project| &project.id == id))
-        || !requests(&state, &session)
-            .await
-            .map_err(storage_error)?
-            .iter()
-            .any(|item| item.id == request_id)
-    {
-        return Err(err_resp(
-            StatusCode::CONFLICT,
-            "This request is no longer open.",
-        ));
-    }
     let update = match mark {
         Mark::Read => mh_store::InboxMark::Read,
         Mark::Snooze { minutes } if matches!(minutes, 60 | 240 | 1440) => {
@@ -283,9 +369,36 @@ pub(crate) async fn mark(
         }
         Mark::ClearSnooze => mh_store::InboxMark::Snooze(None),
     };
-    store
-        .mark_inbox_request(&session_id, &request_id, update)
-        .map_err(storage_error)?;
+    let live = live_requests(&state, &session_id).await;
+    let write_state = state.clone();
+    let session = session_id.clone();
+    let request = request_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = &write_state.switch.store;
+        let session = store.get_session(&session).map_err(storage_error)?;
+        let projects = visible_projects(&write_state, true)?;
+        if session.archived_at.is_some()
+            || session
+                .project_id
+                .as_ref()
+                .is_some_and(|id| !projects.iter().any(|project| &project.id == id))
+            || !load_requests(store, &session.id, live, true)
+                .map_err(storage_error)?
+                .iter()
+                .any(|item| item.id == request)
+        {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "This request is no longer open.",
+            ));
+        }
+        store
+            .mark_inbox_request(&session.id, &request, update)
+            .map_err(storage_error)
+    })
+    .await
+    .map_err(blocking_error)??;
+    state.switch.publish_session_activity(&session_id).await;
     let mut hop = None;
     if let Some(runtime) = state.switch.get_runtime(&session_id).await
         && let Some(chain) = runtime
@@ -301,4 +414,60 @@ pub(crate) async fn mark(
         }));
     }
     Ok(Json(serde_json::json!({ "updated": true, "hop": hop })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inbox_caps_completed_chats_without_hiding_active_chats() {
+        let store = mh_store::Store::open_in_memory().unwrap();
+        let mut sessions = Vec::new();
+        let mut live = HashMap::new();
+        let mut result_times = HashMap::new();
+        for index in 0..13 {
+            let session = store
+                .create_session(mh_store::CreateSessionParams {
+                    id: None,
+                    project_id: None,
+                    title: format!("Chat {index}"),
+                    base_branch: None,
+                    base_commit_sha: None,
+                    integration_branch: None,
+                    integration_wt_path: None,
+                    isolation_mode: mh_core::IsolationMode::SharedCwd,
+                    orchestrator_member: None,
+                    confirm_before_dispatch: false,
+                    max_hops: 6,
+                    permission_policy: mh_core::PermissionPolicy::RequireApproval,
+                })
+                .unwrap();
+            live.insert(
+                session.id.clone(),
+                LiveRequests {
+                    active: index == 0,
+                    ..Default::default()
+                },
+            );
+            if index < 12 {
+                result_times.insert(session.id.clone(), index);
+            }
+            sessions.push(session);
+        }
+        let inbox = InboxCatalog {
+            projects: HashMap::new(),
+            unavailable_projects: Vec::new(),
+            sessions,
+            recoveries: HashMap::new(),
+            result_times,
+            dispatch_sessions: HashSet::new(),
+        }
+        .finish(&store, live)
+        .unwrap();
+        assert_eq!(inbox.chats.len(), 11);
+        assert!(inbox.chats[0].active);
+        assert_eq!(inbox.chats[1].title, "Chat 11");
+        assert_eq!(inbox.chats[10].title, "Chat 2");
+    }
 }

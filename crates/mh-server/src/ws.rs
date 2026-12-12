@@ -175,10 +175,12 @@ pub(crate) async fn publish_session_activity(
 
 fn activity_session(event: &WsEvent) -> Option<&str> {
     match event {
+        WsEvent::SessionUpdated { session } => Some(&session.id),
         WsEvent::ChatMessageCreated { message } | WsEvent::ChatMessageCompleted { message } => {
             Some(&message.session_id)
         }
         WsEvent::MemberStatusChanged { session_id, .. }
+        | WsEvent::GitCheckUpdated { session_id, .. }
         | WsEvent::PermissionResolved { session_id, .. }
         | WsEvent::SwitchHopLimitPaused { session_id, .. }
         | WsEvent::SwitchDispatchDecided { session_id, .. } => Some(session_id),

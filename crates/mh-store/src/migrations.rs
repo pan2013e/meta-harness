@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 46;
+pub const LATEST_SCHEMA_VERSION: i64 = 47;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -910,6 +910,20 @@ pub(crate) fn apply_migrations_through(
             INSERT INTO schema_migrations(version) VALUES (46);
             COMMIT;",
         )?;
+    }
+    if current_ver < 47 && latest_version >= 47 {
+        use crate::inbox::{AWAITING_DISPATCH, RECOVERY_CANDIDATE};
+        conn.execute_batch(&format!(
+            "BEGIN;
+            CREATE INDEX idx_messages_inbox_recovery ON messages(session_id, seq DESC)
+            WHERE {RECOVERY_CANDIDATE};
+            CREATE INDEX idx_messages_inbox_awaiting_dispatch ON messages(session_id)
+            WHERE {AWAITING_DISPATCH};
+            CREATE INDEX idx_trajectories_inbox_results ON turn_trajectories(finished_at, session_id)
+            WHERE status = 'completed';
+            INSERT INTO schema_migrations(version) VALUES (47);
+            COMMIT;",
+        ))?;
     }
     Ok(())
 }

@@ -25,13 +25,8 @@ test("finds an exact blocker across projects and refreshes after a second device
     await expect(created).toBeOK();
     if (i === 8) blocked = (await created.json()).session.id;
   }
-  await expect(await request.post(`/api/sessions/${blocked}/messages`, {
-    data: { content: "@codex [MOCK:ASK_USER]" },
-  })).toBeOK();
   await expect(await request.delete(`/api/projects/${projects[2]}/recent`)).toBeOK();
   const snapshot = async () => await (await request.get("/api/inbox")).json() as InboxSnapshot;
-  await expect.poll(async () => (await snapshot()).chats.find(chat => chat.session_id === blocked)?.requests.length).toBe(1);
-  const question = (await snapshot()).chats.find(chat => chat.session_id === blocked)!.requests[0];
   let disconnect: (() => void) | undefined;
   await page.routeWebSocket("**/api/ws**", socket => {
     const upstream = socket.connectToServer();
@@ -40,17 +35,35 @@ test("finds an exact blocker across projects and refreshes after a second device
       socket.close();
     };
   });
+  const initialInbox = page.waitForResponse(response => new URL(response.url()).pathname === "/api/inbox" && response.ok());
   await page.goto("/");
-  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click();
+  await initialInbox;
+  await expect(page.getByRole("button", { name: "Inbox", exact: true })).toBeVisible();
+  await expect(await request.post(`/api/sessions/${blocked}/messages`, {
+    data: { content: "@codex [MOCK:ASK_USER]" },
+  })).toBeOK();
+  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click({ timeout: 10_000 });
+  const question = (await snapshot()).chats.find(chat => chat.session_id === blocked)!.requests[0];
   const dialog = page.getByRole("dialog", { name: "Inbox" });
   await expect(dialog.getByText("Buried blocker")).toBeVisible({ timeout: 10_000 });
   const other = join(dirname(server.projectPath), "Other fixtures");
   await rename(other, other + " offline");
+  await dialog.getByRole("button", { name: "Close Inbox" }).click();
+  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click();
   await expect(dialog.getByText("1 waiting · 1 project unavailable")).toBeVisible();
   await dialog.getByRole("button", { name: "Snooze 1h" }).click();
   await expect(dialog.getByRole("button", { name: "End snooze" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Snoozed" })).toBeVisible();
+  await expect(dialog.getByText("0 waiting · 1 project unavailable", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Next request" })).toHaveCount(0);
   expect((await snapshot()).chats.find(chat => chat.session_id === blocked)?.requests[0].snoozed_until).toBeGreaterThan(Date.now());
-  await dialog.getByRole("button", { name: "Open request" }).click();
+  await dialog.getByRole("button", { name: "Close Inbox" }).click();
+  await expect(page.getByRole("button", { name: "Inbox", exact: true })).toBeVisible();
+  await expect(await request.patch(`/api/inbox/${blocked}/${question.id}`, {
+    data: { kind: "clear_snooze" },
+  })).toBeOK();
+  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click({ timeout: 10_000 });
+  await dialog.getByRole("button", { name: "Next request" }).click({ timeout: 10_000 });
   await expect(page.getByText("Which strategy should I use?")).toBeVisible();
   const opened = (await snapshot()).chats.find(chat => chat.session_id === blocked)?.requests[0];
   expect(opened?.read).toBe(true);

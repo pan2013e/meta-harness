@@ -135,8 +135,7 @@ export interface InboxChat {
   active: boolean;
   failed_check: boolean;
   recovery: InboxMessageTarget | null;
-  latest_message_seq: number;
-  updated_at: number;
+  result_at: number | null;
 }
 
 export interface InboxSnapshot {

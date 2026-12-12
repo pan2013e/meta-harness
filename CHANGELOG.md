@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- Move snoozed Inbox requests out of the waiting badge and queue. Refresh the Inbox on live activity and cap recent results at ten chats from the past day.
+
 - Group repeated harness connection failures and saved-work notices into one chat status per member, with recovery details available on demand.
 - A Claude Code credential refresh is no longer interrupted when a turn is stopped or its startup times out. Interrupting it could discard a rotated refresh token and force a new sign-in.
 - Keep Sketchboard cards and arrows proportional when zoomed out.

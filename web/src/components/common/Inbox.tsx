@@ -1,23 +1,45 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Inbox as InboxIcon, X } from "lucide-react";
 import { api, ApiError, type InboxChat, type InboxRequest, type InboxSnapshot } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
+import { Switch } from "./FormControls";
+import { SettingRow } from "./SettingRow";
 import { ModalDialog } from "../modals/ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
 
 const STARTUP_KEY = "mh.inboxOnStartup";
+const REFRESH_DELAY_MS = 1000;
+const FALLBACK_REFRESH_MS = 60_000;
+const RECENT_RESULTS_LIMIT = 10;
+const RECENT_RESULTS_WINDOW_MS = 24 * 60 * 60 * 1000;
 const requestLabels = { question: "Question", permission: "Permission", dispatch: "Dispatch confirmation", handoff: "Paused handoff" };
 
-function groupChats(chats: InboxChat[]) {
-  return {
-    waiting: chats.filter(chat => chat.requests.length).sort((a, b) =>
-      a.requests[0].created_at - b.requests[0].created_at),
-    followUp: chats.filter(chat => !chat.requests.length && (chat.failed_check || chat.recovery)),
-    working: chats.filter(chat => !chat.requests.length && !chat.failed_check && !chat.recovery && chat.active),
-    results: chats.filter(chat => !chat.requests.length && !chat.failed_check && !chat.recovery && !chat.active && chat.latest_message_seq > 0),
-  };
+function groupChats(chats: InboxChat[], now: number) {
+  const waiting: InboxChat[] = [];
+  const snoozed: InboxChat[] = [];
+  const followUp: InboxChat[] = [];
+  const working: InboxChat[] = [];
+  const results: InboxChat[] = [];
+  for (const chat of chats) {
+    if (chat.requests.length) {
+      const awake = chat.requests.filter(request => (request.snoozed_until ?? 0) <= now)
+        .map(request => request.snoozed_until === null ? request : { ...request, snoozed_until: null });
+      const sleeping = chat.requests.filter(request => (request.snoozed_until ?? 0) > now);
+      if (awake.length) waiting.push({ ...chat, requests: awake });
+      if (sleeping.length) snoozed.push({ ...chat, requests: sleeping });
+    } else if (chat.failed_check || chat.recovery) {
+      followUp.push(chat);
+    } else if (chat.active) {
+      working.push(chat);
+    } else if (chat.result_at != null && chat.result_at >= now - RECENT_RESULTS_WINDOW_MS) {
+      results.push(chat);
+    }
+  }
+  waiting.sort((a, b) => a.requests[0].created_at - b.requests[0].created_at);
+  results.sort((a, b) => (b.result_at ?? 0) - (a.result_at ?? 0));
+  return { waiting, snoozed, followUp, working, results: results.slice(0, RECENT_RESULTS_LIMIT) };
 }
 
 function location(chat: InboxChat) {
@@ -32,6 +54,7 @@ export function Inbox() {
     catch { return false; }
   });
   const [snapshot, setSnapshot] = useState<InboxSnapshot | null>(null);
+  const [now, setNow] = useState(Date.now);
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,9 +83,12 @@ export function Inbox() {
       const current = { ...result, chats: [...result.chats, ...retained] };
       latest.current = current;
       setSnapshot(current);
+      setNow(Date.now());
       setVerified(true);
     } catch {
       if (!request.signal.aborted) setVerified(false);
+    } finally {
+      if (pending.current === request) pending.current = null;
     }
   }, []);
 
@@ -73,17 +99,44 @@ export function Inbox() {
       return;
     }
     void refresh();
+    let scheduled: number | undefined;
+    const schedule = () => {
+      if (scheduled !== undefined || document.visibilityState === "hidden") return;
+      scheduled = window.setTimeout(() => {
+        scheduled = undefined;
+        if (pending.current) schedule();
+        else if (document.visibilityState === "visible") void refresh();
+      }, REFRESH_DELAY_MS);
+    };
+    // Session activity is already broadcast for requests in other chats and projects.
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.sessionActivity !== previous.sessionActivity || state.projects !== previous.projects) schedule();
+    });
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
-    }, open ? 3000 : 12000);
+    }, FALLBACK_REFRESH_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       pending.current?.abort();
+      unsubscribe();
+      window.clearTimeout(scheduled);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(interval);
     };
-  }, [wsStatus, open, refresh]);
+  }, [wsStatus, refresh]);
+
+  useEffect(() => {
+    let until = Infinity;
+    for (const chat of snapshot?.chats ?? []) {
+      for (const request of chat.requests) {
+        if (request.snoozed_until != null && request.snoozed_until > now) until = Math.min(until, request.snoozed_until);
+      }
+    }
+    if (!Number.isFinite(until)) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [snapshot, now]);
 
   useEffect(() => {
     if (open && listRef.current) listRef.current.scrollTop = scroll.current;
@@ -93,11 +146,12 @@ export function Inbox() {
     scroll.current = listRef.current?.scrollTop ?? scroll.current;
     setOpen(false);
   };
-  const chats = groupChats(snapshot?.chats ?? []);
+  const chats = useMemo(() => groupChats(snapshot?.chats ?? [], now), [snapshot, now]);
   const unavailable = new Set(snapshot?.unavailable_projects.map(project => project.id) ?? []);
   const available = (chat: InboxChat) => verified && wsStatus === "connected" && !unavailable.has(chat.project_id ?? "");
   const count = chats.waiting.reduce((total, chat) => total + chat.requests.length, 0);
-  const queue = chats.waiting.filter(available).flatMap(chat => chat.requests.map(request => ({ chat, request })));
+  const queue = chats.waiting.filter(available).flatMap(chat => chat.requests.map(request => ({ chat, request })))
+    .sort((a, b) => a.request.created_at - b.request.created_at);
   const nextIndex = queue.findIndex(({ request }) => request.id === selected) + 1;
   const next = queue[nextIndex % queue.length];
 
@@ -154,8 +208,12 @@ export function Inbox() {
 
   return <>
     <Button variant="ghost" size="sm" icon={InboxIcon} aria-label={count ? `Inbox, ${count} waiting` : "Inbox"}
-      className="shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => setOpen(true)}>
-      <span className="hidden sm:inline">Inbox</span>{count > 0 && <span className="tabular-nums">{count}</span>}
+      className="shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
+        setOpen(true);
+        if (wsStatus === "connected") void refresh();
+      }}>
+      <span className="hidden sm:inline">Inbox</span>
+      {count > 0 && <span className="rounded-full bg-brand-soft px-1.5 text-2xs font-medium tabular-nums text-brand-ink">{count}</span>}
     </Button>
     {open && <ModalDialog label="Inbox" onClose={close} presentation="mobile-full-height"
       className="flex max-w-[44rem] flex-col border border-line bg-panel pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
@@ -181,18 +239,20 @@ export function Inbox() {
           <span>Unavailable · {snapshot?.unavailable_projects.map(project => project.name).join(", ")}</span>
           <Button size="sm" variant="ghost" onClick={() => void refresh()}>Retry</Button>
         </div>}
-        {chats.waiting.length > 0 && <section className="space-y-2">
-          <h3 className="settings-heading">Waiting for you</h3>
-          {chats.waiting.map(chat => {
-            const expandedChat = expanded[chat.session_id] ?? chat.requests.length === 1;
+        {([["Waiting for you", chats.waiting, "waiting"], ["Snoozed", chats.snoozed, "snoozed"]] as const)
+          .filter(([, rows]) => rows.length > 0).map(([title, rows, status]) => <section key={title} className="space-y-2">
+          <h3 className="settings-heading">{title}</h3>
+          {rows.map(chat => {
+            const key = `${status}:${chat.session_id}`;
+            const expandedChat = expanded[key] ?? chat.requests.length === 1;
             return <div key={chat.session_id} className="rounded-card border border-line">
               <Button variant="plain" aria-expanded={expandedChat} onClick={() => setExpanded(previous => ({
-                ...previous, [chat.session_id]: !expandedChat,
+                ...previous, [key]: !expandedChat,
               }))} className="flex w-full items-center justify-between gap-3 p-3 text-left">
                 <span className="min-w-0 wrap-break-word text-sm font-medium">{chat.title}
                   <span className="block text-xs font-normal text-ink-muted">{location(chat)}</span>
                 </span>
-                <span className="shrink-0 text-xs tabular-nums">{chat.requests.length} waiting</span>
+                <span className="shrink-0 text-xs tabular-nums">{chat.requests.length} {status}</span>
               </Button>
               {expandedChat && <ul className="divide-y divide-line border-t border-line">
                 {chat.requests.map(request => <li key={request.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
@@ -212,7 +272,7 @@ export function Inbox() {
               </ul>}
             </div>;
           })}
-        </section>}
+        </section>)}
         {([["Needs follow-up", chats.followUp], ["Working", chats.working], ["Recent results", chats.results]] as const)
           .filter(([, rows]) => rows.length > 0).map(([title, rows]) => <section key={title} className="space-y-2">
             <h3 className="settings-heading">{title}</h3>
@@ -227,13 +287,15 @@ export function Inbox() {
               </span>}
             </Button>)}
           </section>)}
-        {verified && snapshot?.chats.length === 0 && <p className="text-sm text-ink-muted">You’re caught up.</p>}
+        {verified && Object.values(chats).every(rows => rows.length === 0) && <p className="text-sm text-ink-muted">You’re caught up.</p>}
       </div>
       <footer className="border-t border-line px-4 py-3">
-        <Button size="sm" variant="ghost" aria-pressed={startup} onClick={() => {
-          try { localStorage.setItem(STARTUP_KEY, String(!startup)); } catch { /* Optional browser preference. */ }
-          setStartup(!startup);
-        }}>Open Inbox on startup</Button>
+        <SettingRow label="Open Inbox on startup" htmlFor="inbox-open-on-startup">
+          <Switch id="inbox-open-on-startup" checked={startup} onChange={checked => {
+            try { localStorage.setItem(STARTUP_KEY, String(checked)); } catch { /* Optional browser preference. */ }
+            setStartup(checked);
+          }} />
+        </SettingRow>
       </footer>
     </ModalDialog>}
   </>;

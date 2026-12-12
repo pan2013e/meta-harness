@@ -205,6 +205,7 @@ export function WorkspaceTabs({ children, navigation }: {
         </Button>
       )}
       <Inbox />
+      <span aria-hidden="true" className="hidden h-5 w-px shrink-0 bg-line sm:block" />
       <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
           <h2 className="shrink-0 truncate px-2 text-xs font-medium text-ink-muted">

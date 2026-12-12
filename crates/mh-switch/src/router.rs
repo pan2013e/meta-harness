@@ -243,6 +243,7 @@ pub struct ChainState {
     peer_turn_overrides: HashMap<String, TurnModelSelection>,
     paused_dispatches: Vec<PendingDispatch>,
     paused_conflicts: Vec<(ConflictResolution, ConflictResolver)>,
+    paused_at: Option<i64>,
     in_flight_tasks: Arc<AtomicUsize>,
 }
 
@@ -288,6 +289,7 @@ impl ChainState {
             peer_turn_overrides: HashMap::new(),
             paused_dispatches: Vec::new(),
             paused_conflicts: Vec::new(),
+            paused_at: None,
             in_flight_tasks: Arc::default(),
         }
     }
@@ -325,12 +327,21 @@ impl ChainState {
     }
 
     pub fn paused_handoff(&self) -> Option<(String, i64)> {
-        self.paused_targets.iter().rev().find_map(|dispatch| {
-            dispatch
-                .peer_message
-                .as_ref()
-                .map(|message| (message.id.clone(), message.seq))
-        })
+        self.paused_message()
+            .map(|message| (message.id.clone(), message.seq))
+    }
+
+    fn paused_message(&self) -> Option<&ChatMessage> {
+        self.paused_targets
+            .iter()
+            .rev()
+            .find_map(|dispatch| dispatch.peer_message.as_deref())
+    }
+
+    pub fn paused_handoff_created_at(&self) -> Option<i64> {
+        self.paused_message()
+            .map(|message| message.created_at)
+            .or(self.paused_at)
     }
 
     pub fn paused_targets(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -486,6 +497,20 @@ impl Default for SessionRuntime {
 }
 
 impl SessionRuntime {
+    pub async fn active_turn_count(&self) -> usize {
+        self.member_statuses
+            .read()
+            .await
+            .values()
+            .filter(|(status, _)| {
+                !matches!(
+                    status,
+                    MemberStatus::Idle | MemberStatus::Hibernated | MemberStatus::Error
+                )
+            })
+            .count()
+    }
+
     /// Keep a user file save separate from turns that use the shared directory.
     pub fn try_lock_shared_workspace(
         &self,
@@ -1239,18 +1264,7 @@ impl SwitchEngine {
             latest_msg_seq: latest,
         };
         if let Some(runtime) = self.get_runtime(&session.id).await {
-            activity.active_turn_count = runtime
-                .member_statuses
-                .read()
-                .await
-                .values()
-                .filter(|(status, _)| {
-                    !matches!(
-                        status,
-                        MemberStatus::Idle | MemberStatus::Hibernated | MemberStatus::Error
-                    )
-                })
-                .count();
+            activity.active_turn_count = runtime.active_turn_count().await;
             activity.pending_permission_count = runtime.pending_permissions.lock().await.len();
             activity.pending_question_count = runtime.user_questions.lock().await.pending_count();
             activity.hop_paused = runtime.chains.lock().await.values().any(ChainState::paused);
@@ -2286,6 +2300,9 @@ impl SwitchEngine {
             return Err(SwitchError::Cancelled);
         }
         if chain.hops_used >= chain.max_hops {
+            if !chain.paused() {
+                chain.paused_at = Some(chrono::Utc::now().timestamp_millis());
+            }
             let mut target_names: Vec<String> = pending_specs
                 .iter()
                 .map(|dispatch| dispatch.spec.target.clone())

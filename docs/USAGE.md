@@ -97,7 +97,7 @@ Choose **Upload trajectory file…** to import a Codex, Claude Code, or Antigrav
 
 ### Find requests in the Inbox
 
-Open **Inbox** from the workspace header to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the oldest request you can act on. **Open request** takes you to its chat card. A snoozed request stays in the list and count. Its snooze and read state follow the workspace across browsers.
+Open **Inbox** from the workspace header to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
 
 The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
 

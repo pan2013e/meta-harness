@@ -61,52 +61,6 @@ pub(crate) fn reconcile_interrupted_messages(
 }
 
 impl Store {
-    pub fn inbox_recovery(&self, session: &str) -> Result<Option<(String, i64)>, StoreError> {
-        let conn = self.conn()?;
-        Ok(conn.query_row(
-            "SELECT candidate.id, candidate.seq FROM messages candidate
-             WHERE candidate.session_id = ?1 AND candidate.kind = 'text' AND CASE WHEN json_valid(candidate.metadata_json) THEN
-                 json_extract(candidate.metadata_json, '$.forked_history') IS NOT 1 AND (
-                     json_extract(candidate.metadata_json, '$.error_reason') IN ('merge_unresolved', 'worker_branch')
-                     OR (json_extract(candidate.metadata_json, '$.error_reason') = 'network'
-                         AND json_type(candidate.metadata_json, '$.resume_private_git') = 'object')
-                 ) END
-               AND NOT EXISTS (
-                   SELECT 1 FROM messages later WHERE later.session_id = candidate.session_id AND later.seq > candidate.seq
-                   AND (later.sender_kind = 'user' OR (json_valid(later.metadata_json) AND CASE WHEN json_valid(later.metadata_json) THEN
-                       json_extract(later.metadata_json, '$.resumed_turn_id') = candidate.turn_id
-                       OR (later.sender_id = candidate.sender_id AND json_extract(later.metadata_json, '$.turn_complete') = 1
-                           AND json_extract(later.metadata_json, '$.error') IS NOT 1
-                           AND json_extract(later.metadata_json, '$.cancelled') IS NOT 1) END))
-               )
-             ORDER BY candidate.seq DESC LIMIT 1",
-            [session],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?)
-    }
-
-    pub fn inbox_cards(
-        &self,
-        session: &str,
-        permission_ids: &[&str],
-    ) -> Result<Vec<ChatMessage>, StoreError> {
-        let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
-                    sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at
-             FROM messages WHERE session_id = ?1 AND kind IN ('permission_card', 'user_question', 'dispatch_card')
-             AND CASE WHEN json_valid(metadata_json) THEN
-                 json_extract(metadata_json, '$.forked_history') IS NOT 1 AND (
-                     (kind = 'permission_card' AND json_extract(metadata_json, '$.request_id') IN (SELECT value FROM json_each(?2)))
-                     OR (kind = 'user_question' AND json_extract(metadata_json, '$.question_state') = 'pending')
-                     OR (kind = 'dispatch_card' AND json_extract(metadata_json, '$.status') = 'awaiting_confirmation')
-                 ) END",
-        )?;
-        let permissions = serde_json::to_string(permission_ids)?;
-        let rows = stmt.query_map(params![session, permissions], map_message_row)?;
-        rows.collect::<Result<_, _>>().map_err(Into::into)
-    }
-
     pub fn take_awaiting_dispatch(
         &self,
         session_id: &str,
@@ -823,7 +777,7 @@ fn map_image_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatImage> {
     })
 }
 
-fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
+pub(crate) fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
     let recipients_str: String = row.get(7)?;
     let metadata_str: String = row.get(11)?;
     let recipients: Vec<String> = serde_json::from_str(&recipients_str).unwrap_or_default();

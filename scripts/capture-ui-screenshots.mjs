@@ -82,7 +82,7 @@ async function startFixtureServer(executable) {
     cwd: root,
     windowsHide: true,
     detached: process.platform !== "win32",
-    env: fixtureEnvironment(process.env.MH_SCREENSHOT_CONVERSATIONS ? { MH_TEST_CONVERSATION_FIXTURES: "1" } : {}),
+    env: fixtureEnvironment({ MH_TEST_CONVERSATION_FIXTURES: "1" }),
   });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
@@ -734,6 +734,43 @@ async function captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, 
   }
 }
 
+async function captureDraftControls(page, sidebar, mobile, viewport, take) {
+  await page.route("**/api/import/sessions?*", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const item of body.sessions) {
+      item.cwd = "/workspace/docs";
+      if (item.matched_project) item.matched_project.root_path = item.cwd;
+      if (item.new_project_root) item.new_project_root = item.cwd;
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await sidebar.getByRole("button", { name: "Import harness session" }).click();
+  const modal = page.getByRole("dialog", { name: "Import harness session" });
+  await modal.getByRole("button", { name: /Review the native fixture/ }).click();
+  await modal.getByText("Native fixture history is ready.").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await take(page, mobile ? "76-mobile-import.png" : "75-import.png", "Import a harness session", "Chat", viewport,
+    "Preview the conversation before adding it to a project.");
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  await sidebar.getByRole("button", { name: "New chat", exact: true }).click();
+  if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+  else await page.getByRole("button", { name: "Usage and settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Session", exact: true }).click();
+  await settings.getByRole("button", { name: /^Orchestrator @/ }).click();
+  await page.getByRole("menuitem", { name: "@claude", exact: true }).waitFor();
+  await take(page, mobile ? "78-mobile-draft.png" : "77-draft.png", "Choose a draft orchestrator", "Settings", viewport,
+    "Select an available member and review session preferences before the first send.");
+  await page.getByRole("menuitem", { name: "@claude", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+}
+
 async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
   const { session } = await apiJson(baseUrl, `/api/projects/${workspace.project.id}/sessions`, {
     method: "POST", body: JSON.stringify({ title: `Review the release notes (${theme})`, orchestrator_member: "codex" }),
@@ -793,11 +830,18 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
       const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
       await selectSidebarProject(sidebar, workspace.project.name);
+      await captureDraftControls(page, sidebar, mobile, viewport, take);
       await sidebar.getByRole("button", { name: session.title, exact: true }).click();
       await page.getByRole("button", { name: "View posted handoff" }).waitFor();
       await page.getByRole("link", { name: "Open the guide" }).waitFor();
       await take(page, mobile ? "68-mobile-queued-review.png" : "67-queued-review.png", "Queued review and published PR", "Chat", viewport,
         "The owner can continue the existing handoff or stop the chain.");
+      await page.getByRole("button", { name: /Context usage for/ }).click();
+      await page.getByText(/Context usage · @/).waitFor();
+      await take(page, mobile ? "80-mobile-context.png" : "79-context.png", "Context usage", "Chat", viewport,
+        "Review the context total for a session member.");
+      await page.mouse.click(12, 100);
+      await page.getByText(/Context usage · @/).waitFor({ state: "hidden" });
       await page.getByRole("link", { name: "Open the guide" }).click();
       await page.getByText(/Outside managed checkout/).waitFor();
       await page.frameLocator('iframe[title="Port 8010 preview"]').getByRole("heading", { name: "Publishing a release" }).waitFor();

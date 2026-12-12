@@ -425,14 +425,27 @@ async fn handle_prompt(
         .await;
     }
 
-    if directive_text.contains("[MOCK:429_AFTER_EXECUTE]") {
-        emit_update(
-            &stdout,
-            &sid,
-            "tool_call",
-            json!({"toolCallId": "mock-execute", "kind": "execute", "status": "completed"}),
-        )
-        .await;
+    for (directive, tool_id, kind) in [
+        ("[MOCK:READ_TOOL]", "mock-read", "read"),
+        ("[MOCK:429_AFTER_EXECUTE]", "mock-execute", "execute"),
+    ] {
+        if directive_text.contains(directive) {
+            write_json(
+                &stdout,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call", "toolCallId": tool_id,
+                            "kind": kind, "status": "completed"
+                        }
+                    }
+                }),
+            )
+            .await;
+        }
     }
 
     if directive_text.contains("[MOCK:429]")

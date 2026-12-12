@@ -132,7 +132,8 @@ export function TurnRecoveryCard({ message, actionsEnabled }: { message: ChatMes
           <Switch checked={resumeWhenAvailable} disabled={busy} onChange={setResumeWhenAvailable} />
         </label>
         {resumeWhenAvailable && <>
-          <p className="text-sm text-ink-soft">One attempt after the server verifies available quota. Keep the server running. If the task or checkout changes, you’ll be asked to review it.</p>
+          <p className="text-sm text-ink-soft">Saving this wait authorizes one attempt after the server verifies available quota. Keep the server running. If the task or checkout changes, you’ll be asked to review it.</p>
+          {recordedWork}
           <label className="flex items-center gap-3 text-sm">Wait limit in hours
             <input type="number" min={1} max={168} value={hours || ""} onChange={event => setHours(Number(event.target.value))}
               className="w-20 rounded-md border border-line bg-elevated px-2 py-1" />

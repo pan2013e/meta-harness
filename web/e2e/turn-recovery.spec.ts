@@ -2,11 +2,8 @@ import { expect } from "@playwright/test";
 import { openWorkspace, sendChatMessage, test } from "./fixtures";
 
 test("pauses, saves an expiring wait, and stops a rate-limited request", async ({ page, request, workspace, hasTouch }) => {
-  await expect(await request.patch(`/api/sessions/${workspace.sessionId}/members/codex/config`, {
-    data: { read_only: true },
-  })).toBeOK();
   await openWorkspace(page, workspace, hasTouch);
-  await sendChatMessage(page, "@codex [MOCK:429]", hasTouch);
+  await sendChatMessage(page, "@codex [MOCK:429_AFTER_EXECUTE]", hasTouch);
 
   const card = page.getByRole("region", { name: "Turn recovery" });
   await expect(card.getByRole("heading", { name: "Task paused" })).toBeVisible();
@@ -19,6 +16,7 @@ test("pauses, saves an expiring wait, and stops a rate-limited request", async (
   const automatic = wait.getByRole("switch", { name: "Resume when available" });
   await expect(automatic).not.toBeChecked();
   await automatic.click();
+  await expect(wait.getByText("A tool could have changed files or external state.")).toBeVisible();
   await expect(wait.getByRole("spinbutton")).toHaveValue("24");
   await wait.getByRole("spinbutton").fill("2");
   await wait.getByRole("button", { name: "Save wait" }).click();

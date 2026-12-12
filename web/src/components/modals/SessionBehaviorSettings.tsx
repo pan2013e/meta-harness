@@ -81,7 +81,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="flex items-center gap-1">
               <label htmlFor="session-auto-handoff" className="cursor-pointer text-sm font-medium text-ink">Hand off automatically on rate limit</label>
-              <HelpBubble topic="Automatic rate-limit handoff">Continue with another eligible agent after a verified read-only turn. Work that might have changed files or external state pauses for review.</HelpBubble>
+              <HelpBubble topic="Automatic rate-limit handoff">Continue with another eligible agent after verified read-only activity. Work that might have changed files or external state pauses for review.</HelpBubble>
             </div>
             <Switch id="session-auto-handoff" disabled={saving} checked={session.auto_handoff_on_rate_limit ?? false}
               onChange={checked => void update({ auto_handoff_on_rate_limit: checked })} />

@@ -131,7 +131,8 @@ fn quota_headroom(quota: &QuotaSnapshot) -> Option<f32> {
 
 fn evidence(events: &[TrajectoryEvent]) -> (Vec<String>, Vec<String>) {
     let mut reasons = Vec::new();
-    let mut reads = HashMap::<&str, bool>::new();
+    // Thinking is inert. Read and search calls still need a terminal status.
+    let mut safe_calls = HashMap::<&str, Option<bool>>::new();
     let mut steps = Vec::new();
     for event in events {
         let payload = &event.payload;
@@ -148,15 +149,25 @@ fn evidence(events: &[TrajectoryEvent]) -> (Vec<String>, Vec<String>) {
                     continue;
                 };
                 let kind = payload["kind"].as_str();
-                let is_read = matches!(kind, Some("read" | "search"));
-                if is_read {
-                    reads.entry(id).or_default();
-                }
-                if kind.is_some() && !is_read || !reads.contains_key(id) {
+                let safe = match kind {
+                    Some("read" | "search") => {
+                        safe_calls.entry(id).or_default().get_or_insert(false);
+                        true
+                    }
+                    Some("think") => {
+                        safe_calls.entry(id).or_insert(None);
+                        true
+                    }
+                    None => safe_calls.contains_key(id),
+                    _ => false,
+                };
+                if !safe {
                     Some("A tool could have changed files or external state.")
                 } else {
-                    if matches!(payload["status"].as_str(), Some("completed" | "failed")) {
-                        reads.insert(id, true);
+                    if matches!(payload["status"].as_str(), Some("completed" | "failed"))
+                        && let Some(Some(completed)) = safe_calls.get_mut(id)
+                    {
+                        *completed = true;
                     }
                     None
                 }
@@ -181,7 +192,10 @@ fn evidence(events: &[TrajectoryEvent]) -> (Vec<String>, Vec<String>) {
             reasons.push(reason.to_owned());
         }
     }
-    if reads.values().any(|completed| !completed) {
+    if safe_calls
+        .values()
+        .any(|completed| *completed == Some(false))
+    {
         reasons.push("A read tool did not report a final result.".into());
     }
     (reasons, steps)
@@ -316,12 +330,6 @@ impl SwitchEngine {
         };
         if revision.is_none() || revision.as_deref() != before {
             reasons.push("The original clean checkout could not be verified. Inspect the saved Git work before continuing.".into());
-        }
-        if !read_only && reasons.is_empty() {
-            reasons.push(
-                "This turn had write access. Review the saved work before repeating any step."
-                    .into(),
-            );
         }
         let permission_stamp = self
             .recovery_stamp(session, member)
@@ -846,8 +854,9 @@ impl SwitchEngine {
         } else if pause.boot != self.recovery_boot
             || self.check_source_current(&source).is_err()
             || pause.permission_stamp != self.recovery_stamp(&session, &member).await?
-            || !pause.evidence.is_empty()
             || pause.sign_in
+            // An explicit wait authorizes a single retry after reviewing the recorded evidence.
+            || (pause.auto_handoff && !pause.evidence.is_empty())
         {
             pause.state = RecoveryState::Confirm;
             pause.outcome = Some(
@@ -965,7 +974,11 @@ mod tests {
             json!({"toolCallId":"read","status":"completed"}),
         );
         assert!(!evidence(std::slice::from_ref(&read)).0.is_empty());
-        assert!(evidence(&[read, complete]).0.is_empty());
+        let think = event(
+            TrajectoryEventKind::ToolCall,
+            json!({"toolCallId":"think","kind":"think","status":"in_progress"}),
+        );
+        assert!(evidence(&[read, complete, think]).0.is_empty());
         for event in [
             event(
                 TrajectoryEventKind::ToolCall,
@@ -974,6 +987,10 @@ mod tests {
             event(
                 TrajectoryEventKind::ToolCall,
                 json!({"toolCallId":"unknown","status":"completed"}),
+            ),
+            event(
+                TrajectoryEventKind::ToolCall,
+                json!({"toolCallId":"fetch","kind":"fetch","status":"completed"}),
             ),
             event(TrajectoryEventKind::Terminal, json!({"status":"exited"})),
             event(TrajectoryEventKind::Diff, json!({})),

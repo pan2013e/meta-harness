@@ -7216,8 +7216,7 @@ async fn paused_and_opted_in_handoff_tasks_keep_their_access_scope() {
         std::fs::read_to_string(integration.join("web/allowed.txt")).unwrap(),
         "initial"
     );
-    let mut uncertain = task_for("codex", "[MOCK:429_AFTER_EXECUTE]");
-    uncertain.access.read_only = true;
+    let uncertain = task_for("codex", "[MOCK:429_AFTER_EXECUTE]");
     assert!(matches!(
         engine
             .execute_member_turn(
@@ -7263,7 +7262,7 @@ async fn paused_and_opted_in_handoff_tasks_keep_their_access_scope() {
     engine.tick_turn_recovery().await.unwrap();
     assert_eq!(
         engine.store.get_message(&uncertain.id).unwrap().metadata["turn_recovery"]["state"],
-        "confirm"
+        "waiting"
     );
     engine
         .decide_recovery(
@@ -7274,8 +7273,59 @@ async fn paused_and_opted_in_handoff_tasks_keep_their_access_scope() {
         .await
         .unwrap();
 
-    let mut unknown = task_for("codex", "[MOCK:429]");
-    unknown.access.read_only = true;
+    engine.quota.clear_rate_limit("claude").await;
+    let mut writable = task_for("codex", "[MOCK:READ_TOOL] [MOCK:429 model=mock-pro]");
+    writable.model = Some("mock-pro".into());
+    writable.access.writable_paths = vec!["web/**".into()];
+    let writable_access = json!(writable.access);
+    assert!(matches!(
+        engine
+            .execute_member_turn(
+                sid,
+                "writable-handoff",
+                writable,
+                TurnPurpose::AgentDispatch
+            )
+            .await,
+        Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_))),
+    ));
+    let writable_pause = engine
+        .store
+        .list_messages(sid, None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|message| {
+            message.chain_id == "writable-handoff" && message.metadata["turn_recovery"].is_object()
+        })
+        .unwrap();
+    assert_eq!(writable_pause.metadata["turn_recovery"]["read_only"], false);
+    assert_eq!(
+        writable_pause.metadata["turn_recovery"]["evidence"],
+        json!([])
+    );
+    assert_eq!(
+        writable_pause.metadata["turn_recovery"]["auto_handoff"],
+        true
+    );
+    engine.tick_turn_recovery().await.unwrap();
+    let continuation = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.chain_id == "writable-handoff"
+                && message.sender_id == "claude"
+                && message.metadata["turn_complete"] == true
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(continuation.metadata["recovery_handoff"], writable_pause.id);
+    assert_eq!(continuation.metadata["resume_access"], writable_access);
+    assert_ne!(continuation.metadata["error"], true);
+
+    let unknown = task_for("codex", "[MOCK:429]");
     engine
         .store
         .patch_session(

@@ -4282,7 +4282,7 @@ impl SwitchEngine {
                                 runtime: &rt,
                                 turn: &turn,
                                 workspace: &work_cwd,
-                                before: pre_head_sha.as_deref(),
+                                before: pre_head_sha.as_deref().filter(|_| !preserve_workspace),
                                 verified: verified_after.is_some() && private_clear,
                                 read_only: access.read_only,
                                 handoff: matches!(

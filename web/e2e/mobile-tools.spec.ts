@@ -178,6 +178,7 @@ test("keeps the header and composer usable after resizing back to portrait", asy
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("banner").getByRole("button", { name: "Orchestrator @codex" })).toBeInViewport();
   await page.setViewportSize({ width: 390, height: 844 });
   const menu = page.getByRole("button", { name: "Workspace actions", exact: true });
   if (hasTouch) await menu.tap(); else await menu.click();

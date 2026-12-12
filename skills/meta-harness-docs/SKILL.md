@@ -1,6 +1,6 @@
 ---
 name: meta-harness-docs
-version: 2.7.1
+version: 2.6.2
 title: Meta-Harness Docs
 description: Coordinate with agents inside Meta-Harness, use the workspace and collaboration tools, or find repository guidance when developing Meta-Harness itself.
 ---

@@ -527,7 +527,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
   let referenceRequest = 0;
   let projectsRequest = 0;
   let sessionsRevision = 0;
-  const pendingDraftSessions = new Map<string | null, Session>();
+  const pendingDraftSessions = new Map<string | null, { session: Session; defaultMaxHops: number }>();
   let sessionRequest = 0;
   let sessionFetch: AbortController | undefined;
   let contextRequest = 0;
@@ -728,7 +728,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
   };
 
   const visibleSessions = (projectId: string | null, sessions: Session[]) => {
-    const pending = pendingDraftSessions.get(projectId);
+    const pending = pendingDraftSessions.get(projectId)?.session;
     return pending ? sessions.filter(({ id }) => id !== pending.id) : sessions;
   };
 
@@ -791,7 +791,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     const composerDrafts = { ...state.composerDrafts }; delete composerDrafts[id];
     saveComposerModelOverrides(id, {});
     const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts).filter(([, d]) => d.sessionId !== id));
-    for (const [project, pending] of pendingDraftSessions) if (pending.id === id) pendingDraftSessions.delete(project);
+    for (const [project, pending] of pendingDraftSessions) if (pending.session.id === id) pendingDraftSessions.delete(project);
     const removed = new Set([id, ...state.workspaceTabs.flatMap((tab) =>
       tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, questionDrafts,
@@ -1399,7 +1399,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
           return;
         }
         for (const image of draft?.images ?? []) URL.revokeObjectURL(image.url);
-        const pending = pendingDraftSessions.get(tab.projectId);
+        const pending = pendingDraftSessions.get(tab.projectId)?.session;
         pendingDraftSessions.delete(tab.projectId);
         set((state) => {
           const composerDrafts = { ...state.composerDrafts };
@@ -2028,21 +2028,25 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (!sid) {
         const settings = current.composerDrafts[draftKey]?.settings ?? {};
         const { max_hops, guidance_mode, ...initial } = settings;
-        draftSession = pendingDraftSessions.get(project);
-        const retrying = !!draftSession;
-        if (!draftSession) {
+        let pending = pendingDraftSessions.get(project);
+        const retrying = !!pending;
+        if (!pending) {
           const payload = { title: "New session", permission_policy: initial.permission_policy ?? "approve_for_me" as const, ...initial };
           const { session, members } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
           draftMembers = members;
-          pendingDraftSessions.set(project, session);
+          pending = { session, defaultMaxHops: session.max_hops };
+          pendingDraftSessions.set(project, pending);
           if (get().activeProjectId === project) set(s => ({ sessions: s.sessions.filter(item => item.id !== session.id) }));
-          draftSession = session;
         }
-        if ((retrying && Object.keys(settings).length > 0) || max_hops !== undefined || guidance_mode !== undefined) {
-          const patched = await api.patchSession(draftSession.id, settings);
-          draftSession = patched.session;
-          pendingDraftSessions.set(project, draftSession);
+        const restoreDefaultHops = retrying && max_hops === undefined &&
+          ("max_hops" in settings || pending.session.max_hops !== pending.defaultMaxHops);
+        if (restoreDefaultHops || (retrying && Object.keys(settings).length > 0) || max_hops !== undefined || guidance_mode !== undefined) {
+          const { session } = await api.patchSession(pending.session.id,
+            restoreDefaultHops ? { ...settings, max_hops: pending.defaultMaxHops } : settings);
+          pending = { ...pending, session };
+          pendingDraftSessions.set(project, pending);
         }
+        draftSession = pending.session;
         if (request !== projectRequest || selection !== sessionRequest || get().activeTabId !== current.activeTabId) {
           throw new Error("The selected workspace changed before the message could be sent.");
         }
@@ -2597,7 +2601,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         case "session.updated": {
           syncSessionTabs(ev.session);
           set((s) => ({
-            sessions: !ev.session.side_chat_parent_id && s.activeProjectId === ev.session.project_id && pendingDraftSessions.get(s.activeProjectId)?.id !== ev.session.id
+            sessions: !ev.session.side_chat_parent_id && s.activeProjectId === ev.session.project_id && pendingDraftSessions.get(s.activeProjectId)?.session.id !== ev.session.id
               ? [...s.sessions.filter(item => item.id !== ev.session.id), ev.session].sort(compareSessions)
               : s.sessions,
             activeSession:

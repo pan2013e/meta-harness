@@ -262,7 +262,7 @@ export function WorkspaceTabs({ children, navigation }: {
             Update available
           </Button>}
           {sessionActionsVisible && <>
-            {!sessionLoading && <OrchestratorPicker className="hidden lg:inline-flex" />}
+            {!sessionLoading && <OrchestratorPicker className="inline-flex" />}
             {showDiff && (
               <Button variant="plain" type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
                 className={`${actionClass} text-pos`}

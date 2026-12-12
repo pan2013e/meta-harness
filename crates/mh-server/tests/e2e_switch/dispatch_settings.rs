@@ -118,11 +118,18 @@ async fn dispatch_preserves_the_latest_direct_model_and_effort_for_each_member()
         .unwrap();
     assert_eq!(card.metadata["dispatches"][0]["model"], "mock-fast");
     assert_eq!(card.metadata["dispatches"][0]["effort"], "low");
-    let member = engine.store.get_member(sid, "claude").unwrap();
+    let (member, revision) = engine
+        .store
+        .get_member_with_model_settings_revision(sid, "claude")
+        .unwrap();
     assert_eq!((member.active_model, member.active_effort), (None, None));
     engine
         .store
         .update_member_model_effort(sid, "claude", None, Some(Some("medium")))
+        .unwrap();
+    engine
+        .store
+        .remember_direct_settings(sid, "claude", revision, Some("mock-fast"), Some("low"))
         .unwrap();
     assert!(
         !engine
@@ -169,6 +176,93 @@ async fn orchestrator_turn_does_not_replace_its_own_executor_settings() {
         .unwrap();
     let reply = wait_for_reply(&engine, sid, &triage.chain_id).await;
     assert!(reply.content.contains("mock-pro:high"), "{reply:?}");
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn fallback_turn_keeps_previous_direct_executor_settings() {
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(
+        http.post(format!("{base}/api/sessions"))
+            .json(&json!({
+                "title": "Fallback settings",
+                "orchestrator_member": "codex",
+                "members": [
+                    {"handle": "codex", "adapter_id": "codex"},
+                    {"handle": "claude", "adapter_id": "claude"}
+                ]
+            }))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let first = engine
+        .handle_user_message(sid, "@claude[mock-pro:high] Inspect".into())
+        .await
+        .unwrap();
+    wait_for_reply(&engine, sid, &first.chain_id).await;
+    engine.config.write().await.adapters.remove("codex");
+    let fallback = successful_ssh_json(
+        http.post(format!("{base}/api/sessions/{sid}/messages"))
+            .json(&json!({"content": "Review again", "model": "mock-fast", "effort": "low"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let reply = wait_for_reply(
+        &engine,
+        sid,
+        fallback["message"]["chain_id"].as_str().unwrap(),
+    )
+    .await;
+    assert!(reply.content.contains("mock-fast:low"), "{reply:?}");
+    let direct = engine.store.direct_settings(sid).unwrap();
+    assert_eq!(direct["claude"].model.as_deref(), Some("mock-pro"));
+    assert_eq!(direct["claude"].effort.as_deref(), Some("high"));
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn direct_executor_settings_only_remember_choices_reported_by_acp() {
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    engine
+        .config
+        .write()
+        .await
+        .adapters
+        .get_mut("claude")
+        .unwrap()
+        .extra_env
+        .insert("MH_TEST_OMIT_MODELS_FOR".into(), "session/new".into());
+    let created = successful_ssh_json(
+        reqwest::Client::new()
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({"title": "Unsupported settings"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let direct = engine
+        .handle_user_message(sid, "@claude[mock-pro:high] Inspect".into())
+        .await
+        .unwrap();
+    let reply = wait_for_reply(&engine, sid, &direct.chain_id).await;
+    assert!(reply.content.contains("mock-fast:medium"), "{reply:?}");
+    assert!(
+        !engine
+            .store
+            .direct_settings(sid)
+            .unwrap()
+            .contains_key("claude")
+    );
     engine.supervisor.shutdown_all().await;
     server.abort();
 }

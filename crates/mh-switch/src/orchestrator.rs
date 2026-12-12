@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use mh_acp::QuotaTracker;
 use mh_core::{AppConfig, DiscoveredConfigOption, SessionMember};
-use mh_store::Store;
+use mh_store::{Store, StoreError};
 
 /// Builds a compact (<250-token) `<orchestrator_telemetry>` context header injected into
 /// Orchestrator turns so it can pick executor, model, and reasoning effort intelligently.
@@ -14,7 +14,12 @@ pub async fn build_orchestrator_telemetry_block(
     members: &[SessionMember],
     discovered_options: &[(String, Vec<DiscoveredConfigOption>)],
     user_query: &str,
-) -> String {
+) -> Result<String, StoreError> {
+    let direct = members
+        .first()
+        .map(|member| store.direct_settings(&member.session_id))
+        .transpose()?
+        .unwrap_or_default();
     let snapshots = quota.cached_snapshots(config).await;
     let jobs = project_id
         .and_then(|pid| store.recall_jobs(pid, Some(user_query), 5).ok())
@@ -26,10 +31,6 @@ pub async fn build_orchestrator_telemetry_block(
     let mut out = String::from("<orchestrator_telemetry>\n");
 
     out.push_str("  <members>\n");
-    let direct = members
-        .first()
-        .and_then(|member| store.direct_settings(&member.session_id).ok())
-        .unwrap_or_default();
     for m in members {
         let selection = direct.get(&m.handle);
         let (model, effort, source) = match selection {
@@ -130,7 +131,7 @@ pub async fn build_orchestrator_telemetry_block(
          </instructions>\n",
     );
     out.push_str("</orchestrator_telemetry>\n");
-    out
+    Ok(out)
 }
 
 pub fn build_conflict_escalation_prompt(

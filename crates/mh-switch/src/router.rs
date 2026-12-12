@@ -106,7 +106,10 @@ enum TurnContext {
     FollowUp,
     PlanTask(watch::Sender<u64>, String),
     PeerHandoff(Arc<ChatMessage>),
-    UserMessage(String),
+    UserMessage {
+        message_id: String,
+        directly_addressed: bool,
+    },
     ScheduledFollowUp {
         cancellation: watch::Sender<u64>,
         message_id: String,
@@ -1711,6 +1714,7 @@ impl SwitchEngine {
             }
         }
 
+        let directly_addressed = !parsed.has_orchestrator && !parsed.is_unmentioned();
         let tasks: Vec<(DispatchTaskSpec, TurnPurpose)> =
             if parsed.has_orchestrator || parsed.is_unmentioned() {
                 let TurnModelSelection { model, effort } = selection(&recipients[0]);
@@ -1815,7 +1819,10 @@ impl SwitchEngine {
             let sid = session_id.to_string();
             let cid = chain_id.clone();
             let target = task.target.clone();
-            let context = TurnContext::UserMessage(user_msg.id.clone());
+            let context = TurnContext::UserMessage {
+                message_id: user_msg.id.clone(),
+                directly_addressed,
+            };
             let queued = chain_task.clone();
             tokio::spawn(async move {
                 let _task = queued;
@@ -3116,7 +3123,7 @@ impl SwitchEngine {
                         .or_insert_with(|| Arc::new(Mutex::new(()))),
                 )
             };
-            let (_member_guard, checkout, session, mut member) = loop {
+            let (_member_guard, checkout, session, mut member, model_settings_revision) = loop {
                 let session = self.store.get_session(session_id)?;
                 if session.archived_at.is_some() {
                     return Err(SwitchError::Cancelled);
@@ -3158,11 +3165,13 @@ impl SwitchEngine {
                     )
                 };
                 let current_session = self.store.get_session(session_id)?;
-                let current_member = self.store.get_member(session_id, &task.target)?;
+                let (current_member, revision) = self
+                    .store
+                    .get_member_with_model_settings_revision(session_id, &task.target)?;
                 if session.isolation_mode == current_session.isolation_mode
                     && read_only == (current_member.access.read_only || turn_read_only)
                 {
-                    break (guard, checkout, current_session, current_member);
+                    break (guard, checkout, current_session, current_member, revision);
                 }
             };
             let access = mh_core::EffectiveAccessScope::resolve_with_inherited(
@@ -4012,28 +4021,38 @@ impl SwitchEngine {
 
             // Build token-conscious delta prompt
             let fresh_context = new_acp_sid != member.acp_session_id;
-            let snapshot = self
-                .store
-                .set_trajectory_settings(&turn_id, effective_model, effective_effort)
-                .and_then(|()| {
-                    if matches!(context, TurnContext::UserMessage(_))
-                        && matches!(purpose, TurnPurpose::Normal)
-                        && side_chat.is_none()
-                    {
-                        self.store.remember_direct_settings(
+            let snapshot = {
+                let epoch = rt.cancel_epoch.read().await;
+                self.store
+                    .set_trajectory_settings(&turn_id, effective_model, effective_effort)
+                    .and_then(|()| {
+                        if *epoch == epoch_at_start
+                            && matches!(
+                                context,
+                                TurnContext::UserMessage {
+                                    directly_addressed: true,
+                                    ..
+                                }
+                            )
+                            && matches!(purpose, TurnPurpose::Normal)
+                            && side_chat.is_none()
+                        {
+                            self.store.remember_direct_settings(
+                                session_id,
+                                &member.handle,
+                                model_settings_revision,
+                                effective_model,
+                                effective_effort,
+                            )?;
+                        }
+                        self.store.list_member_prompt_messages(
                             session_id,
-                            &member.handle,
-                            effective_model.or(wanted_model),
-                            effective_effort.or(wanted_effort),
-                        )?;
-                    }
-                    self.store.list_member_prompt_messages(
-                        session_id,
-                        (!fresh_context).then_some(member.last_seen_msg_seq),
-                        50,
-                        (!fresh_context).then_some(&member.handle),
-                    )
-                });
+                            (!fresh_context).then_some(member.last_seen_msg_seq),
+                            50,
+                            (!fresh_context).then_some(&member.handle),
+                        )
+                    })
+            };
             let (mut unseen, max_seen_seq) = match snapshot {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -4056,7 +4075,7 @@ impl SwitchEngine {
             )
             .await;
 
-            if let TurnContext::UserMessage(message_id)
+            if let TurnContext::UserMessage { message_id, .. }
             | TurnContext::ScheduledFollowUp { message_id, .. } = &context
             {
                 // The brief already carries this message. Keep its sequence in the cursor.
@@ -4094,7 +4113,7 @@ impl SwitchEngine {
                         None
                     })
                     .is_none_or(|previous| previous.catalog != Some(catalog));
-            let (full_prompt, activated_skills, accounting, wb_cursors) = self
+            let composed = self
                 .compose_prompt(
                     &session,
                     &member,
@@ -4113,6 +4132,20 @@ impl SwitchEngine {
                     },
                 )
                 .await;
+            let (full_prompt, activated_skills, accounting, wb_cursors) = match composed {
+                Ok(composed) => composed,
+                Err(error) => {
+                    *managed.active_turn_id.write().await = None;
+                    stream_listener
+                        .finish_failed_turn(
+                            &turn_id,
+                            &AcpError::Io(std::io::Error::other(error.to_string())),
+                            "context",
+                        )
+                        .await?;
+                    return Err(error.into());
+                }
+            };
             for activated in &activated_skills {
                 self.record_skill_use(session_id, &turn_id, activated);
             }
@@ -6752,7 +6785,8 @@ mod prompt_and_tool_scope_tests {
                         access: &mh_core::EffectiveAccessScope::default(),
                     },
                 )
-                .await;
+                .await
+                .unwrap();
             assert_eq!(
                 curation.contains("ToolName memory_curate_job"),
                 adapter == "antigravity"
@@ -6775,7 +6809,8 @@ mod prompt_and_tool_scope_tests {
                             access: &mh_core::EffectiveAccessScope::default(),
                         },
                     )
-                    .await;
+                    .await
+                    .unwrap();
                 assert_eq!(prompt.contains("<available_skills>"), include);
                 assert_eq!(prompt.contains("call_mcp_tool"), adapter == "antigravity");
                 assert_eq!(
@@ -7238,7 +7273,8 @@ mod prompt_and_tool_scope_tests {
                     access: &mh_core::EffectiveAccessScope::default(),
                 },
             )
-            .await;
+            .await
+            .unwrap();
         assert!(!omitted_prompt.contains("<client_time_zone>"));
 
         let resolved_explicit = mh_core::outbound_proxy::resolve_prompt_time_zone(
@@ -7264,7 +7300,8 @@ mod prompt_and_tool_scope_tests {
                     access: &mh_core::EffectiveAccessScope::default(),
                 },
             )
-            .await;
+            .await
+            .unwrap();
         assert!(explicit_prompt.contains("<client_time_zone>America/New_York</client_time_zone>"));
     }
 }

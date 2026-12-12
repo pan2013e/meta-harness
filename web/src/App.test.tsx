@@ -22,7 +22,7 @@ import { MemoryModal } from "./components/modals/MemoryModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { SharedAntigravityUsage } from "./components/modals/SharedAntigravityUsage";
-import { HarnessMaintenance } from "./components/modals/HarnessMaintenance";
+import { HarnessMaintenance, HarnessUpdates } from "./components/modals/HarnessMaintenance";
 import { AboutUpdates } from "./components/modals/AboutUpdates";
 import { NetworkSettings } from "./components/modals/NetworkSettings";
 import { SettingsBackup } from "./components/modals/SettingsBackup";
@@ -33,9 +33,9 @@ import { cleanWorktreePath, groupTrajectoryEvents } from "./components/drawer/tr
 import { TrajectoryRow } from "./components/drawer/TrajectoryRow";
 import { terminalDirectory } from "./components/chat/terminalPaths";
 import { api, WsHubClient } from "./api/client";
-import { composerDraftKey, useAppStore } from "./store/useAppStore";
+import { composerDraftKey, createAppStore, useAppStore } from "./store/useAppStore";
 import { notifyInApp, useInAppNotifications } from "./inAppNotifications";
-import type { ChatMessage, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
+import type { ChatMessage, HarnessOperation, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
 
 const testSession: Session = {
   id: "test-chat", title: "Test chat", project_id: null, isolation_mode: "shared_cwd",
@@ -153,6 +153,38 @@ it("offers browser and device-code sign-in from one Codex control", async () => 
   expect(screen.getByRole("button", { name: "Sign in with browser" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Use device code" }));
   await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
+});
+
+it("keeps a running CLI upgrade cancellable after a failed check and reopening updates", async () => {
+  useAppStore.setState({ probes: [{
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [],
+  }] });
+  let operation: HarnessOperation | null = null;
+  vi.spyOn(api, "harnessOperation").mockImplementation(async () => ({ operation }));
+  vi.spyOn(api, "checkHarnessVersion")
+    .mockResolvedValueOnce({ version: { installed: "1.0.0", published: "2.0.0", can_upgrade: true, can_sign_in: false } })
+    .mockRejectedValue(new Error("This harness is undergoing maintenance."));
+  vi.spyOn(api, "startHarnessOperation").mockImplementation(async () => {
+    operation = { kind: "upgrade", status: "running", output: "Updating CLI", accepts_input: false };
+    return { operation };
+  });
+  const cancel = vi.spyOn(api, "cancelHarnessOperation").mockResolvedValue({ cancelled: true });
+
+  const { unmount } = render(<HarnessUpdates />);
+  const check = () => fireEvent.click(screen.getByRole("button", { name: "Check all CLIs and ACP wrappers" }));
+  check();
+  fireEvent.click(await screen.findByRole("button", { name: "Upgrade CLI" }));
+  await screen.findByText("CLI upgrade · running");
+  check();
+  await screen.findByText("Version check failed");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled).toBe(false);
+
+  unmount();
+  render(<HarnessUpdates />);
+  expect(await screen.findByText("CLI upgrade · running")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith("codex"));
 });
 
 it("requires a detected sign-in in the Docker composer", () => {
@@ -1107,6 +1139,30 @@ it("retries a failed welcome-screen send in the same session", async () => {
   expect(selectSession).toHaveBeenCalledExactlyOnceWith(session.id);
 });
 
+it.each([undefined, 4])("applies the hop limit %s on first-send retry", async (maxHops) => {
+  const session = { ...testSession, max_hops: 11 };
+  const store = createAppStore();
+  store.setState({ selectSession: vi.fn().mockResolvedValue(undefined) });
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [] });
+  const patch = vi.spyOn(api, "patchSession").mockImplementation(async (_id, settings) => ({
+    session: { ...session, max_hops: settings.max_hops ?? 2 },
+  }));
+  const post = vi.spyOn(api, "postMessage")
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValueOnce({ message: { ...cachedChatMessage, session_id: session.id } });
+  const { sendMessage, updateComposerDraft } = store.getState();
+  const key = composerDraftKey(undefined, null);
+  updateComposerDraft(key, () => ({ settings: { max_hops: 2 } }));
+  await expect(sendMessage("Hello")).rejects.toThrow("Connection lost");
+  expect(patch).toHaveBeenNthCalledWith(1, session.id, { max_hops: 2 });
+
+  updateComposerDraft(key, () => ({ settings: { max_hops: maxHops } }));
+  await sendMessage("Hello");
+  expect(create).toHaveBeenCalledOnce();
+  expect(patch).toHaveBeenNthCalledWith(2, session.id, { max_hops: maxHops ?? 11 });
+  expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
+});
+
 it("keeps a new session draft across tab switches without creating a sidebar entry", async () => {
   const session: Session = {
     id: "s_existing", project_id: null, title: "Existing chat", base_branch: null, base_commit_sha: null,
@@ -1211,12 +1267,19 @@ it("shows a pending first message during workspace setup and restores a failed d
   const editor = screen.getByRole("textbox", { name: "Message group chat" });
   editor.textContent = "First prompt";
   fireEvent.input(editor);
+  const policy = screen.getByRole<HTMLButtonElement>("button", { name: "Approve for me, permission policy" });
+  fireEvent.click(policy);
+  const requireApproval = screen.getByRole<HTMLButtonElement>("button", { name: /^Require approval/ });
+  expect(requireApproval.disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(screen.getByText("Preparing workspace…")).toBeTruthy();
   expect(screen.getByText("First prompt")).toBeTruthy();
+  expect(policy.disabled).toBe(true);
+  expect(requireApproval.disabled).toBe(true);
   expect(post).not.toHaveBeenCalled();
   await act(async () => fail(new Error("Workspace creation failed")));
   expect(screen.queryByText("Preparing workspace…")).toBeNull();
+  expect(policy.disabled).toBe(false);
   expect(serializeMentionDom(editor)).toBe("First prompt");
 });
 

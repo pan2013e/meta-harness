@@ -203,7 +203,7 @@ docker compose --profile share up --no-build -d app share egress-proxy
 
 ### Per-account proxy, timezone, and locale
 
-Docker uses one profile per harness at `profiles/<adapter-id>` under the Meta-Harness data directory. This is the former separate profile location. Docker ignores `profile_dir` overrides. If you previously used the default CLI profile or a custom path, choose **Sign in** under **Settings → Harnesses**. Existing credentials stay in their original location.
+Docker uses one profile per built-in harness at `profiles/<adapter-id>` under the Meta-Harness data directory. This is the former separate profile location. Docker ignores `profile_dir` overrides for these harnesses. Custom adapters using manual quotas keep their existing configuration. If you previously used the default CLI profile or a custom path, choose **Sign in** under **Settings → Harnesses**. Existing credentials stay in their original location.
 
 When managing separate provider accounts on one container (for example with Mihomo listeners on ports `7891`–`7893`), configure each adapter in `/home/node/.config/meta-harness/harnesses.toml` (or `--config`):
 

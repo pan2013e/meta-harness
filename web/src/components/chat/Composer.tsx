@@ -930,7 +930,7 @@ export const Composer = memo(function Composer({
     setPermOpen(false);
     if (sessionLoading || workspaceLoadError) return;
     if (!activeSession) {
-      updateComposerDraft(draftKey, draft => ({ settings: { ...draft.settings, permission_policy: policy } }));
+      updateComposerDraft(draftKey, draft => draft.sending ? {} : ({ settings: { ...draft.settings, permission_policy: policy } }));
       return;
     }
     try {
@@ -1452,6 +1452,7 @@ export const Composer = memo(function Composer({
                 <Button variant="plain"
                   type="button"
                   hidden={sideChat}
+                  disabled={!activeSession && sending}
                   aria-label={`${approval.label}, permission policy`}
                   aria-expanded={permOpen}
                   onClick={() => {
@@ -1480,7 +1481,7 @@ export const Composer = memo(function Composer({
                         <Button variant="plain"
                           key={value}
                           type="button"
-                          disabled={Boolean(sessionLoading || workspaceLoadError)}
+                          disabled={Boolean(sessionLoading || workspaceLoadError || (!activeSession && sending))}
                           onClick={() => void handlePolicyChange(value)}
                           className={`w-full px-2.5 py-1.5 rounded-md text-left transition-colors ${
                             currentPolicy === value

@@ -8,6 +8,7 @@ import { useAppStore } from "../../store/useAppStore";
 import type { HarnessCliVersion, HarnessOperation } from "../../types/api";
 
 const actionClass = "settings-button";
+type VersionCheck = { version: HarnessCliVersion | null };
 
 function signInLinks(output: string): string[] {
   const trustedDomains = ["openai.com", "chatgpt.com", "google.com", "antigravity.google", "claude.com", "claude.ai", "anthropic.com"];
@@ -24,17 +25,20 @@ function signInLinks(output: string): string[] {
   });
 }
 
-export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offersSignIn, offersDeviceCode, checkedVersion }: {
-  checkedVersion?: HarnessCliVersion;
+export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offersSignIn, offersDeviceCode, updates }: {
   adapterId: string;
   profile?: string | null;
-  hasSavedProfile: boolean;
-  offersSignIn: boolean;
-  offersDeviceCode: boolean;
+  hasSavedProfile?: boolean;
+  offersSignIn?: boolean;
+  offersDeviceCode?: boolean;
+  updates?: { displayName: string; check?: VersionCheck };
 }) {
   const imageManaged = useAppStore(s => s.remoteAccess);
-  const [version, setVersion] = useState<HarnessCliVersion | null>(checkedVersion ?? null);
-  useEffect(() => setVersion(checkedVersion ?? null), [checkedVersion]);
+  const checkedVersion = updates?.check;
+  const showsUpdates = Boolean(updates);
+  const [versionCheck, setVersionCheck] = useState(checkedVersion);
+  useEffect(() => setVersionCheck(checkedVersion), [checkedVersion]);
+  const version = versionCheck?.version;
   const [operation, setOperation] = useState<HarnessOperation | null>(null);
   const [working, setWorking] = useState(false);
   const [signInMenu, setSignInMenu] = useState(false);
@@ -45,7 +49,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
   useEffect(() => {
     let active = true;
     void api.harnessOperation(adapterId).then(({ operation }) => {
-      if (active) setOperation(operation);
+      if (active) setOperation(current => current ?? operation);
     }).catch(() => undefined);
     return () => { active = false; };
   }, [adapterId]);
@@ -70,12 +74,14 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
         if (next?.status === "completed") {
           notifyInApp(next.kind === "sign_in" ? `@${adapterId} profile signed in.` : `@${adapterId} ${component} updated.`, "success");
           setCode("");
-          setVersion(null);
           try {
-            if (next.kind !== "sign_in" && checkedVersion) {
+            if (next.kind !== "sign_in" && showsUpdates) {
               const checked = await api.checkHarnessVersion(adapterId);
-              if (active) setVersion(checked.version);
+              if (active) setVersionCheck(checked);
             }
+          } catch (cause) {
+            if (active) setVersionCheck({ version: null });
+            throw cause;
           } finally {
             if (active) setOperation(next);
           }
@@ -88,7 +94,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
       }
     }, 900);
     return () => { active = false; window.clearInterval(timer); };
-  }, [adapterId, running, checkedVersion]);
+  }, [adapterId, running, showsUpdates]);
 
   const run = async (action: () => Promise<void>) => {
     setWorking(true);
@@ -108,7 +114,8 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
     setOperation(operation);
   });
 
-  if (!checkedVersion && !offersSignIn && (imageManaged || !hasSavedProfile) && !running) return null;
+  const visibleOperation = operation && (showsUpdates ? operation.kind !== "sign_in" : operation.kind === "sign_in" || running);
+  if (showsUpdates ? !versionCheck && !visibleOperation : !offersSignIn && (imageManaged || !hasSavedProfile) && !running) return null;
   const output = (operation?.output ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   const authorization = operation?.authorization_url;
   const links = operation?.kind === "sign_in" && running
@@ -118,7 +125,9 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
     : [];
 
   return (
-    <div className={checkedVersion ? "space-y-2 text-xs" : "space-y-2 border-t border-line pt-2 text-xs"}>
+    <div className={updates ? "space-y-2 rounded-lg border border-line bg-inset p-3 text-xs" : "space-y-2 border-t border-line pt-2 text-xs"}>
+      {updates && <h4 className="text-sm font-medium">{updates.displayName}</h4>}
+      {updates && version === null && <p className="text-xs text-neg">Version check failed</p>}
       <div className="flex flex-wrap items-center gap-2">
         {offersSignIn && (
           <div className="relative" onBlur={(event) => {
@@ -173,7 +182,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
           </button>
         )}
       </div>
-      {operation && (operation.kind === "sign_in") === !checkedVersion && (
+      {visibleOperation && (
         <div className="space-y-2 rounded-lg border border-line bg-inset px-2.5 py-2">
           <div className="flex items-center justify-between gap-2">
             <span role="status" className={operation.status === "failed" ? "text-neg" : "text-ink"}>
@@ -221,13 +230,13 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
 export function HarnessUpdates() {
   const probes = useAppStore(state => state.probes).filter(probe => probe.installed);
   const [checking, setChecking] = useState(false);
-  const [versions, setVersions] = useState<Record<string, HarnessCliVersion | null>>({});
+  const [versions, setVersions] = useState<Record<string, VersionCheck>>({});
   if (!probes.length) return null;
   const check = async () => {
     setChecking(true);
     const results = await Promise.allSettled(probes.map(probe => api.checkHarnessVersion(probe.adapter_id)));
     setVersions(Object.fromEntries(results.map((result, index) => [
-      probes[index].adapter_id, result.status === "fulfilled" ? result.value.version : null,
+      probes[index].adapter_id, result.status === "fulfilled" ? result.value : { version: null },
     ])));
     setChecking(false);
   };
@@ -238,16 +247,8 @@ export function HarnessUpdates() {
           {checking ? "Checking…" : "Check all CLIs and ACP wrappers"}
         </Button>
       </div>
-      {probes.map(({ adapter_id, display_name }) => {
-        const version = versions[adapter_id];
-        if (version === undefined) return null;
-        return <div key={adapter_id} className="space-y-1 rounded-lg border border-line bg-inset p-3">
-          <h4 className="text-sm font-medium">{display_name}</h4>
-          {version ? <HarnessMaintenance adapterId={adapter_id} checkedVersion={version}
-            hasSavedProfile={false} offersSignIn={false} offersDeviceCode={false} />
-            : <p className="text-xs text-neg">Version check failed</p>}
-        </div>;
-      })}
+      {probes.map(({ adapter_id, display_name }) => <HarnessMaintenance key={adapter_id} adapterId={adapter_id}
+        updates={{ displayName: display_name, check: versions[adapter_id] }} />)}
     </section>
   );
 }

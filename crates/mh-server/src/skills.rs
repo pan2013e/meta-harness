@@ -390,7 +390,7 @@ pub async fn delete_skill(
     if slug == BUILTIN_META_HARNESS_DOCS_ID {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
-            "The preinstalled Meta-Harness Docs skill can be disabled or reset, not uninstalled.",
+            "The preinstalled Meta-Harness Docs skill can be disabled in Settings.",
         ));
     }
 

@@ -9,10 +9,10 @@
 
 ### Changed
 
-- Docker uses one managed profile per harness under the app data directory. Existing default or custom profile users may need to sign in again. Native profile options remain available.
+- Docker uses one managed profile per built-in harness under the app data directory. Existing default or custom profile users may need to sign in again. Native profile options remain available.
 - Show a compact context total, put mobile quota summaries in the workspace menu, and open touch menus beside their controls. Rotate quick starts when opening a fresh draft.
 - Identify orchestrator and dispatched replies in chat. Reply uses the current orchestrator alias or the original member and includes context for dispatched work.
-- Include the app version in the bundled Meta-Harness Docs guide. Built-in skill files are read-only in Settings and the API.
+- Include the app version in the bundled Meta-Harness Docs guide. Built-in skill files are read-only in Settings and the API. Startup backs up previous files under `skills/.meta-harness-docs-backup-*/` before replacing them.
 
 ### Fixed
 

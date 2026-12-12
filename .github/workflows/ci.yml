@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     strategy:
@@ -28,6 +32,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/media/screenshots/
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -143,7 +151,8 @@ jobs:
         shell: bash
         run: |
           npm ci --prefix desktop
-          cargo build --locked --bin meta-harness
+          # Workspace integration tests already built the native backend.
+          test -x target/debug/meta-harness
           node desktop/native-smoke.cjs
       - name: Install Playwright browsers and Linux dependencies
         if: runner.os == 'Linux'
@@ -160,7 +169,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm run test:e2e -- --grep-invert @platform --shard="$BROWSER_SHARD/3"
+          # The Linux job has time for a second shard while macOS runs Electron
+          # and Windows links the workspace. Keep two browser workers per host.
+          npm run test:e2e -- --grep-invert @platform --shard="$BROWSER_SHARD/4"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            npm run test:e2e -- --grep-invert @platform --shard=4/4
+          fi
           npm run test:e2e -- --grep @platform
       - name: Upload Playwright failure traces
         if: failure()

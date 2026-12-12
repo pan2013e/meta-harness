@@ -76,6 +76,12 @@ pub(crate) fn managed_profile(data_dir: &Path, id: &str) -> Option<PathBuf> {
 
 pub fn container_profiles(config: &mut AppConfig, data_dir: &Path) -> std::io::Result<()> {
     for (id, adapter) in &mut config.adapters {
+        if !matches!(
+            adapter.quota_provider.as_str(),
+            "codex_local" | "claude_local" | "google_local"
+        ) {
+            continue;
+        }
         let path = managed_profile(data_dir, id).ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -897,5 +903,20 @@ mod tests {
             assert!(expected.is_dir());
             assert_eq!(adapter.profile_dir, Some(expected));
         }
+    }
+
+    #[test]
+    fn container_preserves_custom_manual_adapter_without_a_managed_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config: AppConfig =
+            toml::from_str("[adapters.custom]\ncommand = 'custom-acp'\nargs = ['acp']").unwrap();
+        container_profiles(&mut config, root.path()).unwrap();
+
+        let adapter = &config.adapters["custom"];
+        assert_eq!(adapter.command, "custom-acp");
+        assert_eq!(adapter.args, ["acp"]);
+        assert_eq!(adapter.quota_provider, "manual");
+        assert!(adapter.profile_dir.is_none());
+        assert!(!managed_profile(root.path(), "custom").unwrap().exists());
     }
 }

@@ -19,6 +19,5 @@ pub use session_base::SessionBaseStatus;
 pub use skills::{
     BUILTIN_META_HARNESS_DOCS_FILES, BUILTIN_META_HARNESS_DOCS_ID, ensure_builtin_skills,
     list_skills_with_roots, project_skill_state_key, read_skill_file_from_summary,
-    reset_builtin_skill,
 };
 mod questions;

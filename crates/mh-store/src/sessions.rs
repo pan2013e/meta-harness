@@ -799,6 +799,7 @@ impl Store {
              ON CONFLICT(session_id, handle) DO UPDATE SET
                 direct_model = CASE WHEN adapter_id = excluded.adapter_id THEN direct_model END,
                 direct_effort = CASE WHEN adapter_id = excluded.adapter_id THEN direct_effort END,
+                model_settings_revision = model_settings_revision + (adapter_id <> excluded.adapter_id),
                 adapter_id = excluded.adapter_id,
                 display_name = excluded.display_name,
                 role = excluded.role,
@@ -825,8 +826,17 @@ impl Store {
     }
 
     pub fn get_member(&self, session_id: &str, handle: &str) -> Result<SessionMember, StoreError> {
+        self.get_member_with_model_settings_revision(session_id, handle)
+            .map(|(member, _)| member)
+    }
+
+    pub fn get_member_with_model_settings_revision(
+        &self,
+        session_id: &str,
+        handle: &str,
+    ) -> Result<(SessionMember, i64), StoreError> {
         let conn = self.conn()?;
-        Self::read_member(&conn, session_id, handle)
+        Self::read_member_with_model_settings_revision(&conn, session_id, handle)
     }
 
     fn read_member(
@@ -834,13 +844,23 @@ impl Store {
         session_id: &str,
         handle: &str,
     ) -> Result<SessionMember, StoreError> {
+        Self::read_member_with_model_settings_revision(conn, session_id, handle)
+            .map(|(member, _)| member)
+    }
+
+    fn read_member_with_model_settings_revision(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        handle: &str,
+    ) -> Result<(SessionMember, i64), StoreError> {
         conn.query_row(
             "SELECT session_id, handle, adapter_id, display_name, role, persona_prompt,
                     worktree_branch, worktree_path, acp_session_id, active_model, active_effort,
-                    last_seen_msg_seq, read_only, writable_paths_json, read_only_paths_json
+                    last_seen_msg_seq, read_only, writable_paths_json, read_only_paths_json,
+                    model_settings_revision
              FROM session_members WHERE session_id = ?1 AND handle = ?2",
             params![session_id, handle],
-            map_member_row,
+            |row| Ok((map_member_row(row)?, row.get("model_settings_revision")?)),
         )
         .optional()?
         .ok_or_else(|| StoreError::NotFound(format!("member {session_id}/{handle}")))
@@ -988,7 +1008,8 @@ impl Store {
              SET active_model = CASE WHEN ?1 THEN ?2 ELSE active_model END,
                  active_effort = CASE WHEN ?3 THEN ?4 ELSE active_effort END,
                  direct_model = CASE WHEN NOT (?1 OR ?3) THEN direct_model END,
-                 direct_effort = CASE WHEN NOT (?1 OR ?3) THEN direct_effort END
+                 direct_effort = CASE WHEN NOT (?1 OR ?3) THEN direct_effort END,
+                 model_settings_revision = model_settings_revision + (?1 OR ?3)
              WHERE session_id = ?5 AND handle = ?6
              RETURNING session_id, handle, adapter_id, display_name, role, persona_prompt,
                        worktree_branch, worktree_path, acp_session_id, active_model, active_effort,

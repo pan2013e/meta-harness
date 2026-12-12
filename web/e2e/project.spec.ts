@@ -1,5 +1,13 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
+
+async function expectProjectPreview(page: Page) {
+  const iframe = page.locator('iframe[title="preview.html webpage"]');
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+  // Firefox can expose the initial about:blank frame before the signed preview navigates.
+  await expect.poll(() => page.frame({ url: "**/preview/**/preview.html" }), { timeout: 15_000 }).not.toBeNull();
+  await expect(iframe.contentFrame().getByRole("heading", { name: "Browser test preview" })).toBeVisible();
+}
 
 test("opens a workspace file from chat in a sandboxed preview tab", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -11,9 +19,7 @@ test("opens a workspace file from chat in a sandboxed preview tab", async ({ pag
   await previewLink.click();
   const tabs = page.getByRole("navigation", { name: "Open tabs" });
   await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
-  const iframe = page.locator('iframe[title="preview.html webpage"]');
-  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
-  await expect(iframe.contentFrame().getByRole("heading", { name: "Browser test preview" })).toBeVisible();
+  await expectProjectPreview(page);
   await tabs.getByRole("button", { name: workspace.title, exact: true }).click();
   await expect(previewLink).toBeVisible();
 });
@@ -194,8 +200,7 @@ test("opens workspace files from the tree and checkpoints an edit from Quick ope
   await sidebar.getByRole("button", { name: /^preview.html/ }).click();
   const tabs = page.getByRole("navigation", { name: "Open tabs" });
   await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
-  const frame = page.locator('iframe[title="preview.html webpage"]');
-  await expect(frame.contentFrame().getByRole("heading", { name: "Browser test preview" })).toBeVisible();
+  await expectProjectPreview(page);
 
   if (!hasTouch) {
     await tabs.getByRole("button", { name: workspace.title, exact: true }).click();

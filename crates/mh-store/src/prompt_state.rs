@@ -21,13 +21,14 @@ impl Store {
         &self,
         session_id: &str,
         handle: &str,
+        model_settings_revision: i64,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<(), StoreError> {
         self.conn()?.execute(
-            "UPDATE session_members SET direct_model = ?3, direct_effort = ?4
-             WHERE session_id = ?1 AND handle = ?2",
-            params![session_id, handle, model, effort],
+            "UPDATE session_members SET direct_model = ?4, direct_effort = ?5
+             WHERE session_id = ?1 AND handle = ?2 AND model_settings_revision = ?3",
+            params![session_id, handle, model_settings_revision, model, effort],
         )?;
         Ok(())
     }

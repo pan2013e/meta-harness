@@ -70,7 +70,7 @@ trap finish EXIT
   # fixtures. The cache directory and the server socket remain checkout-specific.
   cache_ready=0
   if command -v sccache >/dev/null && command -v rustc >/dev/null &&
-      [[ ${RUSTC_WRAPPER-unset} != "" && ${2:-} != env ]]; then
+      [[ ${RUSTC_WRAPPER-unset} != "" && ! ( ${2:-} == env && ${3:-} == RUSTC_WRAPPER= ) ]]; then
     if TMPDIR=/tmp timeout 20s sccache rustc --version; then
       cache_ready=1
     else
@@ -86,7 +86,9 @@ trap finish EXIT
         -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm 'test: exercise private index'
       echo "PASS isolated Git fixture commit"
       failed=0
-      if ! command -v sccache >/dev/null || ! command -v rustc >/dev/null; then
+      if [[ ${RUSTC_WRAPPER-unset} == "" ]]; then
+        echo "UNAVAILABLE cache socket: RUSTC_WRAPPER is disabled"
+      elif ! command -v sccache >/dev/null || ! command -v rustc >/dev/null; then
         echo "UNAVAILABLE cache socket: install sccache and Rust"
       elif (( cache_ready )); then
         echo "PASS cache socket: $SCCACHE_SERVER_UDS"

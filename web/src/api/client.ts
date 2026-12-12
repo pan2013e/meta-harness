@@ -135,6 +135,7 @@ export interface InboxChat {
   active: boolean;
   failed_check: boolean;
   recovery: InboxMessageTarget | null;
+  turn_recovery?: InboxMessageTarget | null;
   result_at: number | null;
   review?: import("../types/api").SessionReview;
 }
@@ -905,6 +906,15 @@ export const api = {
     apiFetch<{ session: Session; harness_warnings?: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+  previewTurnRecovery: (sessionId: string, messageId: string) =>
+    apiFetch<{ candidates: import("../types/api").TurnRecoveryCandidate[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/turn-recovery/${encodeURIComponent(messageId)}`,
+    ),
+  decideTurnRecovery: (sessionId: string, messageId: string, action: import("../types/api").TurnRecoveryAction) =>
+    apiFetch<{ message: ChatMessage }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/turn-recovery/${encodeURIComponent(messageId)}`,
+      { method: "POST", body: JSON.stringify(action) },
     ),
   requestCheckFix: (sessionId: string, commitSha: string) =>
     apiFetch<{ message: ChatMessage }>(`/api/sessions/${encodeURIComponent(sessionId)}/check-fix`, {

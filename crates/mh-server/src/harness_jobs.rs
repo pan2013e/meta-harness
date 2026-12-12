@@ -200,6 +200,7 @@ fn profile_io_error(cause: std::io::Error) -> (StatusCode, Json<Value>) {
 }
 
 async fn activate_profile(state: &AppState, id: &str, profile: Option<PathBuf>) {
+    state.switch.recovery_profile_changed(id).await;
     state.switch.supervisor.retire_adapter(id).await;
     let mut config = state.switch.config.write().await;
     if let Some(adapter) = config.adapters.get_mut(id) {

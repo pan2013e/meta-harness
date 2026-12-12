@@ -122,6 +122,7 @@ export interface CreateSessionRequest {
 }
 
 export interface PatchSessionRequest {
+  auto_handoff_on_rate_limit?: boolean;
   title?: string | null;
   orchestrator_member?: string | null;
   confirm_before_dispatch?: boolean | null;
@@ -146,6 +147,7 @@ export interface Session {
   isolation_mode: IsolationMode;
   orchestrator_member: string | null;
   confirm_before_dispatch: boolean;
+  auto_handoff_on_rate_limit?: boolean;
   max_hops: number;
   permission_policy: PermissionPolicy;
   working_summary: string;
@@ -1153,3 +1155,37 @@ export interface SketchboardPlanRun {
   budget: number;
   tasks: SketchboardPlanTask[];
 }
+
+export type TurnRecoveryState = "paused" | "waiting" | "confirm" | "expired" | "handing_off" | "handed_off" | "resumed" | "stopped";
+
+export interface TurnRecovery {
+  state: TurnRecoveryState;
+  adapter: string;
+  sign_in: boolean;
+  reset_at: number | null;
+  expires_at: number | null;
+  remaining_steps: string[];
+  evidence: string[];
+  revision: string | null;
+  recipient: string | null;
+  automatic_transfer?: boolean;
+  outcome: string | null;
+}
+
+export interface TurnRecoveryCandidate {
+  target: string;
+  adapter: string;
+  quota: number;
+  preview: string;
+  revision: string;
+  read_only: boolean;
+  task_scope: AccessScope;
+  inherited_scope: AccessScope[];
+  member_scope: AccessScope;
+  context: string;
+}
+
+export type TurnRecoveryAction =
+  | { action: "wait"; resume_when_available: boolean; hours?: number }
+  | { action: "hand_off"; target: string; preview: string }
+  | { action: "resume" | "stop" };

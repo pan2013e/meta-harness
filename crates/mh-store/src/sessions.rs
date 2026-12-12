@@ -28,6 +28,7 @@ pub struct PatchSessionParams {
     pub title: Option<String>,
     pub orchestrator_member: Option<Option<String>>,
     pub confirm_before_dispatch: Option<bool>,
+    pub auto_handoff_on_rate_limit: Option<bool>,
     pub max_hops: Option<u32>,
     pub permission_policy: Option<PermissionPolicy>,
     pub working_summary: Option<String>,
@@ -319,7 +320,7 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
                  FROM sessions WHERE project_id = ?1 AND side_chat_parent_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -331,7 +332,7 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
                  FROM sessions WHERE project_id IS NULL AND side_chat_parent_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -362,7 +363,7 @@ impl Store {
                     integration_branch, integration_wt_path, isolation_mode,
                     orchestrator_member, confirm_before_dispatch, max_hops,
                     permission_policy, working_summary, archived_at, created_at, updated_at,
-                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
              FROM sessions{where_clause} ORDER BY updated_at DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -386,6 +387,9 @@ impl Store {
         }
         if let Some(c) = patch.confirm_before_dispatch {
             current.confirm_before_dispatch = c;
+        }
+        if let Some(value) = patch.auto_handoff_on_rate_limit {
+            current.auto_handoff_on_rate_limit = value;
         }
         if let Some(m) = patch.max_hops {
             current.max_hops = m;
@@ -421,8 +425,8 @@ impl Store {
              SET title = ?1, orchestrator_member = ?2, confirm_before_dispatch = ?3,
                  max_hops = ?4, permission_policy = ?5, working_summary = ?6, archived_at = ?7,
                  updated_at = ?8, pinned = ?9, guidance_mode = ?10, check_command_override = ?11,
-                 workspace_backend_override = ?12, active_whiteboard_id = ?13
-             WHERE id = ?14",
+                 workspace_backend_override = ?12, active_whiteboard_id = ?13, auto_handoff_on_rate_limit = ?14
+             WHERE id = ?15",
             params![
                 current.title,
                 current.orchestrator_member,
@@ -439,6 +443,7 @@ impl Store {
                     .workspace_backend_override
                     .map(WorkspaceBackendKind::as_str),
                 current.active_whiteboard_id,
+                current.auto_handoff_on_rate_limit,
                 id,
             ],
         )?;
@@ -650,7 +655,7 @@ impl Store {
                        integration_branch, integration_wt_path, isolation_mode,
                        orchestrator_member, confirm_before_dispatch, max_hops,
                        permission_policy, working_summary, archived_at, created_at, updated_at,
-                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq",
+                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit",
         )?;
         let archived: Vec<Session> = stmt
             .query_map([], map_session_row)?
@@ -1117,7 +1122,7 @@ fn read_session(conn: &rusqlite::Connection, id: &str) -> Result<Session, StoreE
                 integration_branch, integration_wt_path, isolation_mode,
                 orchestrator_member, confirm_before_dispatch, max_hops,
                 permission_policy, working_summary, archived_at, created_at, updated_at,
-                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
          FROM sessions WHERE id = ?1",
         [id],
         map_session_row,
@@ -1160,6 +1165,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         active_whiteboard_id: row.get(22)?,
         side_chat_parent_id: row.get(23)?,
         side_chat_anchor_seq: row.get(24)?,
+        auto_handoff_on_rate_limit: row.get(25)?,
     })
 }
 

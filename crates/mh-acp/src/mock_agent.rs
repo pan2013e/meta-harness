@@ -425,7 +425,18 @@ async fn handle_prompt(
         .await;
     }
 
+    if directive_text.contains("[MOCK:429_AFTER_EXECUTE]") {
+        emit_update(
+            &stdout,
+            &sid,
+            "tool_call",
+            json!({"toolCallId": "mock-execute", "kind": "execute", "status": "completed"}),
+        )
+        .await;
+    }
+
     if directive_text.contains("[MOCK:429]")
+        || directive_text.contains("[MOCK:429_AFTER_EXECUTE]")
         || extract_tag_attr(directive_text, "[MOCK:429", "model").as_deref() == Some(model.as_str())
         || (directive_text.contains("<executor_conflict_resolution>")
             && cwd.join("fixture-rate-limit-resolution").is_file())

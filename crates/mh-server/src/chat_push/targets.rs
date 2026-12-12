@@ -159,8 +159,14 @@ impl Target {
                         }
                         let pointer = store.turn_reply_pointer(&session, &id).ok()??;
                         let message = store.get_message(&pointer.0).ok()?;
+                        let recovery = &message.metadata["turn_recovery"]["state"];
                         if message.chain_id.starts_with("scheduled_follow_up_")
                             || chain.is_some_and(|chain| message.chain_id != chain)
+                            || (failed
+                                && matches!(
+                                    recovery.as_str(),
+                                    Some("stopped" | "resumed" | "handed_off")
+                                ))
                             || (failed && store.has_newer_user_message(&session, pointer.1).ok()?)
                         {
                             return None;

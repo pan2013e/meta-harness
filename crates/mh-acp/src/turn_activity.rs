@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -9,6 +9,7 @@ use tokio::{sync::Notify, time::Instant};
 
 pub struct TurnActivity {
     started: Instant,
+    uncertain_effects: AtomicBool,
     last_activity: AtomicU64,
     paused_waits: AtomicUsize,
     resumed: Notify,
@@ -18,6 +19,7 @@ impl Default for TurnActivity {
     fn default() -> Self {
         Self {
             started: Instant::now(),
+            uncertain_effects: AtomicBool::new(false),
             last_activity: AtomicU64::new(0),
             paused_waits: AtomicUsize::new(0),
             resumed: Notify::new(),
@@ -26,6 +28,14 @@ impl Default for TurnActivity {
 }
 
 impl TurnActivity {
+    pub fn mark_uncertain_effects(&self) {
+        self.uncertain_effects.store(true, Ordering::Release);
+    }
+
+    pub fn uncertain_effects(&self) -> bool {
+        self.uncertain_effects.load(Ordering::Acquire)
+    }
+
     pub fn record(&self) {
         let elapsed = self.started.elapsed().as_millis();
         self.last_activity

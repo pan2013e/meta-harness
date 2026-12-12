@@ -468,6 +468,7 @@ pub struct PatchSessionRequest {
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub orchestrator_member: Option<Option<String>>,
     pub confirm_before_dispatch: Option<bool>,
+    pub auto_handoff_on_rate_limit: Option<bool>,
     pub max_hops: Option<u32>,
     pub permission_policy: Option<PermissionPolicy>,
     pub archived: Option<bool>,
@@ -676,6 +677,7 @@ pub async fn patch_session(
             title: body.title,
             orchestrator_member: body.orchestrator_member,
             confirm_before_dispatch: body.confirm_before_dispatch,
+            auto_handoff_on_rate_limit: body.auto_handoff_on_rate_limit,
             max_hops: body.max_hops,
             permission_policy: body.permission_policy,
             working_summary: None,

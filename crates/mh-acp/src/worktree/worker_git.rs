@@ -362,6 +362,15 @@ impl WorkerGitStage {
         Err(git_error("No retained Git stage matches this turn."))
     }
 
+    /// A replacement worker cannot continue from an unrecovered private stage.
+    pub async fn verified_empty_for_handoff(&self) -> bool {
+        let root = self.root.clone();
+        matches!(
+            tokio::task::spawn_blocking(move || retained::stage_is_empty(&root, None)).await,
+            Ok(Ok(true))
+        )
+    }
+
     pub async fn seal(&self) -> Result<SealedWorkerGit, AcpError> {
         self.seal_snapshot(false).await
     }

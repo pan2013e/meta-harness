@@ -61,6 +61,7 @@ struct Chat {
     active: bool,
     failed_check: bool,
     recovery: Option<MessageTarget>,
+    turn_recovery: Option<MessageTarget>,
     result_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<review::Review>,
@@ -203,6 +204,7 @@ struct InboxCatalog {
     unavailable_projects: Vec<ProjectName>,
     sessions: Vec<Session>,
     recoveries: HashMap<String, (String, i64)>,
+    turn_recoveries: HashMap<String, (String, i64)>,
     result_times: HashMap<String, i64>,
     dispatch_sessions: HashSet<String>,
     recent_reviews: HashSet<String>,
@@ -231,6 +233,7 @@ impl InboxCatalog {
             unavailable_projects,
             sessions: store.list_all_sessions(false).map_err(storage_error)?,
             recoveries: store.inbox_recoveries().map_err(storage_error)?,
+            turn_recoveries: store.pending_turn_recovery().map_err(storage_error)?,
             result_times: store
                 .inbox_recent_results(
                     chrono::Utc::now().timestamp_millis() - RECENT_RESULTS_WINDOW_MS,
@@ -283,6 +286,10 @@ impl InboxCatalog {
                 .recoveries
                 .remove(&session.id)
                 .map(|(id, seq)| MessageTarget { id, seq });
+            let turn_recovery = self
+                .turn_recoveries
+                .remove(&session.id)
+                .map(|(id, seq)| MessageTarget { id, seq });
             let failed_check = session
                 .last_check_status
                 .as_ref()
@@ -298,11 +305,15 @@ impl InboxCatalog {
             if project.is_some_and(|project| !project.in_recents)
                 && requests.is_empty()
                 && recovery.is_none()
+                && turn_recovery.is_none()
             {
                 continue;
             }
-            let needs_attention =
-                !requests.is_empty() || recovery.is_some() || failed_check || active;
+            let needs_attention = !requests.is_empty()
+                || recovery.is_some()
+                || turn_recovery.is_some()
+                || failed_check
+                || active;
             let result_at = self.result_times.remove(&session.id);
             if !needs_attention && result_at.is_none() {
                 continue;
@@ -319,6 +330,7 @@ impl InboxCatalog {
                 active,
                 failed_check,
                 recovery,
+                turn_recovery,
                 result_at,
                 review: None,
             };
@@ -549,6 +561,7 @@ async fn review_chat(
             active: false,
             failed_check: false,
             recovery: None,
+            turn_recovery: None,
             result_at: None,
             review: None,
         }
@@ -685,6 +698,7 @@ mod tests {
             unavailable_projects: Vec::new(),
             sessions,
             recoveries: HashMap::new(),
+            turn_recoveries: HashMap::new(),
             result_times,
             dispatch_sessions: HashSet::new(),
             recent_reviews: HashSet::new(),

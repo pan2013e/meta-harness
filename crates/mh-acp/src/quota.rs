@@ -270,6 +270,20 @@ impl QuotaTracker {
             .await
     }
 
+    /// Recovery must use an actual observation after the failed turn.
+    pub async fn observed_live_quota_since(&self, adapter: &str, since: i64) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.live_cache
+            .read()
+            .await
+            .get(adapter)
+            .is_some_and(|entry| {
+                entry.fetched_at_ms > since
+                    && now - entry.fetched_at_ms < entry.ttl_ms
+                    && entry.outcome.source == Some(QuotaSource::LiveProbe)
+            })
+    }
+
     pub async fn refresh_all(
         self: &std::sync::Arc<Self>,
         config: &AppConfig,

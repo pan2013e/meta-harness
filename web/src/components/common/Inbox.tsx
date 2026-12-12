@@ -32,7 +32,7 @@ function groupChats(chats: InboxChat[], now: number) {
       const sleeping = chat.requests.filter(request => (request.snoozed_until ?? 0) > now);
       if (awake.length) waiting.push({ ...chat, requests: awake });
       if (sleeping.length) snoozed.push({ ...chat, requests: sleeping });
-    } else if (chat.failed_check || chat.recovery || chat.review?.state === "unverified" || chat.review?.state === "failed") {
+    } else if (chat.failed_check || chat.recovery || chat.turn_recovery || chat.review?.state === "unverified" || chat.review?.state === "failed") {
       followUp.push(chat);
     } else if (chat.review?.state === "ready") {
       review.push(chat);
@@ -179,7 +179,7 @@ export function Inbox() {
     try {
       const reviewed = request && await api.markInbox(chat.session_id, request.id, { kind: "read" });
       const app = useAppStore.getState();
-      const target = request?.message ?? chat.recovery;
+      const target = request?.message ?? chat.turn_recovery ?? chat.recovery;
       await app.openReferencedChat(chat.project_id, chat.parent?.[0] ?? chat.session_id,
         chat.parent ? { id: chat.session_id, title: chat.title } : undefined,
         target ? { sessionId: chat.session_id, messageId: target.id, seq: target.seq } : undefined);
@@ -190,7 +190,7 @@ export function Inbox() {
       if (reviewed && reviewed.hop && current.activeSession?.id === chat.session_id) {
         useAppStore.setState({ hopPaused: reviewed.hop });
       }
-      if (!request && (chat.failed_check || chat.review) && !chat.recovery && current.activeSession?.id === chat.session_id) {
+      if (!request && (chat.failed_check || chat.review) && !chat.recovery && !chat.turn_recovery && current.activeSession?.id === chat.session_id) {
         current.setDiffModalOpen(true);
       }
       if (request) setSelected(request.id);
@@ -315,8 +315,8 @@ export function Inbox() {
               <span className="min-w-0 wrap-break-word text-sm font-medium">{chat.title}
                 <span className="block text-xs font-normal text-ink-muted">{location(chat)}</span>
               </span>
-              {(chat.recovery || chat.failed_check || chat.review) && <span className="shrink-0 text-xs text-ink-muted">
-                {chat.recovery ? "Interrupted Git work" : chat.failed_check ? "Check failed" : chat.review?.state === "checking" ? "Check running"
+              {(chat.turn_recovery || chat.recovery || chat.failed_check || chat.review) && <span className="shrink-0 text-xs text-ink-muted">
+                {chat.turn_recovery ? "Paused task" : chat.recovery ? "Interrupted Git work" : chat.failed_check ? "Check failed" : chat.review?.state === "checking" ? "Check running"
                   : chat.review?.changed_since_review ? "Changes since your review" : chat.review?.state === "unverified" ? "Current changes unverified"
                     : chat.review?.state === "ready" ? (chat.review.check_configured ? "Check passed" : "No check configured") : null}
               </span>}

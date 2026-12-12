@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 49;
+pub const LATEST_SCHEMA_VERSION: i64 = 50;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -964,6 +964,17 @@ pub(crate) fn apply_migrations_through(
             INSERT INTO schema_migrations(version) VALUES (49);
             COMMIT;",
         )?;
+    }
+    if current_ver < 50 && latest_version >= 50 {
+        use crate::turn_recovery::OPEN_RECOVERY;
+        conn.execute_batch(&format!(
+            "BEGIN;
+             ALTER TABLE sessions ADD COLUMN auto_handoff_on_rate_limit INTEGER NOT NULL DEFAULT 0;
+             CREATE INDEX idx_messages_pending_turn_recovery ON messages(session_id, seq DESC)
+                 WHERE {OPEN_RECOVERY};
+             INSERT INTO schema_migrations(version) VALUES (50);
+             COMMIT;",
+        ))?;
     }
     Ok(())
 }

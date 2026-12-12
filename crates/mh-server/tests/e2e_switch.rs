@@ -6991,9 +6991,9 @@ async fn persona_scopes_disallow_broker_and_direct_writes() {
 }
 
 #[tokio::test]
-async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
+async fn paused_and_opted_in_handoff_tasks_keep_their_access_scope() {
     use mh_core::{TurnStatus, WsEvent};
-    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let (base, engine, server, temp, paths) = start_test_server_with_paths().await;
     let root = temp.path().join("resume-scope");
     std::fs::create_dir_all(root.join("web")).unwrap();
     std::fs::write(root.join("web/allowed.txt"), "initial").unwrap();
@@ -7121,16 +7121,68 @@ async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
         executor.worktree_path
     );
 
+    engine
+        .quota
+        .configure_adapter("claude", None, false, Some(95.0), Some(95.0))
+        .await;
     let mut limited = task_for("codex", "[MOCK:429]");
     limited.access.read_only = true;
     limited.access.writable_paths = vec!["web/**".into()];
     limited.access.read_only_paths = vec!["web/protected.txt".into()];
     assert!(matches!(
         engine
+            .execute_member_turn(
+                sid,
+                "default-paused",
+                limited.clone(),
+                TurnPurpose::AgentDispatch
+            )
+            .await,
+        Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_))),
+    ));
+    engine.tick_turn_recovery().await.unwrap();
+    let default_pause = engine
+        .store
+        .list_messages(sid, None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|message| {
+            message.chain_id == "default-paused"
+                && message.metadata["turn_recovery"]["state"] == "paused"
+        })
+        .unwrap();
+    assert_eq!(
+        default_pause.metadata["turn_recovery"]["auto_handoff"],
+        false
+    );
+    assert!(engine.resume_turn(sid, &default_pause.id).await.is_err());
+    let session = engine.store.get_session(sid).unwrap();
+    engine
+        .decide_recovery(
+            &session,
+            &default_pause.id,
+            mh_switch::router::RecoveryAction::Stop,
+        )
+        .await
+        .unwrap();
+
+    engine
+        .store
+        .patch_session(
+            sid,
+            mh_store::PatchSessionParams {
+                auto_handoff_on_rate_limit: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        engine
             .execute_member_turn(sid, "failover-scoped", limited, TurnPurpose::AgentDispatch)
             .await,
         Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_))),
     ));
+    engine.tick_turn_recovery().await.unwrap();
     let fallback = tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
@@ -7144,6 +7196,11 @@ async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
     })
     .await
     .unwrap();
+    assert_eq!(fallback.metadata["turn_recovery"]["auto_handoff"], false);
+    assert_eq!(
+        fallback.metadata["turn_recovery"]["already_handed_off"],
+        true
+    );
     assert_eq!(fallback.metadata["resume_access"], expected_access);
     assert_eq!(
         engine
@@ -7159,8 +7216,151 @@ async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
         std::fs::read_to_string(integration.join("web/allowed.txt")).unwrap(),
         "initial"
     );
+    let mut uncertain = task_for("codex", "[MOCK:429_AFTER_EXECUTE]");
+    uncertain.access.read_only = true;
+    assert!(matches!(
+        engine
+            .execute_member_turn(
+                sid,
+                "uncertain-execution",
+                uncertain,
+                TurnPurpose::AgentDispatch
+            )
+            .await,
+        Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_))),
+    ));
+    engine.tick_turn_recovery().await.unwrap();
+    let mut uncertain = engine
+        .store
+        .list_messages(sid, None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|message| {
+            message.chain_id == "uncertain-execution"
+                && message.metadata["turn_recovery"].is_object()
+        })
+        .unwrap();
+    assert_eq!(uncertain.metadata["turn_recovery"]["state"], "paused");
+    assert_eq!(uncertain.metadata["turn_recovery"]["auto_handoff"], false);
+    assert!(
+        !uncertain.metadata["turn_recovery"]["evidence"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let session = engine.store.get_session(sid).unwrap();
+    uncertain = engine
+        .decide_recovery(
+            &session,
+            &uncertain.id,
+            mh_switch::router::RecoveryAction::Wait {
+                resume_when_available: true,
+                hours: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+    engine.tick_turn_recovery().await.unwrap();
+    assert_eq!(
+        engine.store.get_message(&uncertain.id).unwrap().metadata["turn_recovery"]["state"],
+        "confirm"
+    );
+    engine
+        .decide_recovery(
+            &session,
+            &uncertain.id,
+            mh_switch::router::RecoveryAction::Stop,
+        )
+        .await
+        .unwrap();
+
+    let mut unknown = task_for("codex", "[MOCK:429]");
+    unknown.access.read_only = true;
+    engine
+        .store
+        .patch_session(
+            sid,
+            mh_store::PatchSessionParams {
+                auto_handoff_on_rate_limit: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        engine
+            .execute_member_turn(sid, "unknown-reset", unknown, TurnPurpose::Normal)
+            .await,
+        Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_))),
+    ));
+    let mut paused = engine
+        .store
+        .list_messages(sid, None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|message| {
+            message.chain_id == "unknown-reset" && message.metadata["turn_recovery"].is_object()
+        })
+        .unwrap();
+    assert!(paused.metadata["turn_recovery"]["reset_at"].is_null());
+    paused = engine
+        .decide_recovery(
+            &session,
+            &paused.id,
+            mh_switch::router::RecoveryAction::Wait {
+                resume_when_available: true,
+                hours: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+    engine.tick_turn_recovery().await.unwrap();
+    assert_eq!(
+        engine.store.get_message(&paused.id).unwrap().metadata["turn_recovery"]["state"],
+        "waiting"
+    );
+    // Move the stored deadline into the past without sleeping or advancing the system clock.
+    paused.metadata["turn_recovery"]["expires_at"] = json!(1);
+    engine
+        .store
+        .update_message(&paused.id, &paused.content, Some(paused.metadata))
+        .unwrap();
+    engine.tick_turn_recovery().await.unwrap();
+    let expired = engine.store.get_message(&paused.id).unwrap();
+    assert_eq!(expired.metadata["turn_recovery"]["state"], "expired");
+    assert_eq!(
+        engine.store.pending_turn_recovery().unwrap()[sid].0,
+        expired.id
+    );
+    let wait = || mh_switch::router::RecoveryAction::Wait {
+        resume_when_available: true,
+        hours: Some(1),
+    };
+    engine
+        .decide_recovery(&session, &expired.id, wait())
+        .await
+        .unwrap();
+    let changed = integration.join("changed-while-waiting.txt");
+    std::fs::write(&changed, "new checkout work").unwrap();
+    engine.tick_turn_recovery().await.unwrap();
+    assert_eq!(
+        engine.store.get_message(&expired.id).unwrap().metadata["turn_recovery"]["state"],
+        "confirm"
+    );
+    std::fs::remove_file(changed).unwrap();
+    engine
+        .decide_recovery(&session, &expired.id, wait())
+        .await
+        .unwrap();
+
     engine.supervisor.shutdown_all().await;
     server.abort();
+    let reopened_store = mh_store::Store::open(&paths.db_path()).unwrap();
+    let (_, restarted, restarted_server) = serve_test_store(paths, reopened_store).await;
+    restarted.tick_turn_recovery().await.unwrap();
+    let after_restart = restarted.store.get_message(&expired.id).unwrap();
+    assert_eq!(after_restart.metadata["turn_recovery"]["state"], "confirm");
+    restarted.supervisor.shutdown_all().await;
+    restarted_server.abort();
 }
 
 #[tokio::test]
@@ -7247,7 +7447,7 @@ async fn first_read_only_task_keeps_writable_executor_unassigned_until_its_own_t
 }
 
 #[tokio::test]
-async fn quota_failover_and_resume_intersect_all_allowlists_and_union_denials() {
+async fn confirmed_handoff_and_resume_intersect_all_allowlists_and_union_denials() {
     use mh_core::WsEvent;
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
     let root = temp.path().join("inherited-scope");
@@ -7295,6 +7495,10 @@ async fn quota_failover_and_resume_intersect_all_allowlists_and_union_denials() 
     task.model = Some("mock-pro".into());
     task.access.writable_paths = vec!["web/src/selected/**".into(), "web/docs/**".into()];
     task.access.read_only_paths = vec!["web/src/selected/task-denied.txt".into()];
+    engine
+        .quota
+        .configure_adapter("claude", None, false, Some(95.0), Some(95.0))
+        .await;
     let task_access = json!(task.access);
     let mut events = engine.events_tx.subscribe();
     assert!(matches!(
@@ -7303,6 +7507,35 @@ async fn quota_failover_and_resume_intersect_all_allowlists_and_union_denials() 
             .await,
         Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_)))
     ));
+    let pause = engine
+        .store
+        .list_messages(session, None, 20)
+        .unwrap()
+        .into_iter()
+        .find(|message| {
+            message.chain_id == "scoped-failover"
+                && message.metadata["turn_recovery"]["state"] == "paused"
+        })
+        .unwrap();
+    let paused_session = engine.store.get_session(session).unwrap();
+    let preview = engine
+        .recovery_preview(&paused_session, &pause.id)
+        .await
+        .unwrap();
+    let candidate = &preview["candidates"][0];
+    assert_eq!(candidate["target"], "claude");
+    assert_eq!(candidate["inherited_scope"], json!([source_scope.clone()]));
+    engine
+        .decide_recovery(
+            &paused_session,
+            &pause.id,
+            mh_switch::router::RecoveryAction::HandOff {
+                target: "claude".into(),
+                preview: candidate["preview"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
     tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()

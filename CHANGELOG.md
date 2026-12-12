@@ -4,6 +4,8 @@
 
 ### Added
 
+- Pause interactive rate-limited chat work with recovery in Inbox, an opt-in wait, and a revision-bound handoff preview. A session setting enables one automatic handoff after verified read-only activity.
+
 - Extend HTTPS Docker mobile push to chat blockers, failures, review-ready changes, and replies, with per-device quiet hours and authenticated tap-through.
 
 - Show a deterministic chat recap and a Ready to review Inbox group. Review decisions apply to the exact integration revision.

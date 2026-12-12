@@ -475,6 +475,14 @@ pub async fn execute_mcp_tool(
     } else {
         None
     };
+    if let Some(turn) = &active_turn
+        && !matches!(
+            tool_name,
+            "attachment_read" | "skill_list" | "skill_read" | "whiteboard_read"
+        )
+    {
+        turn.activity.mark_uncertain_effects();
+    }
     let _paused = active_turn
         .as_ref()
         .filter(|_| matches!(tool_name, "peer_consult" | "user_ask_question"))

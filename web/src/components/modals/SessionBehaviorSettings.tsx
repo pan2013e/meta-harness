@@ -27,7 +27,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
   const minHops = Math.min(2, session.max_hops);
   const maxHops = Math.max(32, session.max_hops);
   const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch" |
-    "max_hops" | "workspace_backend_override" | "check_command_override">>) => {
+    "max_hops" | "auto_handoff_on_rate_limit" | "workspace_backend_override" | "check_command_override">>) => {
     setSaving(true);
     try {
       const result = await api.patchSession(session.id, change);
@@ -78,6 +78,14 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
       <section aria-labelledby="turn-behavior-title" className="space-y-2">
         <h3 id="turn-behavior-title" className="settings-heading">Turn behavior</h3>
         <div className="@container divide-y divide-line rounded-lg border border-line bg-panel">
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+            <div className="flex items-center gap-1">
+              <label htmlFor="session-auto-handoff" className="cursor-pointer text-sm font-medium text-ink">Hand off automatically on rate limit</label>
+              <HelpBubble topic="Automatic rate-limit handoff">Continue with another eligible agent after a verified read-only turn. Work that might have changed files or external state pauses for review.</HelpBubble>
+            </div>
+            <Switch id="session-auto-handoff" disabled={saving} checked={session.auto_handoff_on_rate_limit ?? false}
+              onChange={checked => void update({ auto_handoff_on_rate_limit: checked })} />
+          </div>
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="flex items-center gap-1">
               <label htmlFor="session-confirm-dispatch" className="cursor-pointer text-sm font-medium text-ink">Confirm agent dispatch</label>

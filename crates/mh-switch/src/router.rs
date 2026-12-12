@@ -12,6 +12,7 @@ mod memory_curation;
 mod plans;
 mod scheduled_follow_ups;
 mod turn_acp;
+mod turn_recovery;
 mod turn_workspace;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, OnceLock, PoisonError, RwLock as SyncRwLock};
 use std::time::Duration;
 use turn_acp::{AcpTurnInput, ReadyAcpTurn};
+pub use turn_recovery::RecoveryAction;
 use turn_workspace::{PreparedTurnWorkspace, TurnWorkspaceInput};
 
 use async_trait::async_trait;
@@ -57,7 +59,7 @@ use mh_store::{
 
 use crate::orchestrator::{
     MemoryCurationPromptInput, build_conflict_escalation_prompt, build_memory_curation_prompt,
-    build_orchestrator_telemetry_block, pick_fallback_executor, truncate_str,
+    build_orchestrator_telemetry_block, truncate_str,
 };
 use crate::{SwitchError, SwitchToolScope};
 
@@ -124,8 +126,15 @@ enum TurnContext {
         chain: String,
         inherited_access: Vec<mh_core::AccessScopeSpec>,
         private_git: Option<Box<PrivateTurnResume>>,
+        guard: Option<turn_recovery::RestartGuard>,
+        once_handed_off: bool,
     },
-    Failover(Vec<mh_core::AccessScopeSpec>),
+    Handoff {
+        inherited_access: Vec<mh_core::AccessScopeSpec>,
+        guard: turn_recovery::RestartGuard,
+        cancellation: watch::Sender<u64>,
+        source: String,
+    },
     Consult {
         cancellation: watch::Sender<u64>,
         checkout: Option<Arc<IntegrationLease>>,
@@ -141,7 +150,9 @@ impl TurnContext {
             | Self::ScheduledFollowUp {
                 inherited_access, ..
             }
-            | Self::Failover(inherited_access) => inherited_access,
+            | Self::Handoff {
+                inherited_access, ..
+            } => inherited_access,
             _ => &[],
         }
     }
@@ -238,6 +249,7 @@ pub struct ChainState {
     pub max_hops: u32,
     pub hops_used: u32,
     pub cancelled: bool,
+    recovery_handoff_used: bool,
     paused_targets: Vec<QueuedDispatch>,
     peer_handoffs: HashMap<String, Vec<Arc<ChatMessage>>>,
     peer_turn_overrides: HashMap<String, TurnModelSelection>,
@@ -284,6 +296,7 @@ impl ChainState {
             max_hops,
             hops_used: 0,
             cancelled: false,
+            recovery_handoff_used: false,
             paused_targets: Vec::new(),
             peer_handoffs: HashMap::new(),
             peer_turn_overrides: HashMap::new(),
@@ -867,6 +880,9 @@ pub struct SwitchEngine {
     pub scheduled_run_gate: Mutex<()>,
     pub scheduled_run_wake: tokio::sync::Notify,
     plans: plans::PlanWorkers,
+    recovery_boot: String,
+    recovery_profile_generations: Mutex<HashMap<String, u64>>,
+    recovery_handoffs: Mutex<HashMap<String, watch::Sender<u64>>>,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
     runtime_generation: AtomicU64,
 }
@@ -951,6 +967,9 @@ impl SwitchEngine {
             scheduled_run_gate: Mutex::new(()),
             scheduled_run_wake: tokio::sync::Notify::new(),
             plans: Default::default(),
+            recovery_boot: uuid::Uuid::new_v4().to_string(),
+            recovery_profile_generations: Mutex::default(),
+            recovery_handoffs: Mutex::default(),
             runtimes: Mutex::new(HashMap::new()),
             runtime_generation: AtomicU64::new(0),
         });
@@ -1907,6 +1926,18 @@ impl SwitchEngine {
     ) -> Result<ChatMessage, SwitchError> {
         let rt = self.runtime(session_id).await?;
         let _lifecycle = rt.lifecycle_lock.lock().await;
+        self.resume_turn_locked(&rt, session_id, message_id, false, None)
+            .await
+    }
+
+    async fn resume_turn_locked(
+        self: &Arc<Self>,
+        rt: &Arc<SessionRuntime>,
+        session_id: &str,
+        message_id: &str,
+        recovery_confirmed: bool,
+        guard: Option<turn_recovery::RestartGuard>,
+    ) -> Result<ChatMessage, SwitchError> {
         let session = self.store.get_session(session_id)?;
         if session.archived_at.is_some() {
             return Err(SwitchError::Validation(
@@ -1914,6 +1945,11 @@ impl SwitchEngine {
             ));
         }
         let source = self.store.get_message(message_id)?;
+        if source.metadata["turn_recovery"].is_object() && !recovery_confirmed {
+            return Err(SwitchError::Validation(
+                "Review this paused task before resuming.".into(),
+            ));
+        }
         if source.metadata["forked_history"] == true {
             return Err(SwitchError::Validation(
                 "Send a new message to continue work in this fork.".into(),
@@ -2016,7 +2052,7 @@ impl SwitchEngine {
         // its journal even if this transcript is no longer eligible to launch.
         if let Some(recovery) = &private_git
             && let Some(commit) = self
-                .reconcile_private_resume(&rt, &session, &member, is_orchestrator, recovery)
+                .reconcile_private_resume(rt, &session, &member, is_orchestrator, recovery)
                 .await?
         {
             let message = self.store.append_message(NewMessageParams {
@@ -2120,7 +2156,7 @@ impl SwitchEngine {
             id: None,
             session_id: session_id.into(),
             chain_id: chain_id.clone(),
-            parent_msg_id: Some(source.id),
+            parent_msg_id: Some(source.id.clone()),
             sender_kind: SenderKind::System,
             sender_id: "switch".into(),
             recipients: vec![member.handle.clone()],
@@ -2129,7 +2165,15 @@ impl SwitchEngine {
             turn_id: None,
             metadata: json!({ "resumed_turn_id": turn_id }),
         })?;
-        let chain = ChainState::new(&chain_id, session.max_hops.max(1));
+        let mut chain = ChainState::new(&chain_id, session.max_hops.max(1));
+        if recovery_confirmed {
+            chain.hops_used = source.metadata["turn_recovery"]["hops_used"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or_default();
+            chain.recovery_handoff_used =
+                source.metadata["turn_recovery"]["already_handed_off"] == true;
+        }
         let queued = chain.reserve();
         rt.chains.lock().await.insert(chain_id.clone(), chain);
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
@@ -2138,6 +2182,8 @@ impl SwitchEngine {
         let engine = Arc::clone(self);
         let sid = session_id.to_owned();
         let resume_notice_id = message.id.clone();
+        let once_handed_off = source.metadata["turn_recovery"]["already_handed_off"] == true;
+        let recovery_source_id = recovery_confirmed.then_some(source.id);
         tokio::spawn(async move {
             let _task = queued;
             let task = DispatchTaskSpec {
@@ -2148,7 +2194,7 @@ impl SwitchEngine {
                 task_brief: brief,
                 mode: "parallel".into(),
             };
-            if let Err(error) = engine
+            let result = engine
                 .execute_member_turn_with_context(
                     &sid,
                     &chain_id,
@@ -2158,27 +2204,40 @@ impl SwitchEngine {
                         chain: original_chain,
                         inherited_access,
                         private_git: private_git.map(Box::new),
+                        guard,
+                        once_handed_off,
                     },
                 )
-                .await
-                && matches!(
+                .await;
+            if let Err(error) = result {
+                if let Some(id) = recovery_source_id
+                    && !matches!(
+                        error,
+                        SwitchError::Acp(
+                            AcpError::RateLimited(_) | AcpError::AuthenticationRequired
+                        )
+                    )
+                {
+                    engine.note_recovery_resume_failure(&sid, &id, &error).await;
+                }
+                if matches!(
                     engine.store.chain_has_turn_message(&sid, &chain_id),
                     Ok(false)
-                )
-            {
-                let metadata = if matches!(error, SwitchError::Cancelled) {
-                    json!({ "cancelled": true })
-                } else {
-                    json!({ "error": true, "error_stage": "startup", "error_detail": error.to_string() })
-                };
-                if let Ok(message) = engine.store.update_message(
-                    &resume_notice_id,
-                    "Could not resume the turn.",
-                    Some(metadata),
                 ) {
-                    let _ = engine
-                        .events_tx
-                        .send(WsEvent::ChatMessageCompleted { message });
+                    let metadata = if matches!(error, SwitchError::Cancelled) {
+                        json!({ "cancelled": true })
+                    } else {
+                        json!({ "error": true, "error_stage": "startup", "error_detail": error.to_string() })
+                    };
+                    if let Ok(message) = engine.store.update_message(
+                        &resume_notice_id,
+                        "Could not resume the turn.",
+                        Some(metadata),
+                    ) {
+                        let _ = engine
+                            .events_tx
+                            .send(WsEvent::ChatMessageCompleted { message });
+                    }
                 }
             }
         });
@@ -2825,7 +2884,8 @@ impl SwitchEngine {
                 _ => (None, None),
             };
             let queued_cancellation = match &context {
-                TurnContext::ScheduledFollowUp { cancellation, .. } => Some(cancellation),
+                TurnContext::ScheduledFollowUp { cancellation, .. }
+                | TurnContext::Handoff { cancellation, .. } => Some(cancellation),
                 _ => consult_cancellation,
             };
             let mut cancellation = queued_cancellation.unwrap_or(&rt.cancel_signal).subscribe();
@@ -3140,6 +3200,15 @@ impl SwitchEngine {
                 })
                 .await?;
 
+            if let Some(guard) = match &context {
+                TurnContext::Resume { guard, .. } => guard.as_ref(),
+                TurnContext::Handoff { guard, .. } => Some(guard),
+                _ => None,
+            } {
+                self.verify_recovery_restart(guard, &session, &member, &work_cwd)
+                    .await?;
+            }
+
             let scope_cwd = verified
                 .as_ref()
                 .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
@@ -3215,6 +3284,11 @@ impl SwitchEngine {
                 "model": traj.model, "effort": traj.effort, "streaming": true,
                 "resume_chain_id": context_chain, "resume_brief": resume_brief,
                 "resume_access": task.access,
+                "recovery_interactive": matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage),
+                "recovery_handoff": match &context {
+                    TurnContext::Handoff { source, .. } => Some(source),
+                    _ => None,
+                },
             });
             if matches!(purpose, TurnPurpose::AgentDispatch) {
                 chat_metadata["dispatched"] = json!(true);
@@ -3284,7 +3358,14 @@ impl SwitchEngine {
             let profile_dir = adapter_cfg.profile_dir.clone();
             let adapter_timezone = adapter_cfg.timezone.clone();
             let adapter_outbound_proxy = adapter_cfg.outbound_proxy.clone();
+            let new_handoff_context = matches!(context, TurnContext::Handoff { .. });
+            if new_handoff_context {
+                self.supervisor
+                    .retire_member(session_id, &member.handle)
+                    .await;
+            }
             let preserve_fork = !temporary_checkout
+                && !new_handoff_context
                 && session.forked_from.is_some()
                 && member.acp_session_id.is_some();
             let startup_limit = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -3304,9 +3385,10 @@ impl SwitchEngine {
                     .acp_session_id
                     .as_deref()
                     .filter(|_| {
-                        preserve_fork
-                            || previous_cwd.as_deref().map(Path::new)
-                                == Some(dunce::simplified(&work_cwd))
+                        !new_handoff_context
+                            && (preserve_fork
+                                || previous_cwd.as_deref().map(Path::new)
+                                    == Some(dunce::simplified(&work_cwd)))
                     })
                     .and_then(|id| mh_acp::resume_profile_session(profile_dir.as_deref(), id)),
                 startup_deadline: Some(startup_deadline),
@@ -3393,7 +3475,8 @@ impl SwitchEngine {
             }
 
             // Build token-conscious delta prompt
-            let fresh_context = new_acp_sid != member.acp_session_id;
+            let fresh_context = new_acp_sid != member.acp_session_id
+                || matches!(context, TurnContext::Handoff { .. });
             let snapshot = {
                 let epoch = rt.cancel_epoch.read().await;
                 self.store
@@ -4154,36 +4237,76 @@ impl SwitchEngine {
                     stream_listener.notify(ActivityNotificationKind::TurnCompleted);
                     Ok((turn_id, reply_text))
                 }
-                Err(AcpError::RateLimited(msg)) => {
-                    self.quota.mark_rate_limited(&member.adapter_id, 300).await;
-                    if let Some(acfg) = cfg.adapters.get(&member.adapter_id) {
-                        let snap = self
-                            .quota
-                            .snapshot(&member.adapter_id, &acfg.quota_provider)
-                            .await;
-                        let _ = self
-                            .events_tx
-                            .send(WsEvent::QuotaUpdated { snapshot: snap });
-                    }
-                    let error = AcpError::RateLimited(msg);
-                    stream_listener
-                        .finish_failed_turn(&turn_id, &error, "prompt")
-                        .await?;
-                    // Automatic Orchestrator / peer failover when an executor hits 429
-                    if matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch)
-                        && let AcpError::RateLimited(msg) = &error
+                Err(error @ (AcpError::RateLimited(_) | AcpError::AuthenticationRequired)) => {
+                    let is_rate = matches!(error, AcpError::RateLimited(_));
+                    let snapshot = if is_rate {
+                        self.quota_after_rate_limit(&cfg, &member.adapter_id).await
+                    } else {
+                        None
+                    };
+                    let mut recovery = None;
+                    if matches!(
+                        purpose,
+                        TurnPurpose::Normal
+                            | TurnPurpose::AgentDispatch
+                            | TurnPurpose::OrchestratorTriage
+                    ) && !matches!(context, TurnContext::ScheduledFollowUp { .. })
+                        && !self.store.is_scheduled_review_chat(session_id)?
+                        && !rt.turn_cancelled(&turn).await
                     {
-                        self.attempt_429_failover(
-                            &session,
-                            chain_id,
-                            &member,
-                            &task,
-                            msg,
-                            &purpose,
-                            carried_access,
-                        )
-                        .await;
+                        let private_clear = match &worker_git_stage {
+                            Some(stage) => stage.verified_empty_for_handoff().await,
+                            None => true,
+                        };
+                        if !private_clear
+                            && !attempting_handoff
+                            && let Some(stage) = &worker_git_stage
+                        {
+                            let report = stage
+                                .failed_handoff_report(
+                                    verified_after.as_ref(),
+                                    session_id,
+                                    false,
+                                    false,
+                                )
+                                .await;
+                            stream_listener.git_notice(
+                                "What survived".into(),
+                                json!({"git_handoff_report": report}),
+                            );
+                        }
+                        recovery = Some(
+                            self.capture_turn_recovery(turn_recovery::PauseInput {
+                                session: &session,
+                                member: &member,
+                                runtime: &rt,
+                                turn: &turn,
+                                workspace: &work_cwd,
+                                before: pre_head_sha.as_deref(),
+                                verified: verified_after.is_some() && private_clear,
+                                read_only: access.read_only,
+                                handoff: matches!(
+                                    context,
+                                    TurnContext::Handoff { .. }
+                                        | TurnContext::Resume {
+                                            once_handed_off: true,
+                                            ..
+                                        }
+                                ),
+                                snapshot: snapshot.as_ref(),
+                                is_rate,
+                            })
+                            .await,
+                        );
                     }
+                    stream_listener
+                        .finish_failed_turn_with_recovery(
+                            &turn_id,
+                            &error,
+                            "prompt",
+                            recovery.as_ref(),
+                        )
+                        .await?;
                     Err(error.into())
                 }
                 Err(err) => {
@@ -4563,90 +4686,6 @@ impl SwitchEngine {
                 turn,
             )
             .await;
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn attempt_429_failover(
-        self: &Arc<Self>,
-        session: &Session,
-        chain_id: &str,
-        failed_member: &SessionMember,
-        task: &DispatchTaskSpec,
-        err_msg: &str,
-        purpose: &TurnPurpose,
-        inherited_access: Vec<mh_core::AccessScopeSpec>,
-    ) {
-        let cfg = self.config.read().await.clone();
-        let members = self.store.list_members(&session.id).unwrap_or_default();
-        let quotas = self.quota.cached_snapshots(&cfg).await;
-        let ready = self.chat_adapter_ids(&cfg).await;
-
-        if let Some(alt) =
-            pick_fallback_executor(&members, &quotas, &ready, Some(&failed_member.adapter_id))
-        {
-            let Some(runtime) = self.get_runtime(&session.id).await else {
-                return;
-            };
-            let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
-                return;
-            };
-            let notice = self.store.append_message(NewMessageParams {
-                id: None,
-                session_id: session.id.clone(),
-                chain_id: chain_id.to_string(),
-                parent_msg_id: None,
-                sender_kind: SenderKind::System,
-                sender_id: "switch".into(),
-                recipients: vec![alt.handle.clone()],
-                kind: MessageKind::SystemNotice,
-                content: format!(
-                    "429 rate limit on @{} ({err_msg}); failing over to @{} automatically.",
-                    failed_member.handle, alt.handle
-                ),
-                turn_id: None,
-                metadata: json!({ "failover_from": failed_member.handle, "failover_to": alt.handle }),
-            });
-            if let Ok(m) = notice {
-                let _ = self
-                    .events_tx
-                    .send(WsEvent::ChatMessageCreated { message: m });
-            }
-
-            let engine = Arc::clone(self);
-            let sid = session.id.clone();
-            let cid = chain_id.to_string();
-            let next_task = DispatchTaskSpec {
-                access: task.access.clone(),
-                target: alt.handle,
-                model: None,
-                effort: task.effort.clone(),
-                task_brief: task.task_brief.clone(),
-                mode: task.mode.clone(),
-            };
-            let purpose = match purpose {
-                TurnPurpose::AgentDispatch => TurnPurpose::AgentDispatch,
-                _ => TurnPurpose::Normal,
-            };
-            let target = next_task.target.clone();
-            tokio::spawn(async move {
-                let _task = queued;
-                match engine
-                    .execute_member_turn_with_context(
-                        &sid,
-                        &cid,
-                        next_task,
-                        purpose,
-                        TurnContext::Failover(inherited_access),
-                    )
-                    .await
-                {
-                    Ok(_) | Err(SwitchError::Cancelled) => {}
-                    Err(error) => {
-                        warn!(%error, session_id = %sid, chain_id = %cid, target = %target, "spawned failover turn failed");
-                    }
-                }
-            });
         }
     }
 
@@ -6227,6 +6266,7 @@ mod prompt_and_tool_scope_tests {
             isolation_mode: IsolationMode::SharedCwd,
             orchestrator_member: Some("codex".into()),
             confirm_before_dispatch: false,
+            auto_handoff_on_rate_limit: false,
             max_hops: 6,
             permission_policy: mh_core::PermissionPolicy::RequireApproval,
             working_summary: String::new(),
@@ -6905,6 +6945,8 @@ impl BrokerCallbacks for SwitchCallbacks {
                     event: ev.bound_workspace_payload(),
                 });
             }
+        } else {
+            self.activity.mark_uncertain_effects();
         }
 
         if changed {
@@ -7046,10 +7088,52 @@ impl SwitchStreamListener {
         error: &AcpError,
         stage: &str,
     ) -> Result<(), SwitchError> {
+        self.finish_failed_turn_with_recovery(turn_id, error, stage, None)
+            .await
+    }
+
+    async fn finish_failed_turn_with_recovery(
+        &self,
+        turn_id: &str,
+        error: &AcpError,
+        stage: &str,
+        recovery: Option<&turn_recovery::Pause>,
+    ) -> Result<(), SwitchError> {
         self.close_updates().await;
         let Some(engine) = self.engine.upgrade() else {
             return Ok(());
         };
+        let startup_pause = if recovery.is_none()
+            && matches!(
+                error,
+                AcpError::RateLimited(_) | AcpError::AuthenticationRequired
+            )
+            && let Some(chat) = &self.chat
+            && chat.metadata["recovery_interactive"] == true
+            && !engine
+                .store
+                .is_scheduled_review_chat(&self.session_id)
+                .unwrap_or(true)
+        {
+            let session = engine.store.get_session(&self.session_id)?;
+            let member = engine
+                .store
+                .get_member(&self.session_id, &self.member_handle)?;
+            if matches!(error, AcpError::RateLimited(_)) {
+                let config = engine.config.read().await.clone();
+                engine
+                    .quota_after_rate_limit(&config, &member.adapter_id)
+                    .await;
+            }
+            Some(
+                engine
+                    .unverified_turn_recovery(&session, &member, chat, error)
+                    .await,
+            )
+        } else {
+            None
+        };
+        let recovery = recovery.or(startup_pause.as_ref());
         let cancelled = matches!(error, AcpError::Cancelled);
         let (turn_status, member_status) = if cancelled {
             (TurnStatus::Cancelled, MemberStatus::Idle)
@@ -7069,7 +7153,8 @@ impl SwitchStreamListener {
         engine
             .set_member_status(&self.session_id, &self.member_handle, member_status, None)
             .await;
-        self.finish_chat(Some((error, stage))).await?;
+        self.finish_chat_with_recovery(Some((error, stage)), recovery)
+            .await?;
         if !cancelled {
             self.notify(ActivityNotificationKind::TurnFailed);
         }
@@ -7077,6 +7162,14 @@ impl SwitchStreamListener {
     }
 
     async fn finish_chat(&self, notice: Option<(&AcpError, &str)>) -> Result<(), SwitchError> {
+        self.finish_chat_with_recovery(notice, None).await
+    }
+
+    async fn finish_chat_with_recovery(
+        &self,
+        notice: Option<(&AcpError, &str)>,
+        recovery: Option<&turn_recovery::Pause>,
+    ) -> Result<(), SwitchError> {
         self.closed.store(true, Ordering::Release);
         let mut segment = self.segment.lock().await;
         if segment.finalized {
@@ -7093,6 +7186,9 @@ impl SwitchStreamListener {
         }
         params.metadata["streaming"] = json!(false);
         params.metadata["turn_complete"] = json!(true);
+        if let Some(recovery) = recovery {
+            params.metadata["turn_recovery"] = json!(recovery);
+        }
         if let Some((error, stage)) = notice {
             match error {
                 AcpError::Cancelled => params.metadata["cancelled"] = json!(true),

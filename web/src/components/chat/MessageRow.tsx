@@ -44,6 +44,7 @@ import { PostMergeCheckCard } from "./PostMergeCheckCard";
 import { AccessScopeBadges } from "../common/AccessScopeFields";
 import type { AgentActionProposal } from "./AgentActionCard";
 import { isConnectionFailure } from "./connectionNotices";
+import { TurnRecoveryCard } from "./TurnRecoveryCard";
 
 const AgentActionCard = lazy(() => import("./AgentActionCard").then(module => ({ default: module.AgentActionCard })));
 
@@ -218,7 +219,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     app.setSettingsSection("storage");
     app.setSettingsOpen(true);
   };
-  const outcomeCard = outcome && (
+  const outcomeCard = message.metadata.turn_recovery && !message.metadata.forked_history
+    ? <TurnRecoveryCard message={message} actionsEnabled={allowResume} />
+    : outcome && (
     <TurnOutcome {...outcome} onResume={allowResume && canResume ? () => void resume() : undefined}
       resuming={resuming} restoreBranch={restoreBranch} onReview={branchError ? reviewGit : undefined} />
   );

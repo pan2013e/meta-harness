@@ -29,6 +29,25 @@ pub fn start_scheduler(state: AppState, shutdown: CancellationToken) -> JoinHand
                 }
             })
         });
+        let recovery = {
+            let engine = state.switch.clone();
+            let cancel = shutdown.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = cancel.cancelled() => {},
+                    () = async {
+                        let mut interval = tokio::time::interval(Duration::from_secs(15));
+                        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        loop {
+                            interval.tick().await;
+                            if let Err(error) = engine.tick_turn_recovery().await {
+                                tracing::warn!(%error, "Could not process paused turns");
+                            }
+                        }
+                    } => {},
+                }
+            })
+        };
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut workers = JoinSet::new();
@@ -53,6 +72,7 @@ pub fn start_scheduler(state: AppState, shutdown: CancellationToken) -> JoinHand
             }
         }
         while workers.join_next().await.is_some() {}
+        let _ = recovery.await;
         if let Some(worker) = chat_push {
             let _ = worker.await;
         }

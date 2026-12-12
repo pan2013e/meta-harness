@@ -160,6 +160,8 @@ pub struct Session {
     pub isolation_mode: IsolationMode,
     pub orchestrator_member: Option<String>,
     pub confirm_before_dispatch: bool,
+    #[serde(default)]
+    pub auto_handoff_on_rate_limit: bool,
     pub max_hops: u32,
     pub permission_policy: PermissionPolicy,
     pub working_summary: String,

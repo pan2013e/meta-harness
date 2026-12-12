@@ -359,6 +359,16 @@ New devices receive waiting and failure alerts by default. Enable **Ready to rev
 
 Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request in **Inbox**. For alerts about work that needs attention, **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
 
+### Recovering paused chat work
+
+After upgrading, new interactive turns pause when they hit a subscription limit, including dispatched turns in existing chats. Open **Inbox → Follow-up** or the original chat to see the affected quota pool, its reset if known, and the saved work and remaining steps. For expired access, choose **Sign in** to open harness settings.
+
+**Wait** keeps the task paused. Turn on **Resume when available** to authorize one attempt while the backend is running. The wait defaults to 24 hours and can be edited or stopped. A quota reset by itself doesn't start the task. The backend needs a fresh verified observation of usable quota, and some providers can supply that only after a normal quota refresh. If the wait expires, the task remains in Inbox. Review the task again after a restart, changed instructions, permissions, sign-in, or checkout, or if earlier actions could have changed files or external state.
+
+Use **Resume** to review the evidence and continue with the same agent. **Hand off** shows eligible agents, quota, context, access, and the exact revision before confirmation. Inspect or integrate unrecovered private Git work before transferring a task. The new agent keeps the original restrictions and continues in the same chat.
+
+For a chat that should switch agents automatically, enable **Hand off automatically on rate limit** in Session settings. The switch starts off. An automatic handoff requires a verified read-only turn, usable quota in a different pool, and a matching clean revision. It counts against the request's hop limit and doesn't trigger another automatic handoff. Use **Stop** on the handoff notice to cancel queued or active work.
+
 ### Sharing a diagnostics report
 
 Use **Settings → About → Report a problem** to open a GitHub bug report with the app version, platform, deployment mode, and available built-in CLI versions. Review the form before submitting it. For a vulnerability, use the repository’s [private reporting form](https://github.com/pan2013e/meta-harness/security/advisories/new).

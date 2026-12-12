@@ -20,6 +20,7 @@ pub mod release;
 pub mod routes;
 mod scheduled_job_runner;
 mod scheduled_jobs;
+mod turn_recovery;
 pub use scheduled_job_runner::start_scheduler as start_scheduled_jobs;
 mod service_latency;
 mod settings;
@@ -618,6 +619,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/messages/{message_id}/resume",
             post(routes::resume_turn),
+        )
+        .route(
+            "/api/sessions/{session_id}/turn-recovery/{message_id}",
+            get(turn_recovery::preview).post(turn_recovery::decide),
         )
         .route(
             "/api/sessions/{id}/chains/{chain_id}/continue",

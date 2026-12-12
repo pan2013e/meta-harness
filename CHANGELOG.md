@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- Code uses Fira Code. **Settings → Appearance → Code Editor → Code ligatures** turns on programming ligatures in code, diffs and the editor (off by default). The file editor and diff viewer now use the app's code font.
+- The default agent hop limit is 12 (was 6), and sessions can raise it to 32 (was 16). Existing sessions keep their saved limit.
+- Non-image chat attachments can be up to 20 MiB each and 40 MiB combined (was 5 MiB and 15 MiB). Images stay at 5 MiB each.
+
+### Fixed
+
+- A Claude Code credential refresh is no longer interrupted when a turn is stopped or its startup times out. Interrupting it could discard a rotated refresh token and force a new sign-in.
+
 ## 2.7.0
 
 ### Added

@@ -35,6 +35,7 @@ import { createDraftSlice, discardResolvedQuestionDrafts, type DraftSlice } from
 import { chatAdapterAvailable } from "./orchestratorSelection";
 import { compareSessions, createSessionSlice, streamRevision, type SessionSlice } from "./sessionSlice";
 import { createWorkspaceSlice, type WorkspaceSlice } from "./workspaceSlice";
+import { applyCodeLigaturesToDom } from "../components/common/codeFont";
 
 export { composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides } from "./draftSlice";
 export type { ComposerDraft, DraftSettings } from "./draftSlice";
@@ -83,6 +84,14 @@ function clampEditorFontSize(size: number): number {
 function getInitialMessageSpelling(): boolean {
   try {
     return window.localStorage.getItem("mh_check_message_spelling") === "true";
+  } catch {
+    return false;
+  }
+}
+
+function getInitialCodeLigatures(): boolean {
+  try {
+    return window.localStorage.getItem("mh_code_ligatures") === "true";
   } catch {
     return false;
   }
@@ -173,6 +182,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   theme: ThemeId;
   systemDarkTheme: DarkThemeId;
   checkMessageSpelling: boolean;
+  codeLigatures: boolean;
   editorFontSize: number;
   editorAutoSave: boolean;
   sidebarCollapsed: boolean;
@@ -232,6 +242,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   setTheme: (theme: ThemeId) => void;
   setSystemDarkTheme: (darkTheme: DarkThemeId) => void;
   setCheckMessageSpelling: (enabled: boolean) => void;
+  setCodeLigatures: (enabled: boolean) => void;
   setEditorFontSize: (size: number) => void;
   setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
@@ -541,6 +552,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     theme: getInitialTheme(),
     systemDarkTheme: getInitialSystemDarkTheme(),
     checkMessageSpelling: getInitialMessageSpelling(),
+    codeLigatures: getInitialCodeLigatures(),
     editorFontSize: getInitialEditorFontSize(),
     editorAutoSave: getInitialEditorAutoSave(),
     sidebarCollapsed: false,
@@ -617,6 +629,15 @@ export const createAppStore = () => create<AppState>((set, get) => {
         // The preference still applies for this app session.
       }
       set({ checkMessageSpelling: enabled });
+    },
+    setCodeLigatures: (enabled) => {
+      try {
+        window.localStorage.setItem("mh_code_ligatures", String(enabled));
+      } catch {
+        // The preference still applies for this app session.
+      }
+      applyCodeLigaturesToDom(enabled);
+      set({ codeLigatures: enabled });
     },
     setEditorFontSize: (size) => {
       const clamped = clampEditorFontSize(size);
@@ -858,6 +879,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
       };
       applyThemeToDom(get().theme, get().systemDarkTheme);
+      applyCodeLigaturesToDom(get().codeLigatures);
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const fragment = new URLSearchParams(window.location.hash.slice(1));

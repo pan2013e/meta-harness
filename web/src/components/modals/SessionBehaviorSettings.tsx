@@ -24,7 +24,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
   const [saving, setSaving] = useState(false);
   const project = useAppStore((state) => state.projects.find((item) => item.id === session.project_id));
   const minHops = Math.min(2, session.max_hops);
-  const maxHops = Math.max(16, session.max_hops);
+  const maxHops = Math.max(32, session.max_hops);
   const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch" |
     "max_hops" | "workspace_backend_override" | "check_command_override">>) => {
     setSaving(true);

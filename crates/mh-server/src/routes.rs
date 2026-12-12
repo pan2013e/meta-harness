@@ -2379,7 +2379,7 @@ pub async fn post_message(
             if bytes > mh_core::MAX_TOTAL_ATTACHMENT_BYTES {
                 return Err(err_resp(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    "Files can total up to 15 MiB.",
+                    "Files can total up to 40 MiB.",
                 ));
             }
             let sha256 = hex::encode(ring::digest::digest(&ring::digest::SHA256, &file.bytes));

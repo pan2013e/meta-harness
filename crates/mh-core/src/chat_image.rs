@@ -5,8 +5,10 @@ pub const MAX_CHAT_IMAGES: usize = 12;
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_ENCODED_IMAGE_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 pub const MAX_CHAT_ATTACHMENTS: usize = 12;
-pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
-pub const MAX_TOTAL_ATTACHMENT_BYTES: usize = 15 * 1024 * 1024;
+// Harnesses read non-image files in chunks, so these can exceed the image cap,
+// which follows provider image limits.
+pub const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_TOTAL_ATTACHMENT_BYTES: usize = 40 * 1024 * 1024;
 pub const MAX_CHAT_REQUEST_BYTES: usize = MAX_CHAT_IMAGES * MAX_ENCODED_IMAGE_BYTES
     + MAX_TOTAL_ATTACHMENT_BYTES.div_ceil(3) * 4
     + 13 * 1024 * 1024;
@@ -39,13 +41,13 @@ impl ChatAttachment {
             return Err("Choose a file with a valid attachment name.");
         }
         if input.data.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 {
-            return Err("Each attachment must be at most 5 MiB.");
+            return Err("Each file must be at most 20 MiB.");
         }
         let bytes = STANDARD
             .decode(input.data)
             .map_err(|_| "Invalid attachment encoding.")?;
         if bytes.len() > MAX_ATTACHMENT_BYTES {
-            return Err("Each attachment must be at most 5 MiB.");
+            return Err("Each file must be at most 20 MiB.");
         }
         let mime_type = input.mime_type;
         let mime_type = if mime_type.len() > 127

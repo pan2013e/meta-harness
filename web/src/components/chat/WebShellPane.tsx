@@ -18,6 +18,7 @@ import { ModalDialog } from "../modals/ModalDialog";
 import { terminalDirectory, workspacePathLabel } from "./terminalPaths";
 import { TerminalKeyboard } from "./TerminalKeyboard";
 import { interruptKey, terminalKeyLabel, terminalShortcuts, type TerminalKey } from "./terminalKeys";
+import { CODE_FONT_FAMILY } from "../common/codeFont";
 
 interface TerminalTab {
   id: string;
@@ -237,7 +238,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           cursorBlink: true, disableStdin: interactiveSocket.current === null,
           fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
           lineHeight: 1.32, scrollback: 5000, convertEol: false,
-          fontFamily: '"JetBrains Mono Variable", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontFamily: CODE_FONT_FAMILY,
           theme: getXtermTheme(host.ownerDocument),
         });
         termRef.current = term = terminal;

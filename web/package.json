@@ -21,7 +21,7 @@
     "screenshots": "node ../scripts/capture-ui-screenshots.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource-variable/fira-code": "^5.3.1",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
     "@tanstack/react-virtual": "^3.13.12",
     "@xterm/addon-fit": "^0.11.0",

@@ -27,6 +27,14 @@ pub enum InboxMark {
 }
 
 impl Store {
+    pub fn inbox_recent_review_sessions(&self, since: i64) -> Result<HashSet<String>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT session_id FROM turn_trajectories WHERE status = 'completed' AND finished_at >= ?1",
+        )?;
+        let rows = stmt.query_map([since], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
     pub fn inbox_message_positions(&self, session: &str) -> Result<(i64, i64), StoreError> {
         Ok(self.conn()?.query_row(
             "SELECT COALESCE(MAX(seq), 0), COALESCE((SELECT seen_seq FROM inbox_progress WHERE session_id = ?1), 0)
@@ -219,6 +227,10 @@ mod tests {
         assert_eq!(
             store.inbox_recent_results(10).unwrap(),
             HashMap::from([("active".into(), 60)])
+        );
+        assert_eq!(
+            store.inbox_recent_review_sessions(10).unwrap(),
+            HashSet::from(["active".into()])
         );
         let query =
             format!("EXPLAIN QUERY PLAN SELECT id FROM messages WHERE {RECOVERY_CANDIDATE}");

@@ -1,7 +1,7 @@
 import { Button } from "../common/Button";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Columns2, ExternalLink } from "lucide-react";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { ChangedFile, FileDiff, ReviewRevision } from "../../types/api";
 import { Checkbox, SearchInput, Select } from "../common/FormControls";
@@ -17,24 +17,35 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
   const [loadedDiff, setDiff] = useState<FileDiff | null>(null);
   const diff = loadedDiff?.path === selected?.path ? loadedDiff : null;
   const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
+  const [attempt, retry] = useState(0);
   const [sideBySide, setSideBySide] = useState(() => window.matchMedia?.("(min-width: 768px)").matches ?? true);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
   const [direction, setDirection] = useState<{ value: "next" | "previous" } | null>(null);
   const fileSelectId = useId();
   const ignoreWsId = useId();
+  const selectedPath = selected?.path;
+  const reviewBase = revision?.base;
+  const reviewHead = revision?.head;
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selectedPath) return;
     const controller = new AbortController();
     setError("");
+    setStale(false);
     setDiff(null);
-    void api.getFileDiff(sessionId, selected.path, controller.signal, revision).then(({ diff }) => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+    const pinned = reviewBase && reviewHead ? { base: reviewBase, head: reviewHead } : undefined;
+    void api.getFileDiff(sessionId, selectedPath, signal, pinned).then(({ diff }) => {
       if (!controller.signal.aborted) setDiff(diff);
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load this change.");
+      if (!controller.signal.aborted) {
+        setStale(error instanceof ApiError && error.status === 409);
+        setError(signal.aborted ? "The file diff took too long to load." : error instanceof Error ? error.message : "Could not load this change.");
+      }
     });
     return () => controller.abort();
-  }, [selected, sessionId, revision]);
+  }, [selectedPath, sessionId, reviewBase, reviewHead, attempt]);
 
   const fileOptions = useMemo(
     () => files.map((file) => ({ value: file.path, label: `${file.status} · ${file.path}` })),
@@ -138,7 +149,13 @@ export function FileDiffPanel({ sessionId, files, revision }: { sessionId: strin
           </div>
         </nav>
         <section aria-label="File changes" className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {error ? <p role="alert" className="p-4 text-xs text-neg">{error}</p> : !diff ? <p role="status" className="p-4 text-xs text-ink-muted">Loading changes…</p>
+          {error ? <div className="space-y-2 p-4">
+            <p role="alert" className="text-xs text-neg">{error}</p>
+            <Button size="sm" onClick={() => {
+              if (stale) void useAppStore.getState().refreshSessionDiff().finally(() => retry(previous => previous + 1));
+              else retry(previous => previous + 1);
+            }}>{stale ? "Refresh review" : "Retry file diff"}</Button>
+          </div> : !diff ? <p role="status" className="p-4 text-xs text-ink-muted">Loading changes…</p>
             : diff.binary ? <p className="p-4 text-xs text-ink-muted">Binary file changed.</p> : <>
               {diff.truncated && <p className="border-b border-line px-3 py-1 text-xs text-warn">Large file. This view shows a bounded preview.</p>}
               {diff.original_content == null && diff.modified_content == null

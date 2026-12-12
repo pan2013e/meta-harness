@@ -12,6 +12,7 @@ import { reportInAppError } from "../../inAppNotifications";
 const STARTUP_KEY = "mh.inboxOnStartup";
 const REFRESH_DELAY_MS = 1000;
 const CLOSED_REFRESH_MIN_MS = 5000;
+const OPEN_REFRESH_MIN_MS = 10000;
 const FALLBACK_REFRESH_MS = 60_000;
 const RECENT_RESULTS_LIMIT = 10;
 const RECENT_RESULTS_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -70,6 +71,7 @@ export function Inbox() {
   const latest = useRef<InboxSnapshot | null>(null);
   const openRef = useRef(false);
   const lastRefresh = useRef(-Infinity);
+  const rescheduleAfterClose = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (startup && !window.location.search && !window.location.hash) { openRef.current = true; setOpen(true); }
@@ -113,12 +115,18 @@ export function Inbox() {
         scheduled = undefined;
         if (pending.current) schedule();
         else if (document.visibilityState === "visible") void refresh();
-      }, Math.max(REFRESH_DELAY_MS, openRef.current ? 0 : CLOSED_REFRESH_MIN_MS - (performance.now() - lastRefresh.current)));
+      }, Math.max(REFRESH_DELAY_MS, (openRef.current ? OPEN_REFRESH_MIN_MS : CLOSED_REFRESH_MIN_MS) - (performance.now() - lastRefresh.current)));
     };
     // Session activity is already broadcast for requests in other chats and projects.
     const unsubscribe = useAppStore.subscribe((state, previous) => {
       if (state.sessionActivity !== previous.sessionActivity || state.projects !== previous.projects) schedule();
     });
+    rescheduleAfterClose.current = () => {
+      if (scheduled === undefined) return;
+      window.clearTimeout(scheduled);
+      scheduled = undefined;
+      schedule();
+    };
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
     }, FALLBACK_REFRESH_MS);
@@ -127,6 +135,7 @@ export function Inbox() {
     return () => {
       pending.current?.abort();
       unsubscribe();
+      rescheduleAfterClose.current = null;
       window.clearTimeout(scheduled);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(interval);
@@ -153,6 +162,7 @@ export function Inbox() {
     scroll.current = listRef.current?.scrollTop ?? scroll.current;
     setOpen(false);
     openRef.current = false;
+    rescheduleAfterClose.current?.();
   };
   const chats = useMemo(() => groupChats(snapshot?.chats ?? [], now), [snapshot, now]);
   const unavailable = new Set(snapshot?.unavailable_projects.map(project => project.id) ?? []);
@@ -295,7 +305,9 @@ export function Inbox() {
           .filter(([, rows]) => rows.length > 0).map(([title, rows]) => <section key={title} className="space-y-2">
             <h3 className="settings-heading">{title}</h3>
             {rows.map(chat => {
-              const followUp = chat.recovery?.id ?? (chat.review?.state === "failed" && chat.review.revision ? "check:" + chat.review.revision.head : null);
+              const revision = chat.review?.revision;
+              const followUp = chat.recovery?.id ?? (revision && chat.review?.state === "failed" ? "check:" + revision.head
+                : revision && chat.review?.state === "ready" ? "review:" + revision.head : null);
               return <div key={chat.session_id} className="flex items-center gap-1">
               <Button variant="plain" disabled={busy || !available(chat)}
               className="flex w-full items-center justify-between gap-3 rounded-md border border-line p-3 text-left hover:bg-hover"

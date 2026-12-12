@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
@@ -16,6 +16,7 @@ use crate::{
 
 mod recap;
 pub(crate) mod review;
+pub(crate) mod review_cache;
 pub(crate) use recap::{dismiss, recap, seen, summarize};
 
 #[derive(Serialize)]
@@ -204,6 +205,7 @@ struct InboxCatalog {
     recoveries: HashMap<String, (String, i64)>,
     result_times: HashMap<String, i64>,
     dispatch_sessions: HashSet<String>,
+    recent_reviews: HashSet<String>,
 }
 
 impl InboxCatalog {
@@ -235,6 +237,11 @@ impl InboxCatalog {
                 )
                 .map_err(storage_error)?,
             dispatch_sessions: store.inbox_dispatch_sessions().map_err(storage_error)?,
+            recent_reviews: store
+                .inbox_recent_review_sessions(
+                    chrono::Utc::now().timestamp_millis() - RECENT_RESULTS_WINDOW_MS,
+                )
+                .map_err(storage_error)?,
         })
     }
 
@@ -342,6 +349,7 @@ pub(crate) struct InboxQuery {
 
 pub(crate) async fn list(
     State(state): State<AppState>,
+    Extension(cache): Extension<review_cache::ReviewCache>,
     Query(query): Query<InboxQuery>,
 ) -> ApiResult<Inbox> {
     let catalog_state = state.clone();
@@ -359,8 +367,30 @@ pub(crate) async fn list(
         }
     }
     // The closed Inbox only needs request counts. Inspect Git worktrees on demand.
-    let sessions = if query.details {
-        catalog.sessions.clone()
+    let candidates = if query.details {
+        catalog
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let project = match &session.project_id {
+                    Some(id) => Some(catalog.projects.get(id)?.clone()),
+                    None => None,
+                };
+                if project.as_ref().is_some_and(|project| !project.in_recents)
+                    || session.integration_wt_path.is_none()
+                    || session.side_chat_parent_id.is_some()
+                    || (!catalog.recent_reviews.contains(&session.id)
+                        && !catalog.recoveries.contains_key(&session.id))
+                {
+                    return None;
+                }
+                Some((
+                    session.clone(),
+                    project,
+                    catalog.recent_reviews.contains(&session.id),
+                ))
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -370,49 +400,30 @@ pub(crate) async fn list(
         .map_err(blocking_error)?
         .map_err(storage_error)?;
     if query.details {
-        let visible: HashSet<_> = visible_project_ids(&state).await?;
-        let mut remaining: HashMap<_, _> = inbox
+        let mut existing: HashMap<_, _> = inbox
             .chats
             .drain(..)
             .map(|chat| (chat.session_id.clone(), chat))
             .collect();
-        let state = &state;
-        let mut inspected = stream::iter(
-            sessions
-                .into_iter()
-                .filter(|session| {
-                    session
-                        .project_id
-                        .as_ref()
-                        .is_none_or(|id| visible.contains(id))
-                })
-                .map(|session| {
-                    let existing = remaining.remove(&session.id);
-                    async move { review_chat(state, session, existing).await }
-                }),
-        )
-        .buffered(4);
+        let inspect = candidates
+            .into_iter()
+            .filter_map(|(session, project, recent)| {
+                if existing.get(&session.id).is_some_and(|chat| chat.active) {
+                    return None;
+                }
+                let chat = existing.remove(&session.id);
+                let state = &state;
+                let cache = &cache;
+                Some(async move { review_chat(state, cache, session, project, recent, chat).await })
+            })
+            .collect::<Vec<_>>();
+        let mut inspected = stream::iter(inspect).buffered(4);
         while let Some(chat) = inspected.next().await.flatten() {
             inbox.chats.push(chat);
         }
+        inbox.chats.extend(existing.into_values());
     }
     Ok(Json(inbox))
-}
-
-async fn visible_project_ids(state: &AppState) -> Result<HashSet<String>, RouteError> {
-    let state = state.clone();
-    tokio::task::spawn_blocking(move || {
-        Ok(visible_projects(&state, true)?
-            .into_iter()
-            .filter(|project| {
-                project.kind != ProjectKind::Local
-                    || std::path::Path::new(&project.root_path).is_dir()
-            })
-            .map(|project| project.id)
-            .collect())
-    })
-    .await
-    .map_err(blocking_error)?
 }
 
 async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError> {
@@ -436,15 +447,34 @@ async fn load_session(state: &AppState, id: &str) -> Result<Session, RouteError>
     .map_err(blocking_error)?
 }
 
-async fn review_chat(state: &AppState, session: Session, existing: Option<Chat>) -> Option<Chat> {
+async fn review_chat(
+    state: &AppState,
+    cache: &review_cache::ReviewCache,
+    session: Session,
+    project: Option<Project>,
+    recent: bool,
+    existing: Option<Chat>,
+) -> Option<Chat> {
     use review::ReviewState;
-    let mut review = review::review(state, &session).await.ok().flatten();
+    let mut review = if recent {
+        cache.get(state, &session).await
+    } else {
+        None
+    };
     if let Some(revision) = review
         .as_ref()
-        .filter(|report| report.state == ReviewState::Failed)
+        .filter(|report| matches!(report.state, ReviewState::Failed | ReviewState::Ready))
         .and_then(|report| report.revision.as_ref())
     {
-        let key = format!("check:{}", revision.head);
+        let prefix = if review
+            .as_ref()
+            .is_some_and(|report| report.state == ReviewState::Ready)
+        {
+            "review"
+        } else {
+            "check"
+        };
+        let key = format!("{prefix}:{}", revision.head);
         let store = state.switch.store.clone();
         let id = session.id.clone();
         if tokio::task::spawn_blocking(move || store.inbox_follow_up_dismissed(&id, &key))
@@ -466,21 +496,6 @@ async fn review_chat(state: &AppState, session: Session, existing: Option<Chat>)
                     | ReviewState::Checking
             )
         }) {
-            return None;
-        }
-        let id = session.project_id.clone();
-        let store = state.switch.store.clone();
-        let project = if let Some(id) = id {
-            Some(
-                tokio::task::spawn_blocking(move || store.get_project(&id))
-                    .await
-                    .ok()?
-                    .ok()?,
-            )
-        } else {
-            None
-        };
-        if project.as_ref().is_some_and(|project| !project.in_recents) {
             return None;
         }
         Chat {
@@ -632,6 +647,7 @@ mod tests {
             recoveries: HashMap::new(),
             result_times,
             dispatch_sessions: HashSet::new(),
+            recent_reviews: HashSet::new(),
         }
         .finish(&store, live)
         .unwrap();

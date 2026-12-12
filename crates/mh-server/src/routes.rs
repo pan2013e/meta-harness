@@ -2653,6 +2653,24 @@ pub async fn get_session_diff_handler(
         .await
         .ok()
         .flatten();
+    if !mh_acp::ssh_worktrees::is_remote(&repo_root)
+        && let Some(review) = &before_review
+        && let Some(revision) = &review.revision
+    {
+        let report = mh_acp::worktree::get_committed_session_diff(
+            &repo_root,
+            Path::new(wt),
+            sess.base_branch.as_deref(),
+            &revision.base,
+            &revision.head,
+            br,
+        )
+        .await
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+        let mut diff = json!(report);
+        diff["review"] = json!(review);
+        return Ok(Json(json!({ "diff": diff })));
+    }
     let report = get_session_diff(
         &repo_root,
         Path::new(wt),
@@ -2662,13 +2680,17 @@ pub async fn get_session_diff_handler(
     )
     .await
     .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let after_review = crate::inbox::review::review(&state, &sess)
-        .await
-        .ok()
-        .flatten();
     let mut diff = json!(report);
-    if before_review == after_review {
-        diff["review"] = json!(after_review);
+    if let Some(review) = before_review {
+        let current = match &review.revision {
+            Some(revision) => crate::inbox::review::ensure_revision(&state, &sess, revision)
+                .await
+                .is_ok(),
+            None => true,
+        };
+        if current {
+            diff["review"] = json!(review);
+        }
     }
     Ok(Json(json!({ "diff": diff })))
 }
@@ -2708,6 +2730,18 @@ pub async fn get_file_diff_handler(
     };
     if let Some(revision) = &expected {
         crate::inbox::review::ensure_revision(&state, &session, revision).await?;
+        if !mh_acp::ssh_worktrees::is_remote(&repo) {
+            let diff = mh_acp::worktree::get_committed_file_diff(
+                &repo,
+                &root,
+                &revision.base,
+                &revision.head,
+                &query.path,
+            )
+            .await
+            .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+            return Ok(Json(json!({"diff": diff})));
+        }
     }
     let diff = mh_acp::worktree::get_file_diff(
         &repo,
@@ -3460,19 +3494,21 @@ pub async fn request_check_fix(
     Ok(Json(json!({"message":message})))
 }
 
-pub async fn promote_session_handler(
+pub(crate) async fn promote_session_handler(
     State(state): State<AppState>,
+    axum::Extension(cache): axum::Extension<crate::inbox::review_cache::ReviewCache>,
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<PromoteRequest>,
 ) -> ApiResult<Value> {
     // Finish the checkout transaction and session baseline update if the browser disconnects.
-    tokio::spawn(promote_session_changes(state, session_id, body))
+    tokio::spawn(promote_session_changes(state, cache, session_id, body))
         .await
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 async fn promote_session_changes(
     state: AppState,
+    cache: crate::inbox::review_cache::ReviewCache,
     session_id: String,
     body: PromoteRequest,
 ) -> ApiResult<Value> {
@@ -3554,17 +3590,22 @@ async fn promote_session_changes(
     if body.mode == PromoteMode::Patch
         && let Some(base) = sess.base_commit_sha.as_deref()
     {
-        if let Err(error) = state.switch.store.record_inbox_review(
-            &session_id,
-            base,
-            &res.integration_commit_sha,
-            true,
-        ) {
-            tracing::warn!(%session_id, %error, "Could not record the applied review revision");
+        let store = state.switch.store.clone();
+        let (id, base, head) = (
+            session_id.clone(),
+            base.to_owned(),
+            res.integration_commit_sha.clone(),
+        );
+        let recorded =
+            tokio::task::spawn_blocking(move || store.record_inbox_review(&id, &base, &head, true))
+                .await;
+        if !matches!(recorded, Ok(Ok(()))) {
+            tracing::warn!(%session_id, ?recorded, "Could not record the applied review revision");
             warning = Some(
                 "The patch was applied. The Inbox could not record the applied revision.".into(),
             );
         }
+        cache.invalidate(&session_id);
         state.switch.publish_session_activity(&session_id).await;
     }
     if let Some(new_sha) = res.new_head_sha.as_deref() {

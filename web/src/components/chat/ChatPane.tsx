@@ -519,11 +519,9 @@ export function ChatPane() {
           ) : sessionLoading && (
             <p role="status" className="shrink-0 px-4 py-1 text-center text-xs text-ink-muted">Refreshing chat…</p>
           )}
-          <div className="mx-auto w-full max-w-[52rem] px-4 sm:px-6">
-            <SessionRecap key={activeSession.id} session={activeSession} members={recapMembers}
-              through={recapThrough} canMark={!awayFromTail && !sessionLoading && !messageJump}
-              pane={paneRef} onJump={(id, seq) => chatStore.setState({ messageJump: { sessionId: activeSession.id, messageId: id, seq } })} />
-          </div>
+          <SessionRecap key={`recap:${activeSession.id}`} session={activeSession} members={recapMembers}
+            through={recapThrough} canMark={!awayFromTail && !sessionLoading && !messageJump}
+            pane={paneRef} onJump={(id, seq) => chatStore.setState({ messageJump: { sessionId: activeSession.id, messageId: id, seq } })} />
           {searchOpen && <Suspense fallback={null}><ChatSearch key={activeSession.id} sessionId={activeSession.id}
             onClose={() => { setSearchOpen(false); setHighlightedMessage(null); }}
             onSelect={(result) => chatStore.setState({ messageJump: {
@@ -531,7 +529,7 @@ export function ChatPane() {
             } })} /></Suspense>}
           {activeSession.project_id && activeSession.base_branch && !activeSession.archived_at &&
             !activeSession.side_chat_parent_id && <Suspense fallback={null}>
-              <SessionBaseBanner key={activeSession.id} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
+              <SessionBaseBanner key={`base:${activeSession.id}`} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
                 busy={Object.values(memberStatuses).some(member => !!member.turnId)} />
             </Suspense>}
           {/* Virtualized Message Stream */}

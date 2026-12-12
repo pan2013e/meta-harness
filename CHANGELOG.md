@@ -19,6 +19,8 @@
 
 ### Fixed
 
+- Limit Inbox review inspections to recent work, add per-revision dismissal, and keep pinned file diffs tied to their reviewed commits.
+
 - Move snoozed Inbox requests out of the waiting badge and queue. Refresh the Inbox on live activity and cap recent results at ten chats from the past day.
 
 - Group repeated harness connection failures and saved-work notices into one chat status per member, with recovery details available on demand.

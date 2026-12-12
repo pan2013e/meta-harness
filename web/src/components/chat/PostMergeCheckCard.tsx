@@ -23,7 +23,7 @@ export function PostMergeCheckCard({ message, currentCommit }: { message: ChatMe
       {typeof commit === "string" && currentCommit === commit && <button type="button"
         className="rounded-md border border-line bg-panel px-3 py-1.5 font-medium text-ink disabled:opacity-60"
         disabled={fix !== "idle"} onClick={() => void request()}>
-        {fix === "requested" ? "Fix requested" : fix === "requesting" ? "Requesting fix…" : "Fix"}
+        {fix === "requested" ? "Fix requested" : fix === "requesting" ? "Requesting fix…" : "Request fix"}
       </button>}
     </div>
     {typeof command === "string" && <code className="block break-all select-text text-ink-soft">{command}</code>}

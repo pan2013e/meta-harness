@@ -250,7 +250,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
           }[review.state]}</span>
           {review.state === "ready" && <Button size="sm" disabled={marking} onClick={() => void markReviewed()}>{marking ? "Saving…" : "Mark reviewed"}</Button>}
           {review.state === "failed" && review.revision && <Button size="sm" disabled={marking || fixRequestedFor === review.revision.head}
-            onClick={() => void requestFix()}>{fixRequestedFor === review.revision.head ? "Fix requested" : "Fix"}</Button>}
+            onClick={() => void requestFix()}>{fixRequestedFor === review.revision.head ? "Fix requested" : "Request fix"}</Button>}
         </div>}
         {reviewError && <p role="alert" className="px-5 py-2 text-xs text-neg">{reviewError}</p>}
         {ready && activeSession.project_id && sessionDiff && (

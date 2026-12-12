@@ -101,9 +101,9 @@ Open **Inbox** from the workspace header to find questions, permissions, dispatc
 
 The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
 
-Open **Since you were away** in a chat for pending decisions, recorded check failures, Git activity and agent reports linked to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Earlier changes** browses history. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
+When a chat has updates, open its recap above the messages. **Since you were away** is also in the chat actions menu for browsing older changes. The recap links pending decisions, recorded check failures, Git activity and agent reports to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
 
-**Ready to review** lists settled integration changes whose current check passed or whose project has no check configured. Use **Mark reviewed** in the diff to record the displayed revision. New changes need a new review. Dismissing an interrupted-work follow-up keeps the recovery data available.
+**Ready to review** lists settled integration changes in chats with a completed turn in the past 24 hours. The current check must have passed when a check is configured. Use **Mark reviewed** in the diff to record the displayed revision, or dismiss that revision from the Inbox. New changes can appear again. Dismissing an interrupted-work follow-up keeps the recovery data available.
 
 ## 2. Multi-Agent Group Chat & Routing
 

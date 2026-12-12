@@ -163,11 +163,23 @@ pub(crate) async fn dismiss(
     Json(body): Json<Dismiss>,
 ) -> ApiResult<Value> {
     let session = load_session(&state, &id).await?;
+    let review_dismissed = if let Some(head) = body.key.strip_prefix("review:") {
+        review::review(&state, &session).await?.is_some_and(|info| {
+            info.state == review::ReviewState::Ready
+                && info
+                    .revision
+                    .as_ref()
+                    .is_some_and(|revision| revision.head == head)
+        })
+    } else {
+        false
+    };
     let store = state.switch.store.clone();
     let session_id = id.clone();
     let dismissed = tokio::task::spawn_blocking(move || {
         let recovery = store.inbox_recoveries()?.remove(&session_id);
-        let valid = recovery.is_some_and(|(mid, _)| mid == body.key)
+        let valid = review_dismissed
+            || recovery.is_some_and(|(mid, _)| mid == body.key)
             || session.last_check_status.is_some_and(|check| {
                 check.status == mh_core::GitCheckOutcome::Failed
                     && body.key == format!("check:{}", check.commit_sha)

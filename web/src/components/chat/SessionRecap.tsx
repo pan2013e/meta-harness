@@ -8,6 +8,7 @@ import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { Select } from "../common/FormControls";
 import { ModalDialog } from "../modals/ModalDialog";
+import { OPEN_SESSION_RECAP } from "../../recapActions";
 
 export function SessionRecap({ session, members, through, canMark, pane, onJump }: {
   session: Session;
@@ -87,17 +88,24 @@ export function SessionRecap({ session, members, through, canMark, pane, onJump 
   }, [canMark, pane, through, visitCursor, open, storeSeen]);
 
   const current = page ?? visit;
-  const fetchPage = async (since: number | undefined, before?: number) => {
+  const fetchPage = useCallback(async (since: number | undefined, before?: number) => {
     setWorking(true);
     try { setPage(await api.inboxRecap(session.id, { since, before })); }
     catch (cause) { reportInAppError(cause); }
     finally { setWorking(false); }
-  };
-  const show = () => {
+  }, [session.id]);
+  const show = useCallback(() => {
     setOpen(true);
     setPage(null);
-    void fetchPage(visit?.since);
-  };
+    void fetchPage(visitCursor);
+  }, [fetchPage, visitCursor]);
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === session.id && pane.current && !pane.current.closest("[hidden], [inert]")) show();
+    };
+    window.addEventListener(OPEN_SESSION_RECAP, onOpen);
+    return () => window.removeEventListener(OPEN_SESSION_RECAP, onOpen);
+  }, [pane, session.id, show]);
   const close = () => {
     setOpen(false);
     setConfirmAgent(false);
@@ -117,8 +125,15 @@ export function SessionRecap({ session, members, through, canMark, pane, onJump 
     finally { setWorking(false); }
   };
 
+  const updates = (visit?.entries.length ?? 0) + (visit?.requests.filter(request => !request.snoozed_until).length ?? 0);
+  const check = current?.check;
+  const showCheck = check && (check.status === "failed" || check.commit_sha === current?.review?.revision?.head);
   return <>
-    <Button variant="ghost" size="sm" icon={BookOpen} onClick={show}>Since you were away</Button>
+    {updates > 0 && <div className="relative z-10 mx-auto w-full max-w-[52rem] shrink-0 px-4 sm:px-6">
+      <Button variant="ghost" size="sm" icon={BookOpen} onClick={show}>
+        {updates} {updates === 1 ? "update" : "updates"} since you were away
+      </Button>
+    </div>}
     {open && <ModalDialog label="Since you were away" presentation="mobile-full-height" onClose={close}
       className="flex max-w-[42rem] flex-col border border-line bg-panel">
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line p-4">
@@ -136,8 +151,8 @@ export function SessionRecap({ session, members, through, canMark, pane, onJump 
               : <p key={request.id} className="text-sm">{request.title}</p>;
           })}
         </section> : null}
-        {current?.check && !current.entries.some(entry => entry.kind === "failure" && entry.excerpt === current.check?.summary) &&
-          <p className="text-sm text-ink" role="status">{current.check.summary}</p>}
+        {showCheck && !current?.entries.some(entry => entry.kind === "failure" && entry.excerpt === check.summary) &&
+          <p className="text-sm text-ink" role="status">{check.summary}</p>}
         {current?.review?.state === "unverified" && <p className="text-sm text-warn">Current changes unverified</p>}
         {current?.shared_files && <p className="text-xs text-ink-muted">Agents in this chat may have changed shared files directly.</p>}
         {current?.entries.length ? <ul className="divide-y divide-line">

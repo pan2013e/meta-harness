@@ -62,6 +62,7 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let inbox_reviews = inbox::review_cache::ReviewCache::default();
     let runtime_engine = Arc::downgrade(&state.switch);
     let workspace_engine = Arc::downgrade(&state.switch);
     let workspace_terminals = Arc::downgrade(&state.terminals);
@@ -77,6 +78,7 @@ pub fn build_router(state: AppState) -> Router {
         runtime.spawn(ws::publish_session_activity(
             Arc::downgrade(&state.switch),
             state.switch.events_tx.subscribe(),
+            inbox_reviews.clone(),
         ));
         runtime.spawn(async move {
             let interval = std::time::Duration::from_secs(5 * 60);
@@ -685,6 +687,7 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             auth::listener_scope,
         ))
+        .layer(axum::Extension(inbox_reviews))
         .with_state(state)
         .layer(middleware::from_fn(auth::browser_response_headers))
 }

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path as RoutePath, State},
     http::StatusCode,
 };
@@ -198,6 +198,7 @@ pub(crate) async fn ensure_revision(
 
 pub(crate) async fn mark_reviewed(
     State(state): State<AppState>,
+    Extension(cache): Extension<super::review_cache::ReviewCache>,
     RoutePath(id): RoutePath<String>,
     Json(expected): Json<Revision>,
 ) -> ApiResult<Review> {
@@ -234,6 +235,7 @@ pub(crate) async fn mark_reviewed(
     .map_err(blocking_error)?
     .map_err(storage_error)?;
     current.state = ReviewState::Reviewed;
+    cache.invalidate(&id);
     state.switch.publish_session_activity(&id).await;
     Ok(Json(current))
 }

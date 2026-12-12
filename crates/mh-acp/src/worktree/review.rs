@@ -123,6 +123,20 @@ pub async fn get_session_diff_summary(
     review.summary(integration_branch).await
 }
 
+pub async fn get_committed_session_diff(
+    project_root: &Path,
+    worktree: &Path,
+    base_branch: Option<&str>,
+    base: &str,
+    head: &str,
+    integration_branch: &str,
+) -> Result<SessionDiffReport, AcpError> {
+    let review = Review::open_pinned(project_root, worktree, base, head).await?;
+    review
+        .report(project_root, base_branch, integration_branch)
+        .await
+}
+
 pub async fn get_session_diff(
     project_root: &Path,
     worktree: &Path,
@@ -142,26 +156,37 @@ pub async fn get_session_diff(
         .await;
     }
     let review = Review::open(project_root, worktree, base_branch, base_commit).await?;
-    let (summary, (unified_diff, truncated), checkout, files) = tokio::try_join!(
-        review.summary(integration_branch),
-        git_prefix(
-            review.command(&["diff", "--no-color", &review.base, "--"]),
-            MAX_DIFF_BYTES
-        ),
-        project_checkout(project_root, base_branch, &review.base),
-        review.manifest(),
-    )?;
-    Ok(SessionDiffReport {
-        integration_branch: summary.integration_branch,
-        base_branch: base_branch.unwrap_or(&review.base).to_owned(),
-        base_commit_sha: review.base,
-        project_checkout: checkout,
-        ahead_commits: summary.ahead_commits,
-        diff_stat: summary.diff_stat,
-        unified_diff,
-        truncated,
-        files,
-    })
+    review
+        .report(project_root, base_branch, integration_branch)
+        .await
+}
+
+impl Review<'_> {
+    async fn report(
+        &self,
+        project_root: &Path,
+        base_branch: Option<&str>,
+        integration_branch: &str,
+    ) -> Result<SessionDiffReport, AcpError> {
+        let review = self;
+        let (summary, (unified_diff, truncated), checkout, files) = tokio::try_join!(
+            review.summary(integration_branch),
+            git_prefix(review.diff_command(&["--no-color"], &[]), MAX_DIFF_BYTES),
+            project_checkout(project_root, base_branch, &review.base),
+            review.manifest(),
+        )?;
+        Ok(SessionDiffReport {
+            integration_branch: summary.integration_branch,
+            base_branch: base_branch.unwrap_or(&review.base).to_owned(),
+            base_commit_sha: review.base.clone(),
+            project_checkout: checkout,
+            ahead_commits: summary.ahead_commits,
+            diff_stat: summary.diff_stat,
+            unified_diff,
+            truncated,
+            files,
+        })
+    }
 }
 
 pub async fn get_file_diff(
@@ -187,53 +212,89 @@ pub async fn get_file_diff(
         .await;
     }
     let review = Review::open(repo, root, base_branch, base_commit).await?;
-    let item = review
-        .manifest()
-        .await?
-        .into_iter()
-        .find(|entry| entry.path == path)
-        .ok_or_else(|| AcpError::Git("The file is not in the current diff.".into()))?;
-    let mut args = vec!["diff", "--no-color", &review.base, "--", path];
-    if let Some(old) = item.old_path.as_deref() {
-        args.push(old);
+    review.file(path).await
+}
+
+/// Serve a pinned review from immutable commit objects, even if a file is being edited.
+pub async fn get_committed_file_diff(
+    repo: &Path,
+    root: &Path,
+    base: &str,
+    head: &str,
+    path: &str,
+) -> Result<FileDiff, AcpError> {
+    if path.is_empty() || !super::files::valid_path(path) {
+        return Err(AcpError::Git("Choose a relative workspace file.".into()));
     }
-    let mut command = review.command(&args);
-    command.env("GIT_LITERAL_PATHSPECS", "1");
-    let (unified_diff, mut truncated) = git_prefix(command, MAX_DIFF_BYTES).await?;
-    let mut binary = item.binary;
-    let mut original_content = None;
-    let mut modified_content = None;
-    if !binary && item.status != 'A' {
-        let old = item.old_path.as_deref().unwrap_or(path);
-        let mut command = review.command(&["ls-tree", "-z", &review.base, "--", old]);
-        command.env("GIT_LITERAL_PATHSPECS", "1");
-        let entry = git_text(command).await?;
-        if regular_tree_entry(&entry) {
-            let reference = format!("{}:{old}", review.base);
-            let (bytes, clipped) =
-                git_prefix_bytes(review.command(&["show", &reference]), MAX_FILE_BYTES).await?;
-            truncated |= clipped;
-            original_content = text_content(bytes, clipped);
-            binary |= original_content.is_none();
+    let review = Review::open_pinned(repo, root, base, head).await?;
+    review.file(path).await
+}
+
+impl Review<'_> {
+    async fn file(&self, path: &str) -> Result<FileDiff, AcpError> {
+        let review = self;
+        let item = review
+            .manifest()
+            .await?
+            .into_iter()
+            .find(|entry| entry.path == path)
+            .ok_or_else(|| AcpError::Git("The file is not in the current diff.".into()))?;
+        let mut paths = vec![path];
+        if let Some(old) = item.old_path.as_deref() {
+            paths.push(old);
         }
+        let mut command = review.diff_command(&["--no-color"], &paths);
+        command.env("GIT_LITERAL_PATHSPECS", "1");
+        let (unified_diff, mut truncated) = git_prefix(command, MAX_DIFF_BYTES).await?;
+        let mut binary = item.binary;
+        let mut original_content = None;
+        let mut modified_content = None;
+        if !binary && item.status != 'A' {
+            let old = item.old_path.as_deref().unwrap_or(path);
+            let mut command = review.command(&["ls-tree", "-z", &review.base, "--", old]);
+            command.env("GIT_LITERAL_PATHSPECS", "1");
+            let entry = git_text(command).await?;
+            if regular_tree_entry(&entry) {
+                let reference = format!("{}:{old}", review.base);
+                let (bytes, clipped) =
+                    git_prefix_bytes(review.command(&["show", &reference]), MAX_FILE_BYTES).await?;
+                truncated |= clipped;
+                original_content = text_content(bytes, clipped);
+                binary |= original_content.is_none();
+            }
+        }
+        if !binary && item.status != 'D' {
+            let content = if let Some(head) = review.head {
+                let mut command = review.command(&["ls-tree", "-z", head, "--", path]);
+                command.env("GIT_LITERAL_PATHSPECS", "1");
+                if regular_tree_entry(&git_text(command).await?) {
+                    let reference = format!("{head}:{path}");
+                    let (bytes, clipped) =
+                        git_prefix_bytes(review.command(&["show", &reference]), MAX_FILE_BYTES)
+                            .await?;
+                    Some((text_content(bytes, clipped), clipped))
+                } else {
+                    None
+                }
+            } else {
+                workspace_diff_content(review.worktree, path).await?
+            };
+            if let Some((text, clipped)) = content {
+                truncated |= clipped;
+                binary |= text.is_none();
+                modified_content = text;
+            }
+        }
+        Ok(FileDiff {
+            path: item.path,
+            old_path: item.old_path,
+            binary,
+            truncated,
+            original_content,
+            modified_content,
+            unified_diff,
+        })
     }
-    if !binary
-        && item.status != 'D'
-        && let Some((text, clipped)) = workspace_diff_content(root, path).await?
-    {
-        truncated |= clipped;
-        binary |= text.is_none();
-        modified_content = text;
-    }
-    Ok(FileDiff {
-        path: item.path,
-        old_path: item.old_path,
-        binary,
-        truncated,
-        original_content,
-        modified_content,
-        unified_diff,
-    })
 }
 
 pub(crate) fn regular_tree_entry(entry: &str) -> bool {
@@ -293,10 +354,31 @@ struct Review<'a> {
     worktree: &'a Path,
     verified: Option<VerifiedCheckout>,
     base: String,
+    head: Option<&'a str>,
     temporary: Option<TempDir>,
 }
 
 impl<'a> Review<'a> {
+    async fn open_pinned(
+        project: &Path,
+        worktree: &'a Path,
+        base: &str,
+        head: &'a str,
+    ) -> Result<Self, AcpError> {
+        if ![base, head].into_iter().all(|sha| {
+            matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err(AcpError::Git("Choose valid review commits.".into()));
+        }
+        Ok(Self {
+            worktree,
+            verified: Some(verify_managed_checkout(project, worktree).await?),
+            base: base.to_owned(),
+            temporary: None,
+            head: Some(head),
+        })
+    }
+
     async fn open(
         project_root: &Path,
         worktree: &'a Path,
@@ -322,6 +404,7 @@ impl<'a> Review<'a> {
             worktree,
             verified,
             base,
+            head: None,
             temporary: None,
         };
         let (_, has_untracked) = git_prefix(
@@ -432,11 +515,11 @@ impl<'a> Review<'a> {
     async fn manifest(&self) -> Result<Vec<ChangedFile>, AcpError> {
         let ((names, names_truncated), (counts, counts_truncated)) = tokio::try_join!(
             git_prefix(
-                self.command(&["diff", "--name-status", "-z", &self.base, "--"]),
+                self.diff_command(&["--name-status", "-z"], &[]),
                 MAX_MANIFEST_BYTES
             ),
             git_prefix(
-                self.command(&["diff", "--numstat", "-z", &self.base, "--"]),
+                self.diff_command(&["--numstat", "-z"], &[]),
                 MAX_MANIFEST_BYTES
             ),
         )?;
@@ -448,11 +531,21 @@ impl<'a> Review<'a> {
         Ok(changed_files(&names, &counts))
     }
 
+    fn diff_command(&self, options: &[&str], paths: &[&str]) -> Command {
+        let mut args = vec!["diff"];
+        args.extend(options.iter().copied());
+        args.push(&self.base);
+        args.extend(self.head);
+        args.push("--");
+        args.extend(paths.iter().copied());
+        self.command(&args)
+    }
+
     async fn summary(&self, integration_branch: &str) -> Result<SessionDiffSummary, AcpError> {
-        let range = format!("{}..{integration_branch}", self.base);
+        let range = format!("{}..{}", self.base, self.head.unwrap_or(integration_branch));
         let (count, changes) = tokio::try_join!(
             git_text(self.command(&["rev-list", "--count", &range])),
-            git_text(self.command(&["diff", "--no-color", "--shortstat", &self.base, "--"])),
+            git_text(self.diff_command(&["--no-color", "--shortstat"], &[])),
         )?;
         let mut diff_stat = DiffStat::default();
         for field in changes.trim().split(',').filter(|field| !field.is_empty()) {

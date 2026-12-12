@@ -1850,8 +1850,8 @@ pub async fn reset_worktree_to_sha(wt_path: &Path, sha: &str) -> Result<(), AcpE
 
 pub(crate) mod review;
 pub use review::{
-    ChangedFile, FileDiff, SessionDiffSummary, get_file_diff, get_session_diff,
-    get_session_diff_summary,
+    ChangedFile, FileDiff, SessionDiffSummary, get_committed_file_diff, get_committed_session_diff,
+    get_file_diff, get_session_diff, get_session_diff_summary,
 };
 
 pub(crate) fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {

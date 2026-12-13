@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { GitBranch, ListChecks } from "lucide-react";
+import { ChevronRight, GitBranch, ListChecks } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, SketchboardPlanRun } from "../../types/api";
@@ -8,8 +8,10 @@ import { settledPlanTasks } from "../whiteboard/planProgress";
 import { Button } from "../common/Button";
 
 const rowClass = "mx-auto my-1 max-w-[48rem] px-4 sm:px-6";
-const panelClass = "rounded-lg border border-line bg-elevated/60 text-xs";
-const summaryClass = "cursor-pointer select-none rounded-lg px-3 py-2 text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-brand-ink";
+const panelClass = "group/progress rounded-lg border border-line bg-elevated/60 text-xs";
+const summaryClass = "flex cursor-pointer list-none items-center gap-2 select-none rounded-lg px-3 py-2 pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-brand-ink";
+
+const jumpClass = "inline-flex items-center text-left underline-offset-2 hover:underline pointer-coarse:min-h-11";
 
 type Jump = (message: ChatMessage) => void;
 
@@ -17,7 +19,7 @@ function Entries({ entries, onJump }: { entries: ProgressEntry[]; onJump: Jump }
   return <ul className="space-y-1">
     {entries.map(entry => <li key={entry.id}>
       <button type="button" onClick={() => onJump(entry.message)}
-        className={`text-left underline-offset-2 hover:underline ${entry.issue ? "text-warn" : "text-brand-ink"}`}>
+        className={`${jumpClass} ${entry.issue ? "text-warn" : "text-brand-ink"}`}>
         {entry.label}
       </button>
     </li>)}
@@ -34,6 +36,7 @@ export const RequestProgressRow = memo(function RequestProgressRow({ progress, o
   return <section className={rowClass} aria-label="Request progress">
     <details className={panelClass} open={expanded} onToggle={event => onExpandedChange(event.currentTarget.open)}>
       <summary className={summaryClass}>
+        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/progress:rotate-90" />
         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
           <GitBranch aria-hidden="true" className="size-3.5 text-brand-ink" />
           <span className="font-medium">Parallel work</span>
@@ -78,6 +81,7 @@ export function ChatPlanProgress({ plan, replies, onJump }: {
   return <section className={`${rowClass} w-full shrink-0`} aria-label="Sketchboard plan progress">
     <details className={panelClass}>
       <summary className={summaryClass}>
+        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/progress:rotate-90" />
         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
           <ListChecks aria-hidden="true" className="size-3.5 text-brand-ink" />
           <span className="font-medium">Sketchboard plan</span>
@@ -98,7 +102,7 @@ export function ChatPlanProgress({ plan, replies, onJump }: {
                 After {task.dependencies.map(id => titles.get(id) ?? id).join(", ")}
               </p>}
               {task.outcome && <p className={task.status === "failed" ? "text-warn" : "text-ink-soft"}>{task.outcome}</p>}
-              {reply && <button type="button" className="text-brand-ink hover:underline" onClick={() => onJump(reply)}>View reply</button>}
+              {reply && <button type="button" className={`${jumpClass} text-brand-ink`} onClick={() => onJump(reply)}>View reply</button>}
             </li>;
           })}
         </ul>

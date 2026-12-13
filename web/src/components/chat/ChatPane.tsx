@@ -657,7 +657,7 @@ export function ChatPane() {
                           return next;
                         })}>
                         {open ? <ChevronDown aria-hidden="true" className="size-3.5" /> : <ChevronRight aria-hidden="true" className="size-3.5" />}
-                        {row.messages.length === 1 ? "1 routine update" : `${row.messages.length} routine updates`}
+                        {`${row.messages.length} routine updates`}
                       </button>
                     </div>}
                     {(!row.quiet || open) && row.messages.map(renderMessage)}

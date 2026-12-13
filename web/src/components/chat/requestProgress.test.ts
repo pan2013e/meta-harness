@@ -76,8 +76,8 @@ describe("request progress", () => {
     ];
     expect(chatDisplayRows(messages, false, () => false).rows).toHaveLength(7);
     const { rows, anchorByMessage } = chatDisplayRows(messages, true, () => false);
-    expect(rows.filter(row => row.quiet).map(row => row.messages.map(entry => entry.seq))).toEqual([[2, 3], [4]]);
-    expect(rows.filter(row => !row.quiet).map(row => row.messages[0].seq)).toEqual([1, 5, 6, 7]);
+    expect(rows.filter(row => row.quiet).map(row => row.messages.map(entry => entry.seq))).toEqual([[2, 3]]);
+    expect(rows.filter(row => !row.quiet).map(row => row.messages[0].seq)).toEqual([1, 4, 5, 6, 7]);
     expect(anchorByMessage.get(messages[2].id)).toBe(messages[1].id);
   });
 });

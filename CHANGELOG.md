@@ -25,6 +25,8 @@
 
 ### Fixed
 
+- Increase touch targets in chat progress and use a mobile Quiet switch. Keep single routine updates visible.
+
 - Keep authorized quota waits queued and let verified read-only activity qualify for automatic handoff in writable chats.
 
 - Keep mobile chat alert intake responsive during slow push delivery. Send one finished-reply alert after a request's queued turns and handoffs settle.

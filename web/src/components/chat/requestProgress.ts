@@ -64,8 +64,9 @@ function outcome(message: ChatMessage): ProgressEntry | undefined {
   if (message.kind === "dispatch_card" && meta.status === "failed") {
     return { id, message, issue: true, label: "Dispatch failed" };
   }
-  if (message.kind === "consult_thread" && text(meta, "consult_status")) {
-    return { id, message, issue: true, label: `Consult ${text(meta, "consult_status")?.toLowerCase()}` };
+  const consultStatus = text(meta, "consult_status");
+  if (message.kind === "consult_thread" && consultStatus) {
+    return { id, message, issue: consultStatus !== "Cancelled", label: `Consult ${consultStatus.toLowerCase()}` };
   }
   if (isFinalReply(message)) {
     if (meta.cancelled === true) return { id, message, label: `@${sender} stopped` };
@@ -252,6 +253,9 @@ export function chatDisplayRows(
       rows.push({ id: message.id, messages: [message], quiet: folded });
       anchorByMessage.set(message.id, message.id);
     }
+  }
+  for (const row of rows) {
+    if (row.messages.length === 1) row.quiet = false;
   }
   return { rows, anchorByMessage };
 }

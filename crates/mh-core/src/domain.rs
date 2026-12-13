@@ -275,6 +275,7 @@ pub enum MemberStatus {
     RunningTool,
     Consulting,
     WaitingPermission,
+    WaitingBackground,
     Error,
 }
 

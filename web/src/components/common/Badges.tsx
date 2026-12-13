@@ -89,6 +89,7 @@ const memberStatus: Record<MemberStatus, { label: string; mark: string }> = {
   thinking: { label: "Thinking", mark: "bg-skill motion-safe:animate-pulse" },
   running_tool: { label: "Running tool", mark: "bg-skill motion-safe:animate-pulse" },
   consulting: { label: "Consulting", mark: "bg-skill motion-safe:animate-pulse" },
+  waiting_background: { label: "Waiting for background work", mark: "bg-skill motion-safe:animate-pulse" },
   waiting_permission: { label: "Waiting for you", mark: "border-2 border-warn bg-panel" },
   error: { label: "Error", mark: "bg-neg" },
 };

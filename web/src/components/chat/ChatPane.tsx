@@ -40,6 +40,7 @@ const LIVE_ACTIVITY_LABELS: Partial<Record<MemberStatus, string>> = {
   running_tool: "Working",
   consulting: "Consulting ·",
   waiting_permission: "Waiting for approval ·",
+  waiting_background: "Waiting for background work ·",
 };
 
 const PROJECT_PROMPTS = [
@@ -265,7 +266,7 @@ export function ChatPane() {
     const label = LIVE_ACTIVITY_LABELS[status];
     const message = turnId ? replyByTurn.get(turnId)?.message : undefined;
     const attached = message?.metadata.streaming === true || message?.metadata.turn_complete === true;
-    return label && turnId && !attached && !turnsWithQuestion.has(turnId)
+    return label && turnId && (!attached || status === "waiting_background") && !turnsWithQuestion.has(turnId)
       ? [{ handle, status, turnId, label }]
       : [];
   });

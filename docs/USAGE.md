@@ -372,6 +372,10 @@ When the base branch advances, the chat shows the new commits. Choose **View com
 
 Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
 
+### Background work inside a chat
+
+When Claude reports that background work is still running, the chat shows **Waiting for background work**. Late replies and chat actions stay with that turn, and Git integration waits until the turn ends. Use **Stop** to cancel. Stop or a timeout closes the member’s worker scope so detached writers cannot keep changing the checkout. A timeout reports the limit and retains partial edits through interrupted-work recovery where available.
+
 ### Schedule a background job
 
 In a Git project, open **Settings → Jobs → New job**. Enter the instruction and choose **Once** with a date and time in your local time zone, or select a recurring schedule. A one-off schedule disables itself when its single run is queued. **Advanced** holds custom schedules, time zones for recurring jobs, quota reserves, the draft pull request option, and **Max run time** (120 minutes by default). A queued run that misses its catch-up window is skipped. In the composer, you can also enter `/schedule weekdays 09:00 @codex` or `/schedule weekly mon,wed 03:00 @codex` followed by the instruction. The desktop and native CLI run jobs while Meta-Harness is open.

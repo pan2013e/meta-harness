@@ -338,7 +338,8 @@ export const Composer = memo(function Composer({
       s.status === "running_tool" ||
       s.status === "spawning" ||
       s.status === "consulting" ||
-      s.status === "waiting_permission"
+      s.status === "waiting_permission" ||
+      s.status === "waiting_background"
   );
 
   useEffect(() => {

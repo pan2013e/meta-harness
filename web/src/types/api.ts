@@ -34,6 +34,7 @@ export type MemberStatus =
   | "running_tool"
   | "consulting"
   | "waiting_permission"
+  | "waiting_background"
   | "error";
 
 export type SenderKind = "user" | "member" | "orchestrator" | "system";

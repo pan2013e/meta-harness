@@ -8,6 +8,8 @@
 
 ### Added
 
+- Keep Claude turns open while detected background work is running. Late replies and chat actions stay in the same turn, and Git integration waits for it to finish.
+
 - Add an **Unlimited hops** option to the session and draft hop limit for long-running agent chains.
 
 - Browse and name saved Git revisions, open independent historical chats, and preview a selective reversal without changing the primary checkout.

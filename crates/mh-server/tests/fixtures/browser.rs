@@ -3,7 +3,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use mh_acp::{AcpSupervisor, QuotaTracker};
-use mh_core::{AdapterConfig, AppConfig, AppPaths, config::MemoryConfig};
+use mh_core::{
+    AdapterConfig, AppConfig, AppPaths,
+    config::{MemoryConfig, SwitchConfig},
+};
 use mh_server::{AppState, auth::AuthConfig, build_bridge_router, build_router};
 use mh_store::Store;
 use mh_switch::SwitchEngine;
@@ -108,6 +111,13 @@ pub(super) async fn serve() -> FixtureResult {
                 )
             },
         )),
+        switch: SwitchConfig {
+            background_work_timeout_secs: std::env::var("MH_TEST_BACKGROUND_WORK_TIMEOUT_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1800),
+            ..Default::default()
+        },
         memory: MemoryConfig {
             curation_mode: "deterministic".into(),
         },

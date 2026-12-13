@@ -16,6 +16,7 @@ use mh_core::{
     ChatImage, DiscoveredConfigOption, PermissionPolicy, PermissionRule, TrajectoryEventKind,
 };
 
+use crate::background_work::{self, BackgroundWork};
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, WorkspaceBroker};
 use crate::platform::resolve_command;
 use crate::protocol::{
@@ -52,6 +53,7 @@ pub trait TurnStreamListener: Send + Sync {
     async fn on_thought_delta(&self, turn_id: &str, delta: String);
     async fn on_trajectory_event(&self, turn_id: &str, kind: TrajectoryEventKind, payload: Value);
     async fn on_config_options_updated(&self, options: Vec<DiscoveredConfigOption>);
+    async fn on_background_wait(&self, _turn_id: &str) {}
 }
 
 struct TurnStreamAccumulator {
@@ -67,6 +69,32 @@ struct TurnStreamAccumulator {
     subagent_sessions: HashMap<String, String>,
     network_deadline: watch::Sender<Option<tokio::time::Instant>>,
     activity: Arc<TurnActivity>,
+    background: Option<BackgroundWork>,
+}
+
+fn background_activity(method: &str, frame: &Value) -> bool {
+    if frame.get("id").is_some() {
+        // The reader has already limited these to brokered turn requests.
+        return true;
+    }
+    method == "session/update"
+        && matches!(
+            frame["params"]["update"]["sessionUpdate"]
+                .as_str()
+                .or_else(|| frame["params"]["update"]["kind"].as_str()),
+            Some(
+                "agent_message_chunk"
+                    | "agent_thought_chunk"
+                    | "message"
+                    | "thought"
+                    | "plan"
+                    | "tool_call"
+                    | "tool_call_update"
+                    | "async_task_spawned"
+                    | "async_task_progress"
+                    | "async_task_state_update"
+            )
+        )
 }
 
 fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
@@ -135,6 +163,7 @@ pub struct AcpClient {
     adapter: String,
     is_agy: bool,
     is_codex: bool,
+    is_claude: bool,
     process: Mutex<WorkerProcess>,
     stdin: Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
     next_id: AtomicI64,
@@ -357,6 +386,8 @@ impl AcpClient {
                             ))
                         && let Some(this) = weak_for_reader.upgrade()
                         && let Some(stream) = this.active_stream.lock().await.as_ref()
+                        && (!stream.activity.waiting_for_background()
+                            || background_activity(method, &val))
                     {
                         stream.activity.record();
                     }
@@ -411,6 +442,7 @@ impl AcpClient {
                     .to_owned(),
                 is_agy: crate::profile::is_agy(command),
                 is_codex: crate::approval::acp_provider("", command, args) == Some("codex_local"),
+                is_claude: crate::approval::acp_provider("", command, args) == Some("claude_local"),
                 process: Mutex::new(process),
                 stdin: Mutex::new(stdin),
                 next_id: AtomicI64::new(1),
@@ -452,9 +484,13 @@ impl AcpClient {
                     .then(|| json!({"form": {}})),
             },
         };
-        let raw = self
-            .request("initialize", serde_json::to_value(params)?)
-            .await?;
+        let mut params = serde_json::to_value(params)?;
+        if self.is_claude {
+            params["clientCapabilities"]["_meta"] = json!({
+                "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
+            });
+        }
+        let raw = self.request("initialize", params).await?;
         let init = decode_initialize(&self.adapter, raw)?;
         *self.agent_capabilities.write().await = init.clone();
         Ok(init)
@@ -709,6 +745,7 @@ impl AcpClient {
             &[],
             listener,
             Arc::new(TurnActivity::default()),
+            None,
         )
         .await
     }
@@ -720,6 +757,7 @@ impl AcpClient {
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
         activity: Arc<TurnActivity>,
+        background_cap: Option<Duration>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if !images.is_empty()
             && self
@@ -758,7 +796,8 @@ impl AcpClient {
                 codex_switch_calls: HashMap::new(),
                 subagent_sessions: HashMap::new(),
                 network_deadline,
-                activity,
+                activity: Arc::clone(&activity),
+                background: background_cap.map(|_| BackgroundWork::default()),
             });
         }
 
@@ -770,18 +809,44 @@ impl AcpClient {
             data: image.encode(),
         }));
         let params = PromptParams {
-            session_id: sid,
+            session_id: sid.clone(),
             prompt,
         };
 
         let request = self.request("session/prompt", serde_json::to_value(params)?);
-        let rpc_res = tokio::select! {
+        let mut rpc_res = tokio::select! {
             biased;
             result = request => result,
             () = wait_for_network_recovery(network_recovery.clone()) => Err(AcpError::Network(
                 "Codex did not recover after switching from WebSockets to HTTPS.".into(),
             )),
         };
+
+        if let Some(cap) = background_cap
+            && rpc_res.as_ref().is_ok_and(|result| {
+                result["stopReason"]
+                    .as_str()
+                    .is_some_and(|reason| reason != "cancelled")
+            })
+            && self
+                .active_stream
+                .lock()
+                .await
+                .as_ref()
+                .and_then(|stream| stream.background.as_ref())
+                .is_some_and(BackgroundWork::outstanding)
+        {
+            let _wait = activity.wait_for_background();
+            activity.record();
+            if let Some(stream) = self.active_stream.lock().await.as_mut() {
+                stream.after_step_boundary = true;
+            }
+            listener.on_background_wait(turn_id).await;
+            let deadline = tokio::time::Instant::now() + cap;
+            if let Err(error) = self.drain_background(&sid, &activity, deadline).await {
+                rpc_res = Err(error);
+            }
+        }
 
         // Flush any remaining buffered deltas before returning
         let _flush = self.stream_flush.lock().await;
@@ -837,6 +902,62 @@ impl AcpClient {
                 Ok((res, output))
             }
             Err(err) => Err(err),
+        }
+    }
+
+    async fn drain_background(
+        &self,
+        session_id: &str,
+        activity: &TurnActivity,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), AcpError> {
+        let mut continued = false;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(AcpError::BackgroundWorkTimedOut);
+            }
+            if self.pending.lock().await.closed {
+                return Err(AcpError::ProcessExited(
+                    "ACP connection closed while waiting for background work".into(),
+                ));
+            }
+            let (outstanding, legacy) = self
+                .active_stream
+                .lock()
+                .await
+                .as_ref()
+                .and_then(|stream| stream.background.as_ref())
+                .map(|work| (work.outstanding(), work.needs_continuation()))
+                .unwrap_or_default();
+            if !outstanding && activity.background_is_quiet(background_work::QUIET) {
+                return Ok(());
+            }
+            if legacy
+                && !continued
+                && activity.background_is_quiet(background_work::CONTINUATION_AFTER)
+            {
+                continued = true;
+                activity.record();
+                if let Some(stream) = self.active_stream.lock().await.as_mut() {
+                    stream.after_step_boundary = true;
+                }
+                let request = self.request(
+                    "session/prompt",
+                    json!({
+                        "sessionId": session_id,
+                        "prompt": [{"type": "text", "text": background_work::CONTINUATION}],
+                    }),
+                );
+                let response = tokio::time::timeout_at(deadline, request)
+                    .await
+                    .map_err(|_| AcpError::BackgroundWorkTimedOut)??;
+                if response["stopReason"] == "cancelled" {
+                    return Err(AcpError::Cancelled);
+                }
+                activity.record();
+            }
+            tokio::time::sleep_until((now + Duration::from_millis(250)).min(deadline)).await;
         }
     }
 
@@ -1206,6 +1327,12 @@ impl AcpClient {
                 })));
             }
             return;
+        }
+
+        if let Some(stream) = self.active_stream.lock().await.as_mut()
+            && let Some(work) = &mut stream.background
+        {
+            work.observe(kind, update);
         }
 
         match kind {

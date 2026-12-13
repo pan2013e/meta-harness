@@ -10,6 +10,7 @@ use tokio::{sync::Notify, time::Instant};
 pub struct TurnActivity {
     started: Instant,
     uncertain_effects: AtomicBool,
+    background_wait: AtomicBool,
     last_activity: AtomicU64,
     paused_waits: AtomicUsize,
     resumed: Notify,
@@ -20,6 +21,7 @@ impl Default for TurnActivity {
         Self {
             started: Instant::now(),
             uncertain_effects: AtomicBool::new(false),
+            background_wait: AtomicBool::new(false),
             last_activity: AtomicU64::new(0),
             paused_waits: AtomicUsize::new(0),
             resumed: Notify::new(),
@@ -45,6 +47,24 @@ impl TurnActivity {
     pub fn pause(self: &Arc<Self>) -> ActivityPause {
         self.paused_waits.fetch_add(1, Ordering::AcqRel);
         ActivityPause(Arc::clone(self))
+    }
+
+    pub(crate) fn wait_for_background(self: &Arc<Self>) -> ActivityPause {
+        self.background_wait.store(true, Ordering::Release);
+        self.pause()
+    }
+
+    pub fn waiting_for_background(&self) -> bool {
+        self.background_wait.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn background_is_quiet(&self, quiet: Duration) -> bool {
+        // One pause belongs to the background wait. Other pauses represent
+        // in-flight work such as a terminal, permission, or consult.
+        self.paused_waits.load(Ordering::Acquire) == 1
+            && (self.started + Duration::from_millis(self.last_activity.load(Ordering::Acquire)))
+                .elapsed()
+                >= quiet
     }
 
     pub async fn wait_until_stalled(&self, timeout: Duration) {

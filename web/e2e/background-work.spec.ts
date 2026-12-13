@@ -1,0 +1,98 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, type APIRequestContext } from "@playwright/test";
+import { fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
+
+async function integrationPath(request: APIRequestContext, session: string) {
+  const response = await request.get(`/api/sessions/${session}?view=chat`);
+  await expect(response).toBeOK();
+  return (await response.json()).session.integration_wt_path as string;
+}
+
+test("keeps late chat and MCP work in the same turn and defers integration", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  test.setTimeout(50_000);
+  const integration = await integrationPath(request, workspace.sessionId);
+  const head = fixtureGit(integration, "rev-parse", "HEAD");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, '@claude [MOCK:BACKGROUND ms="1800"]', hasTouch);
+
+  await expect(page.getByText("Background command started.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Live agent activity" })
+    .getByText(/Waiting for background work/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await expect(page.getByText("Background MCP posted this after the initial reply.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Background command finished and the MCP call succeeded.", { exact: true })).toBeVisible();
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
+  expect(existsSync(join(integration, "background.txt"))).toBe(false);
+  expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
+  const snapshot = await (await request.get(`/api/sessions/${workspace.sessionId}?view=chat`)).json();
+  const replies = snapshot.messages.filter((message: { content: string }) =>
+    message.content.startsWith("Background command"));
+  expect(replies).toHaveLength(2);
+  expect(replies[0].turn_id).toBe(replies[1].turn_id);
+  expect(replies[1].metadata.turn_complete).not.toBe(true);
+
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 27_000 });
+  await expect.poll(() => existsSync(join(integration, "background.txt"))).toBe(true);
+  expect(readFileSync(join(integration, "background.txt"), "utf8")).toBe("background result");
+  expect(readFileSync(join(integration, "background-start.txt"), "utf8")).toBe("initial work");
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).not.toBe(head);
+});
+
+test("Stop cancels background waiting and prevents late integration", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  const integration = await integrationPath(request, workspace.sessionId);
+  const head = fixtureGit(integration, "rev-parse", "HEAD");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, '@claude [MOCK:BACKGROUND ms="60000"]', hasTouch);
+  await expect(page.getByText(/Waiting for background work/).first()).toBeVisible();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText("Turn cancelled", { exact: true })).toBeVisible();
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
+  expect(existsSync(join(integration, "background.txt"))).toBe(false);
+  expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
+});
+
+test.describe("background work cap", () => {
+  test.use({ backgroundWorkTimeout: 2 });
+  test("reports the cap and leaves the integration revision intact", async ({
+    page, request, workspace, hasTouch,
+  }) => {
+    const integration = await integrationPath(request, workspace.sessionId);
+    const head = fixtureGit(integration, "rev-parse", "HEAD");
+    await openWorkspace(page, workspace, hasTouch);
+    await sendChatMessage(page, '@claude [MOCK:BACKGROUND ms="60000"]', hasTouch);
+    await expect(page.getByText(/Waiting for background work/).first()).toBeVisible();
+    await expect(page.locator("#workspace-main").getByText(/Background work reached its time limit/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
+    expect(existsSync(join(integration, "background.txt"))).toBe(false);
+  expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
+  });
+});
+
+
+test("sends one continuation when a legacy task has no completion update", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  test.setTimeout(85_000);
+  const integration = await integrationPath(request, workspace.sessionId);
+  const head = fixtureGit(integration, "rev-parse", "HEAD");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, '@claude [MOCK:BACKGROUND ms="1" legacy="true"]', hasTouch);
+  await expect(page.getByText(/Waiting for background work/).first()).toBeVisible();
+  await expect(page.getByText("The continuation confirmed the legacy task finished.", { exact: true }))
+    .toBeVisible({ timeout: 52_000 });
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 27_000 });
+  await expect.poll(() => existsSync(join(integration, "background-start.txt"))).toBe(true);
+  const snapshot = await (await request.get(`/api/sessions/${workspace.sessionId}?view=chat`)).json();
+  const result = snapshot.messages.filter((message: { content: string }) =>
+    message.content === "The continuation confirmed the legacy task finished.");
+  expect(result).toHaveLength(1);
+  expect(result[0].turn_id).toBe(snapshot.messages.find((message: { content: string }) =>
+    message.content === "Background command started.").turn_id);
+});

@@ -294,6 +294,59 @@ async fn handle_prompt(
     };
 
     let task = strip_context_blocks(&prompt_text);
+    if task.trim() == crate::background_work::CONTINUATION {
+        for update in [
+            json!({"sessionUpdate":"tool_call","toolCallId":"check-legacy","name":"TaskOutput",
+                "rawInput":{"task_id":"fixture-background"},"status":"in_progress"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"check-legacy","status":"completed",
+                "rawOutput":{"status":"completed"}}),
+        ] {
+            write_json(
+                &stdout,
+                json!({"jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":sid,"update":update}}),
+            )
+            .await;
+        }
+        emit_update(
+            &stdout,
+            &sid,
+            "agent_message_chunk",
+            json!({
+                "type":"text","text":"The continuation confirmed the legacy task finished."
+            }),
+        )
+        .await;
+        if let Some(id) = id {
+            write_json(
+                &stdout,
+                json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}),
+            )
+            .await;
+        }
+        return;
+    }
+    if let Some(ms) = extract_tag_attr(&task, "[MOCK:BACKGROUND", "ms")
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        let legacy =
+            extract_tag_attr(&task, "[MOCK:BACKGROUND", "legacy").as_deref() == Some("true");
+        mock_background_turn(
+            id,
+            &sid,
+            ms,
+            legacy,
+            &cwd,
+            mcp_spec.as_ref(),
+            &state,
+            &stdout,
+            &req_seq,
+            &pending_calls,
+        )
+        .await;
+        return;
+    }
+
     let curation = task
         .trim()
         .strip_prefix("<memory_curation_request>")
@@ -962,6 +1015,113 @@ async fn handle_prompt(
         )
         .await;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn mock_background_turn(
+    id: Option<Value>,
+    sid: &str,
+    ms: u64,
+    legacy: bool,
+    cwd: &Path,
+    mcp_spec: Option<&Value>,
+    state: &Mutex<State>,
+    stdout: &Arc<Mutex<tokio::io::Stdout>>,
+    req_seq: &Arc<AtomicI64>,
+    pending_calls: &Arc<Mutex<HashMap<i64, tokio::sync::oneshot::Sender<Value>>>>,
+) {
+    let update = |body| {
+        json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": sid, "update": body},
+        })
+    };
+    let _ = call_client(
+        stdout,
+        req_seq,
+        pending_calls,
+        "fs/write_text_file",
+        json!({
+            "sessionId":sid,"path":"background-start.txt","content":"initial work"
+        }),
+    )
+    .await;
+    if legacy {
+        for item in [
+            json!({"sessionUpdate":"tool_call","toolCallId":"legacy","name":"Bash",
+                "rawInput":{"run_in_background":true},"status":"in_progress"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"legacy","status":"completed",
+                "rawOutput":{"backgroundTaskId":"fixture-background"}}),
+        ] {
+            write_json(stdout, update(item)).await;
+        }
+    } else {
+        write_json(stdout, update(json!({
+            "sessionUpdate":"async_task_spawned", "asyncTaskId":"fixture-background", "taskType":"local_bash"
+        }))).await;
+    }
+    emit_update(
+        stdout,
+        sid,
+        "agent_message_chunk",
+        json!({
+            "type":"text", "text":"Background command started."
+        }),
+    )
+    .await;
+    if let Some(id) = id {
+        write_json(
+            stdout,
+            json!({"jsonrpc":"2.0", "id": id, "result":{"stopReason":"end_turn"}}),
+        )
+        .await;
+    }
+    if legacy {
+        return;
+    }
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    if state.lock().await.cancel_requested {
+        return;
+    }
+    let write = call_client(
+        stdout,
+        req_seq,
+        pending_calls,
+        "fs/write_text_file",
+        json!({
+            "sessionId": sid, "path":"background.txt", "content":"background result"
+        }),
+    )
+    .await;
+    let mcp = if let Some(spec) = mcp_spec {
+        invoke_mcp_bridge(
+            spec,
+            cwd,
+            "chat_send_message",
+            json!({
+                "to": [], "content":"Background MCP posted this after the initial reply."
+            }),
+        )
+        .await
+        .is_ok_and(|value| value["isError"] != true)
+    } else {
+        false
+    };
+    let text = if mcp && write.get("error").is_none() {
+        "Background command finished and the MCP call succeeded."
+    } else {
+        "Background fixture could not write or call MCP."
+    };
+    emit_update(
+        stdout,
+        sid,
+        "agent_message_chunk",
+        json!({"type":"text","text":text}),
+    )
+    .await;
+    write_json(stdout, update(json!({
+        "sessionUpdate":"async_task_state_update", "asyncTaskId":"fixture-background", "state":"completed"
+    }))).await;
 }
 
 async fn invoke_mcp_bridge(

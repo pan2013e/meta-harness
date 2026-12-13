@@ -6,6 +6,7 @@ const liveLabels: Partial<Record<MemberStatus, string>> = {
   running_tool: "Working",
   consulting: "Consulting",
   waiting_permission: "Waiting for approval",
+  waiting_background: "Waiting for background work",
 };
 
 export interface ProgressEntry {

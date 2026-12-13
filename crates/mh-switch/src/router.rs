@@ -3778,6 +3778,9 @@ impl SwitchEngine {
                 &images,
                 stream_listener.clone(),
                 Arc::clone(&activity),
+                (visible_turn && deadline.is_none()).then(|| {
+                    Duration::from_secs(cfg.switch.background_work_timeout_secs.clamp(1, 86400))
+                }),
             );
             let mut prompt_res = tokio::select! {
                 biased;
@@ -3847,21 +3850,39 @@ impl SwitchEngine {
             drop(turn_role);
             *managed.active_turn_id.write().await = None;
             self.close_questions(session_id, Some(&turn_id)).await;
+            let mut background_quiesced = true;
             if matches!(
                 prompt_res,
-                Err(AcpError::Cancelled | AcpError::Timeout(_) | AcpError::Network(_))
-            ) || (worker_git_stage.is_some() && prompt_res.is_err())
+                Err(AcpError::Cancelled
+                    | AcpError::Timeout(_)
+                    | AcpError::Network(_)
+                    | AcpError::BackgroundWorkTimedOut)
+            ) || (prompt_res.is_err()
+                && (worker_git_stage.is_some() || activity.waiting_for_background()))
             {
                 self.cancel_permissions(session_id, &rt, Some(&turn_id))
                     .await;
                 let _ =
                     tokio::time::timeout(Duration::from_millis(125), managed.client.cancel()).await;
-                self.supervisor
-                    .retire_member(session_id, &member.handle)
-                    .await;
+                if activity.waiting_for_background() {
+                    // Retiring the ACP worker alone leaves detached descendants
+                    // in its Linux member scope. Stop them before sealing Git.
+                    if let Err(error) = self
+                        .supervisor
+                        .stop_member_for_git_recovery(session_id, &member.handle)
+                        .await
+                    {
+                        warn!(%error, "Could not stop background writers before inspecting the checkout");
+                        background_quiesced = false;
+                    }
+                } else {
+                    self.supervisor
+                        .retire_member(session_id, &member.handle)
+                        .await;
+                }
             }
             let attempting_handoff = prompt_res.is_ok() && worker_git_stage.is_some();
-            let verified_after = if let Some(before) = &verified {
+            let verified_after = if background_quiesced && let Some(before) = &verified {
                 match verify_turn_checkout(&project_root, &work_cwd).await {
                     Ok(current)
                         if current.git_dir() == before.git_dir()
@@ -3886,7 +3907,8 @@ impl SwitchEngine {
             } else {
                 None
             };
-            let public_git_safe = !managed_local || verified_after.is_some();
+            let public_git_safe =
+                background_quiesced && (!managed_local || verified_after.is_some());
             let can_restore_branch = !uses_integration
                 && current_private_resume
                     .as_ref()
@@ -7028,7 +7050,11 @@ impl BrokerCallbacks for SwitchCallbacks {
             .set_member_status(
                 &self.session_id,
                 &self.member_handle,
-                MemberStatus::Thinking,
+                if self.activity.waiting_for_background() {
+                    MemberStatus::WaitingBackground
+                } else {
+                    MemberStatus::Thinking
+                },
                 turn_id,
             )
             .await;
@@ -7351,6 +7377,10 @@ impl SwitchStreamListener {
                             "rate_limited",
                             "The harness reported a usage limit. Wait for it to reset or use another harness.",
                         ),
+                        AcpError::BackgroundWorkTimedOut => (
+                            "background_work_timeout",
+                            "Background work reached its time limit. Later output is not recorded.",
+                        ),
                         AcpError::Timeout(_) => {
                             ("timeout", "The harness did not respond in time. Try again.")
                         }
@@ -7492,6 +7522,19 @@ impl TurnStreamListener for SwitchStreamListener {
 
     async fn on_trajectory_event(&self, turn_id: &str, kind: TrajectoryEventKind, payload: Value) {
         self.record_stream_event(turn_id, kind, payload).await;
+    }
+
+    async fn on_background_wait(&self, turn_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine
+                .set_member_status(
+                    &self.session_id,
+                    &self.member_handle,
+                    MemberStatus::WaitingBackground,
+                    Some(turn_id.to_owned()),
+                )
+                .await;
+        }
     }
 
     async fn on_config_options_updated(&self, _options: Vec<DiscoveredConfigOption>) {}

@@ -374,7 +374,7 @@ Under **Settings → Session → Project defaults → Advanced options**, turn o
 
 ### Background work inside a chat
 
-When Claude reports that background work is still running, the chat shows **Waiting for background work**. Late replies and chat actions stay with that turn, and Git integration waits until the turn ends. Use **Stop** to cancel. Stop or a timeout closes the member’s worker scope so detached writers cannot keep changing the checkout. A timeout reports the limit and retains partial edits through interrupted-work recovery where available.
+Interactive turns stay open for a short quiet window after the first reply so any harness can send late updates. When background work is detected, the chat shows **Waiting for background work**. Late replies and chat actions during the window stay with that turn, and Git integration waits until the turn ends. The quiet window defaults to 20 seconds and can be changed in the server configuration. Use **Stop** to cancel. Stopping a background wait or reaching its time limit closes the member’s worker scope so detached writers cannot keep changing the checkout. A timeout reports the limit and retains partial edits through interrupted-work recovery where available.
 
 ### Schedule a background job
 

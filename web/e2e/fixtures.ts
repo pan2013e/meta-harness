@@ -11,9 +11,10 @@ type Workspace = { sessionId: string; title: string };
 
 const sessionTitle = "Browser test session";
 
-export const test = base.extend<{ server: FixtureServer; workspace: Workspace; backgroundWorkTimeout: number }>({
+export const test = base.extend<{ server: FixtureServer; workspace: Workspace; backgroundWorkTimeout: number; backgroundWorkQuiet: number }>({
   backgroundWorkTimeout: [1_800, { option: true }],
-  server: async ({ backgroundWorkTimeout }, use) => {
+  backgroundWorkQuiet: [0, { option: true }],
+  server: async ({ backgroundWorkTimeout, backgroundWorkQuiet }, use) => {
     const root = fileURLToPath(new URL("../../", import.meta.url));
     const name = process.platform === "win32" ? "mh-test-fixture.exe" : "mh-test-fixture";
     const executable = resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "debug", name);
@@ -23,6 +24,7 @@ export const test = base.extend<{ server: FixtureServer; workspace: Workspace; b
       env: fixtureEnvironment({
         MH_TEST_CONVERSATION_FIXTURES: "1",
         MH_TEST_BACKGROUND_WORK_TIMEOUT_SECS: String(backgroundWorkTimeout),
+        MH_TEST_BACKGROUND_WORK_QUIET_SECS: String(backgroundWorkQuiet),
       }),
     });
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));

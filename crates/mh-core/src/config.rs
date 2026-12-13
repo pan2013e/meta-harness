@@ -33,6 +33,7 @@ pub struct SwitchConfig {
     #[serde(default = "default_stream_inactivity_timeout_secs")]
     pub stream_inactivity_timeout_secs: u64,
     pub background_work_timeout_secs: u64,
+    pub background_work_quiet_secs: u64,
     pub default_permission_policy: String,
     pub compact_resume_context_percent: u8,
 }
@@ -158,6 +159,7 @@ impl Default for SwitchConfig {
             idle_process_ttl_secs: 900,
             stream_inactivity_timeout_secs: default_stream_inactivity_timeout_secs(),
             background_work_timeout_secs: 1800,
+            background_work_quiet_secs: 20,
             default_permission_policy: "approve_for_me".to_string(),
             compact_resume_context_percent: 50,
         }

@@ -331,11 +331,14 @@ async fn handle_prompt(
     {
         let legacy =
             extract_tag_attr(&task, "[MOCK:BACKGROUND", "legacy").as_deref() == Some("true");
+        let generic =
+            extract_tag_attr(&task, "[MOCK:BACKGROUND", "generic").as_deref() == Some("true");
         mock_background_turn(
             id,
             &sid,
             ms,
             legacy,
+            generic,
             &cwd,
             mcp_spec.as_ref(),
             &state,
@@ -1023,6 +1026,7 @@ async fn mock_background_turn(
     sid: &str,
     ms: u64,
     legacy: bool,
+    generic: bool,
     cwd: &Path,
     mcp_spec: Option<&Value>,
     state: &Mutex<State>,
@@ -1055,7 +1059,7 @@ async fn mock_background_turn(
         ] {
             write_json(stdout, update(item)).await;
         }
-    } else {
+    } else if !generic {
         write_json(stdout, update(json!({
             "sessionUpdate":"async_task_spawned", "asyncTaskId":"fixture-background", "taskType":"local_bash"
         }))).await;
@@ -1078,6 +1082,17 @@ async fn mock_background_turn(
     }
     if legacy {
         return;
+    }
+    if generic {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        write_json(
+            stdout,
+            update(json!({
+                "sessionUpdate":"tool_call", "toolCallId":"generic", "kind":"execute",
+                "title":"Fixture command", "status":"in_progress"
+            })),
+        )
+        .await;
     }
     tokio::time::sleep(Duration::from_millis(ms)).await;
     if state.lock().await.cancel_requested {
@@ -1119,9 +1134,19 @@ async fn mock_background_turn(
         json!({"type":"text","text":text}),
     )
     .await;
-    write_json(stdout, update(json!({
+    if generic {
+        write_json(
+            stdout,
+            update(json!({
+                "sessionUpdate":"tool_call_update", "toolCallId":"generic", "status":"completed"
+            })),
+        )
+        .await;
+    } else {
+        write_json(stdout, update(json!({
         "sessionUpdate":"async_task_state_update", "asyncTaskId":"fixture-background", "state":"completed"
     }))).await;
+    }
 }
 
 async fn invoke_mcp_bridge(

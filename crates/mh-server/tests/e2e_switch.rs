@@ -3494,6 +3494,7 @@ fn mock_app_config() -> AppConfig {
         );
     }
     cfg.adapters = adapters;
+    cfg.switch.background_work_quiet_secs = 0;
     cfg.memory.curation_mode = "orchestrator_llm".into();
     cfg
 }

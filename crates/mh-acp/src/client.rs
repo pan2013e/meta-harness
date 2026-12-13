@@ -56,6 +56,23 @@ pub trait TurnStreamListener: Send + Sync {
     async fn on_background_wait(&self, _turn_id: &str) {}
 }
 
+#[derive(Clone, Copy)]
+pub struct BackgroundWaitOptions {
+    pub cap: Duration,
+    pub quiet: Duration,
+    pub(crate) claude_legacy_hints: bool,
+}
+
+impl BackgroundWaitOptions {
+    pub fn new(cap: Duration, quiet: Duration) -> Self {
+        Self {
+            cap,
+            quiet,
+            claude_legacy_hints: false,
+        }
+    }
+}
+
 struct TurnStreamAccumulator {
     turn_id: String,
     listener: Arc<dyn TurnStreamListener>,
@@ -70,6 +87,7 @@ struct TurnStreamAccumulator {
     network_deadline: watch::Sender<Option<tokio::time::Instant>>,
     activity: Arc<TurnActivity>,
     background: Option<BackgroundWork>,
+    claude_legacy_hints: bool,
 }
 
 fn background_activity(method: &str, frame: &Value) -> bool {
@@ -141,6 +159,7 @@ struct PendingRequests {
 }
 
 struct PendingRequest {
+    is_prompt: bool,
     waiter: oneshot::Sender<Result<JsonRpcResponse, AcpError>>,
     config_change: Option<(String, String, Option<String>)>,
 }
@@ -386,8 +405,11 @@ impl AcpClient {
                             ))
                         && let Some(this) = weak_for_reader.upgrade()
                         && let Some(stream) = this.active_stream.lock().await.as_ref()
-                        && (!stream.activity.waiting_for_background()
-                            || background_activity(method, &val))
+                        && (!stream
+                            .background
+                            .as_ref()
+                            .is_some_and(BackgroundWork::response_received)
+                            || (method != "session/update" && background_activity(method, &val)))
                     {
                         stream.activity.record();
                     }
@@ -427,6 +449,17 @@ impl AcpClient {
                                     {
                                         option.current_value = Some(value);
                                     }
+                                }
+                                if request.is_prompt
+                                    && resp.error.is_none()
+                                    && let Some(this) = weak_for_reader.upgrade()
+                                    && let Some(stream) = this.active_stream.lock().await.as_mut()
+                                    && let Some(work) = &mut stream.background
+                                    && work.mark_response()
+                                {
+                                    // The reader sees the response before any later frames.
+                                    stream.after_step_boundary = true;
+                                    stream.activity.record();
                                 }
                                 let _ = request.waiter.send(Ok(resp));
                             }
@@ -485,7 +518,7 @@ impl AcpClient {
             },
         };
         let mut params = serde_json::to_value(params)?;
-        if self.is_claude {
+        if self.is_claude || self.is_codex {
             params["clientCapabilities"]["_meta"] = json!({
                 "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
             });
@@ -757,7 +790,7 @@ impl AcpClient {
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
         activity: Arc<TurnActivity>,
-        background_cap: Option<Duration>,
+        background_wait: Option<BackgroundWaitOptions>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if !images.is_empty()
             && self
@@ -797,7 +830,9 @@ impl AcpClient {
                 subagent_sessions: HashMap::new(),
                 network_deadline,
                 activity: Arc::clone(&activity),
-                background: background_cap.map(|_| BackgroundWork::default()),
+                background: background_wait.map(|_| BackgroundWork::default()),
+                claude_legacy_hints: background_wait
+                    .is_some_and(|options| options.claude_legacy_hints),
             });
         }
 
@@ -822,29 +857,21 @@ impl AcpClient {
             )),
         };
 
-        if let Some(cap) = background_cap
+        let mut drained_stream = None;
+        if let Some(options) = background_wait
             && rpc_res.as_ref().is_ok_and(|result| {
                 result["stopReason"]
                     .as_str()
                     .is_some_and(|reason| reason != "cancelled")
             })
-            && self
-                .active_stream
-                .lock()
-                .await
-                .as_ref()
-                .and_then(|stream| stream.background.as_ref())
-                .is_some_and(BackgroundWork::outstanding)
         {
-            let _wait = activity.wait_for_background();
-            activity.record();
-            if let Some(stream) = self.active_stream.lock().await.as_mut() {
-                stream.after_step_boundary = true;
-            }
-            listener.on_background_wait(turn_id).await;
-            let deadline = tokio::time::Instant::now() + cap;
-            if let Err(error) = self.drain_background(&sid, &activity, deadline).await {
-                rpc_res = Err(error);
+            let _observation = activity.pause();
+            match self
+                .drain_background(&sid, &activity, turn_id, &*listener, options)
+                .await
+            {
+                Ok(stream) => drained_stream = stream,
+                Err(error) => rpc_res = Err(error),
             }
         }
 
@@ -852,7 +879,7 @@ impl AcpClient {
         let _flush = self.stream_flush.lock().await;
         let (final_text_tail, final_thought_tail, output, trajectory) = {
             let mut guard = self.active_stream.lock().await;
-            if let Some(mut acc) = guard.take() {
+            if let Some(mut acc) = drained_stream.or_else(|| guard.take()) {
                 (
                     std::mem::take(&mut acc.text_buf),
                     std::mem::take(&mut acc.thought_buf),
@@ -909,29 +936,62 @@ impl AcpClient {
         &self,
         session_id: &str,
         activity: &TurnActivity,
-        deadline: tokio::time::Instant,
-    ) -> Result<(), AcpError> {
+        turn_id: &str,
+        listener: &dyn TurnStreamListener,
+        options: BackgroundWaitOptions,
+    ) -> Result<Option<TurnStreamAccumulator>, AcpError> {
+        let deadline = tokio::time::Instant::now() + options.cap;
         let mut continued = false;
+        let mut announced = false;
         loop {
             let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return Err(AcpError::BackgroundWorkTimedOut);
-            }
-            if self.pending.lock().await.closed {
-                return Err(AcpError::ProcessExited(
-                    "ACP connection closed while waiting for background work".into(),
-                ));
-            }
-            let (outstanding, legacy) = self
+            let (outstanding, legacy, visible) = self
                 .active_stream
                 .lock()
                 .await
                 .as_ref()
                 .and_then(|stream| stream.background.as_ref())
-                .map(|work| (work.outstanding(), work.needs_continuation()))
+                .map(|work| {
+                    (
+                        work.outstanding(),
+                        work.needs_continuation(),
+                        work.visible_wait(),
+                    )
+                })
                 .unwrap_or_default();
-            if !outstanding && activity.background_is_quiet(background_work::QUIET) {
-                return Ok(());
+            if !outstanding && activity.background_is_quiet(options.quiet) {
+                let _flush = self.stream_flush.lock().await;
+                let mut stream = self.active_stream.lock().await;
+                let outstanding = stream
+                    .as_ref()
+                    .and_then(|acc| acc.background.as_ref())
+                    .is_some_and(BackgroundWork::outstanding);
+                if !outstanding && activity.background_is_quiet(options.quiet) {
+                    return Ok(stream.take());
+                }
+                continue;
+            }
+            if visible && !announced {
+                activity.mark_background_wait();
+                listener.on_background_wait(turn_id).await;
+                announced = true;
+            }
+            if now >= deadline {
+                return if visible {
+                    Err(AcpError::BackgroundWorkTimedOut)
+                } else {
+                    Ok(None)
+                };
+            }
+            if self.pending.lock().await.closed {
+                // A short-lived adapter can exit cleanly after its final response.
+                return if outstanding {
+                    Err(AcpError::ProcessExited(
+                        "ACP connection closed with background work outstanding".into(),
+                    ))
+                } else {
+                    Ok(None)
+                };
             }
             if legacy
                 && !continued
@@ -1029,6 +1089,7 @@ impl AcpClient {
             pending.calls.insert(
                 id,
                 PendingRequest {
+                    is_prompt: method == "session/prompt",
                     waiter: tx,
                     config_change,
                 },
@@ -1279,10 +1340,14 @@ impl AcpClient {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
 
-        if let Some(reported_id) = params.get("sessionId").and_then(Value::as_str)
-            && let Some(active_id) = self.acp_session_id.read().await.as_deref()
-            && reported_id != active_id
-        {
+        let reported_id = params.get("sessionId").and_then(Value::as_str);
+        let session_match = {
+            let active_id = self.acp_session_id.read().await;
+            reported_id
+                .zip(active_id.as_deref())
+                .map(|(reported, active)| reported == active)
+        };
+        if let Some(reported_id) = reported_id.filter(|_| session_match == Some(false)) {
             let linked = [
                 params,
                 update,
@@ -1329,10 +1394,15 @@ impl AcpClient {
             return;
         }
 
-        if let Some(stream) = self.active_stream.lock().await.as_mut()
+        if session_match == Some(true)
+            && let Some(stream) = self.active_stream.lock().await.as_mut()
             && let Some(work) = &mut stream.background
         {
-            work.observe(kind, update);
+            if work.response_received() && background_activity(method, &msg) {
+                stream.activity.record();
+                work.observe_late_update();
+            }
+            work.observe(kind, update, stream.claude_legacy_hints);
         }
 
         match kind {

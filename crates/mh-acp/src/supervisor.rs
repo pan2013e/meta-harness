@@ -88,7 +88,7 @@ impl ManagedMemberClient {
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
         activity: Arc<TurnActivity>,
-        background_cap: Option<Duration>,
+        background_wait: Option<crate::client::BackgroundWaitOptions>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if let Some(provider) = self.approval_provider {
             tokio::time::timeout(
@@ -109,8 +109,10 @@ impl ManagedMemberClient {
                 images,
                 listener,
                 activity,
-                background_cap.filter(|_| {
-                    self.adapter_id == "claude" || self.approval_provider == Some("claude_local")
+                background_wait.map(|mut options| {
+                    options.claude_legacy_hints = self.adapter_id == "claude"
+                        || self.approval_provider == Some("claude_local");
+                    options
                 }),
             )
             .await

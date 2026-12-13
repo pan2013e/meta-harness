@@ -8,7 +8,7 @@
 
 ### Added
 
-- Keep Claude turns open while detected background work is running. Late replies and chat actions stay in the same turn, and Git integration waits for it to finish.
+- Keep interactive turns open for late updates from any harness. Late replies and chat actions stay in the same turn, and Git integration waits for reported background work and a configurable quiet window.
 
 - Add an **Unlimited hops** option to the session and draft hop limit for long-running agent chains.
 

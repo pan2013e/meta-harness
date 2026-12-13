@@ -116,6 +116,10 @@ pub(super) async fn serve() -> FixtureResult {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1800),
+            background_work_quiet_secs: std::env::var("MH_TEST_BACKGROUND_WORK_QUIET_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
             ..Default::default()
         },
         memory: MemoryConfig {

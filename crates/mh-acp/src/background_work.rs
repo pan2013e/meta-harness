@@ -3,12 +3,14 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-pub(crate) const QUIET: Duration = Duration::from_secs(20);
 pub(crate) const CONTINUATION_AFTER: Duration = Duration::from_secs(45);
 pub(crate) const CONTINUATION: &str = "Your background tasks may have finished. Check the status of those tasks with your task tools, report their results, and finish this turn. Do not launch new background work.";
 
 #[derive(Default)]
 pub(crate) struct BackgroundWork {
+    tools: HashSet<String>,
+    response_received: bool,
+    late_update: bool,
     live: HashSet<String>,
     legacy: HashSet<String>,
     completed: HashSet<String>,
@@ -22,14 +24,30 @@ enum BackgroundCall {
 
 impl BackgroundWork {
     pub fn outstanding(&self) -> bool {
-        !self.live.is_empty() || !self.legacy.is_empty()
+        !self.tools.is_empty() || !self.live.is_empty() || !self.legacy.is_empty()
+    }
+
+    pub fn mark_response(&mut self) -> bool {
+        !std::mem::replace(&mut self.response_received, true)
+    }
+
+    pub fn response_received(&self) -> bool {
+        self.response_received
+    }
+
+    pub fn visible_wait(&self) -> bool {
+        self.outstanding() || self.late_update
+    }
+
+    pub fn observe_late_update(&mut self) {
+        self.late_update |= self.response_received;
     }
 
     pub fn needs_continuation(&self) -> bool {
         !self.legacy.is_empty()
     }
 
-    pub fn observe(&mut self, kind: &str, update: &Value) {
+    pub fn observe(&mut self, kind: &str, update: &Value, claude_legacy_hints: bool) {
         match kind {
             "async_task_spawned" | "async_task_progress" | "async_task_state_update" => {
                 let Some(id) = update["asyncTaskId"].as_str().filter(|id| valid_id(id)) else {
@@ -44,7 +62,19 @@ impl BackgroundWork {
                     self.live.insert(id.to_owned());
                 }
             }
-            "tool_call" | "tool_call_update" => self.observe_tool(update),
+            "tool_call" | "tool_call_update" => {
+                if let Some(id) = update["toolCallId"].as_str() {
+                    let status = update["status"].as_str();
+                    if terminal(status) {
+                        self.tools.remove(id);
+                    } else if matches!(status, Some("pending" | "in_progress" | "running")) {
+                        self.tools.insert(id.to_owned());
+                    }
+                }
+                if claude_legacy_hints {
+                    self.observe_tool(update);
+                }
+            }
             _ => {}
         }
     }
@@ -193,22 +223,24 @@ mod tests {
                 "toolCallId":"call", "_meta":{"claudeCode":{"toolName":"Bash"}},
                 "rawInput":{"run_in_background":true}, "status":"in_progress"
             }),
+            true,
         );
         work.observe("tool_call_update", &json!({
             "toolCallId":"call","status":"completed",
             "content":[{"type":"content","content":{"type":"text","text":"Command running in background with ID: task1. Output is being written."}}]
-        }));
+        }), true);
         assert!(work.outstanding());
         assert!(work.needs_continuation());
-        work.observe("async_task_spawned", &json!({"asyncTaskId":"task1"}));
+        work.observe("async_task_spawned", &json!({"asyncTaskId":"task1"}), true);
         assert!(work.outstanding());
         assert!(!work.needs_continuation());
         work.observe(
             "async_task_state_update",
             &json!({"asyncTaskId":"task1","state":"completed"}),
+            true,
         );
         assert!(!work.outstanding());
-        work.observe("async_task_progress", &json!({"asyncTaskId":"task1"}));
+        work.observe("async_task_progress", &json!({"asyncTaskId":"task1"}), true);
         assert!(!work.outstanding());
     }
 
@@ -221,12 +253,14 @@ mod tests {
                 "toolCallId":"launch", "name":"Agent",
                 "rawInput":{"run_in_background":true}
             }),
+            true,
         );
         work.observe(
             "tool_call_update",
             &json!({
                 "toolCallId":"launch","status":"completed","rawOutput":{"agentId":"worker-1"}
             }),
+            true,
         );
         assert!(work.needs_continuation());
         for (call, status, remains) in [("first", "running", true), ("second", "completed", false)]
@@ -236,12 +270,37 @@ mod tests {
                 &json!({
                     "toolCallId":call,"name":"TaskOutput","rawInput":{"task_id":"worker-1"}
                 }),
+                true,
             );
             work.observe("tool_call_update", &json!({
                 "toolCallId":call,"status":"completed","rawOutput":
                     format!("<task_id>worker-1</task_id>\n<status>{status}</status>\n<output>\n<status>completed</status>\n</output>")
-            }));
+            }), true);
             assert_eq!(work.outstanding(), remains);
         }
+    }
+
+    #[test]
+    fn open_acp_tools_and_late_updates_need_no_provider_hints() {
+        let mut work = BackgroundWork::default();
+        work.observe(
+            "tool_call",
+            &json!({
+                "toolCallId":"generic", "status":"in_progress",
+                "name":"Bash", "rawInput":{"run_in_background":true}
+            }),
+            false,
+        );
+        assert!(work.outstanding());
+        assert!(work.mark_response());
+        assert!(!work.mark_response());
+        work.observe("tool_call_update", &json!({
+            "toolCallId":"generic","status":"completed","rawOutput":{"backgroundTaskId":"not-a-generic-hint"}
+        }), false);
+        assert!(!work.outstanding());
+        assert!(!work.visible_wait());
+        work.observe_late_update();
+        assert!(work.visible_wait());
+        assert!(!work.needs_continuation());
     }
 }

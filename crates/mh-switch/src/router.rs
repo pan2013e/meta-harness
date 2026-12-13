@@ -3779,7 +3779,13 @@ impl SwitchEngine {
                 stream_listener.clone(),
                 Arc::clone(&activity),
                 (visible_turn && deadline.is_none()).then(|| {
-                    Duration::from_secs(cfg.switch.background_work_timeout_secs.clamp(1, 86400))
+                    let cap = Duration::from_secs(
+                        cfg.switch.background_work_timeout_secs.clamp(1, 86400),
+                    );
+                    mh_acp::client::BackgroundWaitOptions::new(
+                        cap,
+                        Duration::from_secs(cfg.switch.background_work_quiet_secs).min(cap),
+                    )
                 }),
             );
             let mut prompt_res = tokio::select! {

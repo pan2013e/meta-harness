@@ -49,9 +49,8 @@ impl TurnActivity {
         ActivityPause(Arc::clone(self))
     }
 
-    pub(crate) fn wait_for_background(self: &Arc<Self>) -> ActivityPause {
+    pub(crate) fn mark_background_wait(&self) {
         self.background_wait.store(true, Ordering::Release);
-        self.pause()
     }
 
     pub fn waiting_for_background(&self) -> bool {

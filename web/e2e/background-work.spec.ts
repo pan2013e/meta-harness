@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { expect, type APIRequestContext } from "@playwright/test";
 import { fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
 
+test.use({ backgroundWorkQuiet: 3 });
+
 async function integrationPath(request: APIRequestContext, session: string) {
   const response = await request.get(`/api/sessions/${session}?view=chat`);
   await expect(response).toBeOK();
@@ -95,4 +97,29 @@ test("sends one continuation when a legacy task has no completion update", async
   expect(result).toHaveLength(1);
   expect(result[0].turn_id).toBe(snapshot.messages.find((message: { content: string }) =>
     message.content === "Background command started.").turn_id);
+});
+
+
+test("opens a same-turn wait from a generic late tool call without a provider hint", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  const integration = await integrationPath(request, workspace.sessionId);
+  const head = fixtureGit(integration, "rev-parse", "HEAD");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, '@codex [MOCK:BACKGROUND ms="4100" generic="true"]', hasTouch);
+
+  const activity = page.getByRole("region", { name: "Live agent activity" });
+  await expect(activity.getByText(/Waiting for background work.*@codex/)).toBeVisible();
+  await expect(page.getByText("Background MCP posted this after the initial reply.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Background command finished and the MCP call succeeded.", { exact: true })).toBeVisible();
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
+  const snapshot = await (await request.get(`/api/sessions/${workspace.sessionId}?view=chat`)).json();
+  const replies = snapshot.messages.filter((message: { content: string }) =>
+    message.content.startsWith("Background command"));
+  expect(replies).toHaveLength(2);
+  expect(replies[0].turn_id).toBe(replies[1].turn_id);
+  expect(replies[1].metadata.turn_complete).not.toBe(true);
+  await expect(activity.getByText(/Waiting for background work/)).toHaveCount(0);
+  await expect.poll(() => existsSync(join(integration, "background.txt"))).toBe(true);
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).not.toBe(head);
 });

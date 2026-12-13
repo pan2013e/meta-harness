@@ -12,7 +12,8 @@ export interface AgentActionProposal {
   action: string;
   summary: { label: string; value: string }[];
   approve_label: string;
-  decision: "pending" | "applying" | "approved" | "discarded" | "failed";
+  decision: "pending" | "waiting" | "applying" | "approved" | "discarded" | "failed";
+  work?: { kind: string };
   decision_label?: string | null;
   decided_at?: number | null;
 }
@@ -36,6 +37,13 @@ export function AgentActionCard({ proposal, onDecide }: {
   };
 
   const [dismissed, setDismissed] = useState<string>();
+  if (proposal.decision === "waiting") {
+    return <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-line bg-panel px-3 py-2">
+      <p role="status" className="text-sm text-ink">{proposal.decision_label}</p>
+      <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11"
+        loading={submitting === "discard"} onClick={() => void decide("discard")}>Cancel</Button>
+    </div>;
+  }
   if (proposal.decision !== "pending") {
     if (dismissed === proposal.id && proposal.decision !== "applying") return null;
     return (
@@ -55,6 +63,7 @@ export function AgentActionCard({ proposal, onDecide }: {
         <h2 className="min-w-0 flex-1 text-sm font-medium">{heading}</h2>
         <Badge tone="warn">Needs your OK</Badge>
       </header>
+      {proposal.decision_label && <p className="text-xs text-ink-muted">{proposal.decision_label}</p>}
       <dl className="grid grid-cols-[minmax(5rem,8rem)_minmax(0,1fr)] gap-2 text-sm">
         {proposal.summary.map(({ label, value }) => (
           <div className="contents" key={label}>

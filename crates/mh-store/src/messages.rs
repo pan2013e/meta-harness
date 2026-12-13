@@ -29,6 +29,18 @@ pub struct PendingDispatchPayload {
 pub(crate) fn reconcile_interrupted_messages(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<(usize, usize), StoreError> {
+    // A queued approval never reached the Git mutation. Reopen it for a fresh decision.
+    tx.execute(
+        "UPDATE messages SET metadata_json = json_set(metadata_json,
+             '$.proposal.decision', 'pending',
+             '$.proposal.decision_label', 'Meta-Harness restarted before the update ran. Approve again.')
+         WHERE kind = 'agent_action' AND CASE WHEN json_valid(metadata_json)
+             THEN json_extract(metadata_json, '$.proposal.decision') = 'waiting'
+              AND json_extract(metadata_json, '$.proposal.work.kind') = 'update_from_base'
+              AND json_extract(metadata_json, '$.proposal.session_id') = session_id
+              AND json_extract(metadata_json, '$.forked_history') IS NOT 1 END",
+        [],
+    )?;
     // Use CASE so malformed legacy metadata never reaches json_extract.
     tx.execute(
         "UPDATE messages SET metadata_json = json_set(metadata_json,
@@ -470,6 +482,20 @@ impl Store {
             }
         }
         Ok(false)
+    }
+
+    pub fn has_waiting_base_update(&self, session: &str) -> Result<bool, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM messages WHERE session_id = ?1 AND kind = 'agent_action'
+                AND CASE WHEN json_valid(metadata_json)
+                    THEN json_extract(metadata_json, '$.proposal.decision') = 'waiting'
+                    AND json_extract(metadata_json, '$.proposal.work.kind') = 'update_from_base'
+                    AND json_extract(metadata_json, '$.proposal.session_id') = ?1
+                    AND json_extract(metadata_json, '$.forked_history') IS NOT 1 END)",
+            [session],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn update_agent_action(

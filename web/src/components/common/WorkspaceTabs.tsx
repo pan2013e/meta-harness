@@ -207,6 +207,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const showMobileTabs = tabsOverflow || tabs.length > 1;
   const sketchboardLabel = whiteboardCardCount > 0 ? `Sketchboard ${whiteboardCardCount}` : "Sketchboard";
   const inboxUnread = useAppStore(state => state.inboxUnread);
+  const sidebarInboxDot = collapsed && !compactHeader && inboxUnread > 0;
 
   return <>
     {versionTarget && <Suspense fallback={null}>
@@ -216,9 +217,11 @@ export function WorkspaceTabs({ children, navigation }: {
     <header role="banner" className="workspace-header relative z-40 gap-1.5 px-2">
       <h1 className="sr-only">Meta-Harness</h1>
       {(collapsed || navigation) && (
-        <Button variant="plain" type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
+        <Button variant="plain" type="button" className={`relative ${actionClass}`} aria-label="Toggle sidebar" aria-expanded={!collapsed}
+          aria-description={sidebarInboxDot ? `${inboxUnread} unread in Inbox` : undefined}
           tooltip="Toggle sidebar (Ctrl+B)" onClick={navigation?.toggle ?? toggleSidebar}>
           <PanelLeftOpen className="h-4 w-4" />
+          {sidebarInboxDot && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-brand" />}
         </Button>
       )}
       <span aria-hidden="true" className="hidden h-5 w-px shrink-0 bg-line sm:block" />

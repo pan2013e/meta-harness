@@ -316,6 +316,13 @@ mod tests {
             }),
         );
 
+        let queued_update = append(
+            MessageKind::AgentAction,
+            json!({"proposal": {"decision": "waiting", "session_id": session.id,
+                "work": {"kind": "update_from_base", "expected_base_head": "sample-head"}}}),
+        );
+        assert!(store.has_waiting_base_update(&session.id).unwrap());
+
         assert_eq!(
             store.reconcile_startup_state().unwrap(),
             StartupReconciliation {
@@ -323,6 +330,13 @@ mod tests {
                 interrupted_messages: 1,
                 failed_dispatches: 2,
             }
+        );
+        assert!(!store.has_waiting_base_update(&session.id).unwrap());
+        let reopened = store.get_message(&queued_update.id).unwrap();
+        assert_eq!(reopened.metadata["proposal"]["decision"], "pending");
+        assert_eq!(
+            reopened.metadata["proposal"]["decision_label"],
+            "Meta-Harness restarted before the update ran. Approve again."
         );
         assert_eq!(
             store.reconcile_startup_state().unwrap(),

@@ -54,6 +54,12 @@ test("finds an exact blocker across projects and refreshes after a second device
     data: { content: "@codex [MOCK:ASK_USER]" },
   })).toBeOK();
   await expect(trigger).toHaveAccessibleDescription("1 unread in Inbox", { timeout: 10_000 });
+  if (page.viewportSize()!.width >= 1024) {
+    await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+    const sidebar = page.getByRole("button", { name: "Toggle sidebar", exact: true });
+    await expect(sidebar).toHaveAccessibleDescription("1 unread in Inbox");
+    await sidebar.click();
+  }
   await openInbox("Inbox, 1 unread");
   const question = (await snapshot()).chats.find(chat => chat.session_id === blocked)!.requests[0];
   const dialog = page.getByRole("dialog", { name: "Inbox" });

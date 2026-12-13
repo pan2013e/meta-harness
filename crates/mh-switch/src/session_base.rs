@@ -21,6 +21,7 @@ pub struct SessionBaseStatus {
     pub can_fast_forward: bool,
     pub commit_subjects: Vec<String>,
     pub blocked_reason: Option<String>,
+    pub approved_update_waiting: bool,
 }
 
 fn conflict(message: impl Into<String>) -> SwitchError {
@@ -77,6 +78,7 @@ impl SwitchEngine {
             ahead: status.ahead,
             can_fast_forward: status.can_fast_forward,
             commit_subjects: status.commit_subjects,
+            approved_update_waiting: self.store.has_waiting_base_update(id)?,
             blocked_reason: status.blocked_reason.or_else(|| {
                 busy.then(|| {
                     "Wait for active turns or plan tasks to finish before updating.".into()
@@ -90,13 +92,20 @@ impl SwitchEngine {
         id: &str,
         expected_base_head: &str,
     ) -> Result<SessionBaseStatus, SwitchError> {
-        self.update_session_base(id, Some(expected_base_head)).await
+        self.update_session_base(id, Some(expected_base_head), || {
+            if self.store.has_waiting_base_update(id)? {
+                return Err(conflict("An approved base update is already waiting."));
+            }
+            Ok(())
+        })
+        .await
     }
 
-    async fn update_session_base(
+    pub(crate) async fn update_session_base(
         self: &Arc<Self>,
         id: &str,
         expected_base_head: Option<&str>,
+        claim: impl FnOnce() -> Result<(), SwitchError>,
     ) -> Result<SessionBaseStatus, SwitchError> {
         let runtime = self.runtime(id).await?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
@@ -152,6 +161,7 @@ impl SwitchEngine {
                 "Automatic updates require an opted-in project and a fast-forward.",
             ));
         }
+        claim()?;
         if status.behind > 0 {
             if automatic {
                 for path in members
@@ -290,7 +300,9 @@ impl SwitchEngine {
                     && status.can_fast_forward
                     && status.behind > 0
                     && status.blocked_reason.is_none()
-                    && let Ok(updated) = self.update_session_base(&session.id, None).await
+                    && !status.approved_update_waiting
+                    && let Ok(updated) =
+                        self.update_session_base(&session.id, None, || Ok(())).await
                 {
                     status = updated;
                 }

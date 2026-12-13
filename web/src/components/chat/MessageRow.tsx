@@ -325,7 +325,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   if (message.kind === "agent_action") {
     const proposal = message.metadata.proposal as AgentActionProposal | undefined;
     if (!proposal) return null;
-    const inherited = message.metadata.forked_history === true && proposal.decision === "pending";
+    const inherited = message.metadata.forked_history === true && (proposal.decision === "pending" || proposal.decision === "waiting");
     return <div className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">
       {inherited ? <p className="text-xs text-ink-muted">{message.content} · Open the original chat to decide</p> : (
         <Suspense fallback={null}>

@@ -354,7 +354,7 @@ Open **Memory** to browse completed jobs, accepted facts, and suggested facts. A
 
 ### Update a session from its base branch
 
-When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes. When you approve an agent’s update proposal during a turn, the request waits for the checkout and then applies the reviewed commit.
+When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes. When you approve an agent’s update proposal during a turn, the request waits for the checkout and then applies the reviewed commit. You can cancel while it waits. A restart during that wait reopens the proposal for approval.
 
 Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
 

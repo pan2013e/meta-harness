@@ -1027,6 +1027,7 @@ export interface SessionBaseStatus {
   can_fast_forward: boolean;
   commit_subjects: string[];
   blocked_reason: string | null;
+  approved_update_waiting?: boolean;
 }
 
 export interface HarnessConversation {

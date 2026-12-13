@@ -262,7 +262,7 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | `job_list`, `job_get` | Project session | Lists upcoming scheduled jobs and reads their latest results and run history. |
 | `job_create`, `job_update`, `job_run_now` | Active turns in a project session | Proposes a job, changes its settings, or requests an immediate run. New jobs, substantive edits, and immediate runs require the owner to approve a chat card. |
 | `job_delete`, `job_cancel_run` | Active turns in a project session | Deletes a job without active or unreviewed work, or cancels a queued or active run in the current project. |
-| `session_update_from_base` | Active orchestrator in an isolated project chat | Requests owner approval of a pinned base commit. Approval waits for occupied checkouts and revalidates the reviewed commit before applying it. |
+| `session_update_from_base` | Active orchestrator in an isolated project chat | Requests owner approval of a pinned base commit. Approval waits for occupied checkouts and revalidates the reviewed commit before applying it. The queued card can be cancelled before the broker claims the idle checkouts. A restart reopens a waiting card for approval. |
 | `whiteboard_list` | All | Lists non-archived whiteboards for the current project or Quick Session with revision and card counts. |
 | `whiteboard_read` | All | Reads a whiteboard (defaults to the active board at summary detail without layout coordinates) and advances the member's revision cursor. |
 | `whiteboard_mutate` | Active chat turns | Batch-creates, updates, connects, annotates, or arranges whiteboard cards with optimistic revision checks and human-card lock protection, recording a clickable update in the agent trajectory. |

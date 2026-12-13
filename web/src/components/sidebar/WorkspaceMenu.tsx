@@ -59,9 +59,9 @@ export function WorkspaceMenu({ onNavigate }: { onNavigate?: () => void }) {
         </div>) : <p className="text-xs text-ink-muted">No usage reported yet.</p>}
       </div>
       <footer className="grid shrink-0 gap-1 border-t border-line p-1.5">
-        <Button ref={firstAction} variant="ghost" icon={Settings2} className="justify-start"
+        <InboxMenuItem ref={firstAction} onOpen={() => { setOpen(false); onNavigate?.(); }} />
+        <Button variant="ghost" icon={Settings2} className="justify-start"
           onClick={() => { setOpen(false); settings(true); }}>Settings</Button>
-        <InboxMenuItem onOpen={() => { setOpen(false); onNavigate?.(); }} />
         {remote && <Button variant="ghost" icon={LogOut} loading={busy} className="w-full justify-start hover:text-neg"
             onClick={() => {
               setBusy(true); void api.logout().then(() => window.location.reload()).catch(e => { reportInAppError(e); setBusy(false); });

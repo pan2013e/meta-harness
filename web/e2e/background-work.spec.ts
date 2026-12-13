@@ -72,10 +72,9 @@ test.describe("background work cap", () => {
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
     expect(existsSync(join(integration, "background.txt"))).toBe(false);
-  expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
+    expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
   });
 });
-
 
 test("sends one continuation when a legacy task has no completion update", async ({
   page, request, workspace, hasTouch,
@@ -99,7 +98,6 @@ test("sends one continuation when a legacy task has no completion update", async
     message.content === "Background command started.").turn_id);
 });
 
-
 test("opens a same-turn wait from a generic late tool call without a provider hint", async ({
   page, request, workspace, hasTouch,
 }) => {
@@ -122,4 +120,37 @@ test("opens a same-turn wait from a generic late tool call without a provider hi
   await expect(activity.getByText(/Waiting for background work/)).toHaveCount(0);
   await expect.poll(() => existsSync(join(integration, "background.txt"))).toBe(true);
   expect(fixtureGit(integration, "rev-parse", "HEAD")).not.toBe(head);
+});
+
+
+test.describe("unhinted turn settling", () => {
+  test.use({ backgroundWorkQuiet: 20 });
+  test("finishes promptly when a foreground tool was left open before the reply", async ({
+    page, request, workspace, hasTouch,
+  }) => {
+    const integration = await integrationPath(request, workspace.sessionId);
+    await openWorkspace(page, workspace, hasTouch);
+    await sendChatMessage(page, '@codex [MOCK:STALE_TOOL] [MOCK:WRITE path="foreground.txt" content="done"]', hasTouch);
+    await expect.poll(() => existsSync(join(integration, "foreground.txt")), { timeout: 7000 }).toBe(true);
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Live agent activity" })
+      .getByText(/Waiting for background work/)).toHaveCount(0);
+  });
+});
+
+test("ends an unconfirmed legacy wait after its one continuation", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  test.setTimeout(70_000);
+  const integration = await integrationPath(request, workspace.sessionId);
+  const head = fixtureGit(integration, "rev-parse", "HEAD");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, '@claude [MOCK:BACKGROUND ms="1" legacy="running"]', hasTouch);
+  await expect(page.getByText("The continuation found the legacy task still running.", { exact: true }))
+    .toBeVisible({ timeout: 52_000 });
+  await expect(page.locator("#workspace-main").getByText(/Background tasks may still be running/))
+    .toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
+  expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
 });

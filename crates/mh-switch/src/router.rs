@@ -3862,7 +3862,8 @@ impl SwitchEngine {
                 Err(AcpError::Cancelled
                     | AcpError::Timeout(_)
                     | AcpError::Network(_)
-                    | AcpError::BackgroundWorkTimedOut)
+                    | AcpError::BackgroundWorkTimedOut
+                    | AcpError::BackgroundWorkUnconfirmed)
             ) || (prompt_res.is_err()
                 && (worker_git_stage.is_some() || activity.waiting_for_background()))
             {
@@ -7382,6 +7383,10 @@ impl SwitchStreamListener {
                         AcpError::RateLimited(_) => (
                             "rate_limited",
                             "The harness reported a usage limit. Wait for it to reset or use another harness.",
+                        ),
+                        AcpError::BackgroundWorkUnconfirmed => (
+                            "background_work_unconfirmed",
+                            "Background tasks may still be running. Later output is not recorded.",
                         ),
                         AcpError::BackgroundWorkTimedOut => (
                             "background_work_timeout",

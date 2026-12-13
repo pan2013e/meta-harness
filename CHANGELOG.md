@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Finish ordinary replies after a short grace period. Ignore stale foreground tool reports and end an unconfirmed Claude background wait after one continuation.
+
 - Tell agents that their final reply ends the turn, so they wait for background commands instead of replying with work still running. Output after a turn ends is not recorded.
 
 ### Added

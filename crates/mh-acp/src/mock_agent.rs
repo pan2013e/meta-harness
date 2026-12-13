@@ -17,6 +17,7 @@ struct State {
     model: String,
     effort: String,
     cancel_requested: bool,
+    legacy_task_running: bool,
 }
 
 /// Runs the deterministic offline Mock ACP Agent over stdio.
@@ -295,11 +296,23 @@ async fn handle_prompt(
 
     let task = strip_context_blocks(&prompt_text);
     if task.trim() == crate::background_work::CONTINUATION {
+        let still_running = state.lock().await.legacy_task_running;
+        let (status, text) = if still_running {
+            (
+                "running",
+                "The continuation found the legacy task still running.",
+            )
+        } else {
+            (
+                "completed",
+                "The continuation confirmed the legacy task finished.",
+            )
+        };
         for update in [
             json!({"sessionUpdate":"tool_call","toolCallId":"check-legacy","name":"TaskOutput",
                 "rawInput":{"task_id":"fixture-background"},"status":"in_progress"}),
             json!({"sessionUpdate":"tool_call_update","toolCallId":"check-legacy","status":"completed",
-                "rawOutput":{"status":"completed"}}),
+                "rawOutput":{"status":status}}),
         ] {
             write_json(
                 &stdout,
@@ -313,7 +326,7 @@ async fn handle_prompt(
             &sid,
             "agent_message_chunk",
             json!({
-                "type":"text","text":"The continuation confirmed the legacy task finished."
+                "type":"text","text":text
             }),
         )
         .await;
@@ -329,8 +342,9 @@ async fn handle_prompt(
     if let Some(ms) = extract_tag_attr(&task, "[MOCK:BACKGROUND", "ms")
         .and_then(|value| value.parse::<u64>().ok())
     {
-        let legacy =
-            extract_tag_attr(&task, "[MOCK:BACKGROUND", "legacy").as_deref() == Some("true");
+        let legacy_mode = extract_tag_attr(&task, "[MOCK:BACKGROUND", "legacy");
+        let legacy = matches!(legacy_mode.as_deref(), Some("true" | "running"));
+        state.lock().await.legacy_task_running = legacy_mode.as_deref() == Some("running");
         let generic =
             extract_tag_attr(&task, "[MOCK:BACKGROUND", "generic").as_deref() == Some("true");
         mock_background_turn(
@@ -968,6 +982,20 @@ async fn handle_prompt(
             "Received image ({})",
             image["mimeType"].as_str().unwrap_or_default()
         );
+    }
+
+    if directive_text.contains("[MOCK:STALE_TOOL]") {
+        write_json(
+            &stdout,
+            json!({
+                "jsonrpc":"2.0", "method":"session/update",
+                "params": {"sessionId":sid, "update":{
+                    "sessionUpdate":"tool_call", "toolCallId":"stale-tool",
+                    "title":"Unfinished fixture tool", "kind":"execute", "status":"in_progress"
+                }}
+            }),
+        )
+        .await;
     }
 
     if directive_text.contains("[MOCK:STATUS_DURING_NARRATION]") {

@@ -115,6 +115,38 @@ fn background_activity(method: &str, frame: &Value) -> bool {
         )
 }
 
+fn initialize_params(
+    provider: Option<&str>,
+    supports_questions: bool,
+) -> Result<Value, serde_json::Error> {
+    let params = InitializeParams {
+        protocol_version: 1,
+        client_info: ClientInfo {
+            name: "meta-harness".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        },
+        client_capabilities: ClientCapabilities {
+            fs: FsCapabilities {
+                read_text_file: true,
+                write_text_file: true,
+            },
+            terminal: true,
+            elicitation: supports_questions.then(|| json!({"form": {}})),
+        },
+    };
+    let mut value = serde_json::to_value(params)?;
+    if matches!(provider, Some("claude_local" | "codex_local")) {
+        // In Claude ACP 0.117.1 and Codex ACP 2.14.1 the AIR envelope also
+        // selects AIR metadata and report shapes (tools, subagent capability,
+        // and model/question metadata). Request only asyncTasks. Native child
+        // sessions, diff patches and other negotiated features stay unrequested.
+        value["clientCapabilities"]["_meta"] = json!({
+            "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
+        });
+    }
+    Ok(value)
+}
+
 fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
     let input = update.get("rawInput")?;
     let tool = input["tool"].as_str()?;
@@ -134,6 +166,32 @@ fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn initialize_advertises_only_async_tasks_to_claude_and_codex() {
+        for (command, expected_air) in [
+            ("claude-agent-acp", true),
+            ("codex-acp", true),
+            ("agy", false),
+            ("gemini", false),
+            ("mock-agent", false),
+        ] {
+            let provider = crate::approval::acp_provider("", command, &[]);
+            let params = initialize_params(provider, true).unwrap();
+            let capabilities = &params["clientCapabilities"];
+            assert_eq!(capabilities["elicitation"], json!({"form": {}}));
+            if expected_air {
+                assert_eq!(
+                    capabilities["_meta"],
+                    json!({
+                        "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
+                    })
+                );
+            } else {
+                assert!(capabilities.get("_meta").is_none(), "{command}");
+            }
+        }
+    }
 
     #[test]
     fn correlates_structured_codex_switch_calls_without_matching_shell_requests() {
@@ -182,7 +240,7 @@ pub struct AcpClient {
     adapter: String,
     is_agy: bool,
     is_codex: bool,
-    is_claude: bool,
+    provider: Option<&'static str>,
     process: Mutex<WorkerProcess>,
     stdin: Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
     next_id: AtomicI64,
@@ -348,6 +406,7 @@ impl AcpClient {
             }
         });
 
+        let provider = crate::approval::acp_provider("", command, args);
         let client = Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
             let weak_for_reader = weak.clone();
             let pending_for_reader = Arc::clone(&pending);
@@ -470,12 +529,10 @@ impl AcpClient {
             });
 
             Self {
-                adapter: crate::approval::acp_provider("", command, args)
-                    .unwrap_or(command)
-                    .to_owned(),
+                adapter: provider.unwrap_or(command).to_owned(),
                 is_agy: crate::profile::is_agy(command),
-                is_codex: crate::approval::acp_provider("", command, args) == Some("codex_local"),
-                is_claude: crate::approval::acp_provider("", command, args) == Some("claude_local"),
+                is_codex: provider == Some("codex_local"),
+                provider,
                 process: Mutex::new(process),
                 stdin: Mutex::new(stdin),
                 next_id: AtomicI64::new(1),
@@ -498,31 +555,7 @@ impl AcpClient {
     }
 
     pub async fn initialize(&self) -> Result<InitializeResult, AcpError> {
-        let params = InitializeParams {
-            protocol_version: 1,
-            client_info: ClientInfo {
-                name: "meta-harness".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-            },
-            client_capabilities: ClientCapabilities {
-                fs: FsCapabilities {
-                    read_text_file: true,
-                    write_text_file: true,
-                },
-                terminal: true,
-                elicitation: self
-                    .broker
-                    .supports_questions()
-                    .await
-                    .then(|| json!({"form": {}})),
-            },
-        };
-        let mut params = serde_json::to_value(params)?;
-        if self.is_claude || self.is_codex {
-            params["clientCapabilities"]["_meta"] = json!({
-                "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
-            });
-        }
+        let params = initialize_params(self.provider, self.broker.supports_questions().await)?;
         let raw = self.request("initialize", params).await?;
         let init = decode_initialize(&self.adapter, raw)?;
         *self.agent_capabilities.write().await = init.clone();
@@ -945,31 +978,35 @@ impl AcpClient {
         let mut announced = false;
         loop {
             let now = tokio::time::Instant::now();
-            let (outstanding, legacy, visible) = self
+            let (outstanding, legacy, visible, can_finish, quiet) = self
                 .active_stream
                 .lock()
                 .await
                 .as_ref()
                 .and_then(|stream| stream.background.as_ref())
-                .map(|work| {
+                .map_or((false, false, false, true, Duration::ZERO), |work| {
                     (
                         work.outstanding(),
-                        work.needs_continuation(),
+                        work.legacy_only(),
                         work.visible_wait(),
+                        work.can_finish(continued),
+                        work.quiet_period(options.quiet),
                     )
-                })
-                .unwrap_or_default();
-            if !outstanding && activity.background_is_quiet(options.quiet) {
+                });
+            if can_finish && activity.background_is_quiet(quiet) {
                 let _flush = self.stream_flush.lock().await;
                 let mut stream = self.active_stream.lock().await;
-                let outstanding = stream
-                    .as_ref()
-                    .and_then(|acc| acc.background.as_ref())
-                    .is_some_and(BackgroundWork::outstanding);
-                if !outstanding && activity.background_is_quiet(options.quiet) {
-                    return Ok(stream.take());
+                if let Some(work) = stream.as_ref().and_then(|acc| acc.background.as_ref()) {
+                    if !work.can_finish(continued)
+                        || !activity.background_is_quiet(work.quiet_period(options.quiet))
+                    {
+                        continue;
+                    }
+                    if work.outstanding() {
+                        return Err(AcpError::BackgroundWorkUnconfirmed);
+                    }
                 }
-                continue;
+                return Ok(stream.take());
             }
             if visible && !announced {
                 activity.mark_background_wait();

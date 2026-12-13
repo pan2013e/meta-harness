@@ -65,6 +65,10 @@ pub enum AcpError {
     Timeout(String),
     #[error("Background work exceeded its time limit. Later output is not recorded.")]
     BackgroundWorkTimedOut,
+    #[error(
+        "The continuation returned without confirming completion of the tracked background tasks."
+    )]
+    BackgroundWorkUnconfirmed,
 
     #[error("agent process exited unexpectedly: {0}")]
     ProcessExited(String),

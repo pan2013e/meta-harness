@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+const UNHINTED_GRACE: Duration = Duration::from_secs(2);
+
 pub(crate) const CONTINUATION_AFTER: Duration = Duration::from_secs(45);
 pub(crate) const CONTINUATION: &str = "Your background tasks may have finished. Check the status of those tasks with your task tools, report their results, and finish this turn. Do not launch new background work.";
 
@@ -28,6 +30,7 @@ impl BackgroundWork {
     }
 
     pub fn mark_response(&mut self) -> bool {
+        self.tools.clear();
         !std::mem::replace(&mut self.response_received, true)
     }
 
@@ -43,8 +46,20 @@ impl BackgroundWork {
         self.late_update |= self.response_received;
     }
 
-    pub fn needs_continuation(&self) -> bool {
-        !self.legacy.is_empty()
+    pub fn legacy_only(&self) -> bool {
+        !self.legacy.is_empty() && self.live.is_empty() && self.tools.is_empty()
+    }
+
+    pub fn quiet_period(&self, configured: Duration) -> Duration {
+        if self.visible_wait() {
+            configured
+        } else {
+            configured.min(UNHINTED_GRACE)
+        }
+    }
+
+    pub fn can_finish(&self, continued: bool) -> bool {
+        !self.outstanding() || (continued && self.legacy_only())
     }
 
     pub fn observe(&mut self, kind: &str, update: &Value, claude_legacy_hints: bool) {
@@ -63,11 +78,15 @@ impl BackgroundWork {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                if let Some(id) = update["toolCallId"].as_str() {
+                if self.response_received
+                    && let Some(id) = update["toolCallId"].as_str()
+                {
                     let status = update["status"].as_str();
                     if terminal(status) {
                         self.tools.remove(id);
-                    } else if matches!(status, Some("pending" | "in_progress" | "running")) {
+                    } else if kind == "tool_call"
+                        && matches!(status, Some("pending" | "in_progress" | "running"))
+                    {
                         self.tools.insert(id.to_owned());
                     }
                 }
@@ -230,10 +249,10 @@ mod tests {
             "content":[{"type":"content","content":{"type":"text","text":"Command running in background with ID: task1. Output is being written."}}]
         }), true);
         assert!(work.outstanding());
-        assert!(work.needs_continuation());
+        assert!(work.legacy_only());
         work.observe("async_task_spawned", &json!({"asyncTaskId":"task1"}), true);
         assert!(work.outstanding());
-        assert!(!work.needs_continuation());
+        assert!(!work.legacy_only());
         work.observe(
             "async_task_state_update",
             &json!({"asyncTaskId":"task1","state":"completed"}),
@@ -262,7 +281,7 @@ mod tests {
             }),
             true,
         );
-        assert!(work.needs_continuation());
+        assert!(work.legacy_only());
         for (call, status, remains) in [("first", "running", true), ("second", "completed", false)]
         {
             work.observe(
@@ -281,26 +300,61 @@ mod tests {
     }
 
     #[test]
-    fn open_acp_tools_and_late_updates_need_no_provider_hints() {
+    fn stale_foreground_tools_do_not_extend_the_grace() {
         let mut work = BackgroundWork::default();
+        let full_quiet = Duration::from_secs(20);
         work.observe(
             "tool_call",
-            &json!({
-                "toolCallId":"generic", "status":"in_progress",
-                "name":"Bash", "rawInput":{"run_in_background":true}
-            }),
+            &json!({"toolCallId":"before","status":"pending"}),
             false,
         );
-        assert!(work.outstanding());
         assert!(work.mark_response());
-        assert!(!work.mark_response());
-        work.observe("tool_call_update", &json!({
-            "toolCallId":"generic","status":"completed","rawOutput":{"backgroundTaskId":"not-a-generic-hint"}
-        }), false);
-        assert!(!work.outstanding());
-        assert!(!work.visible_wait());
+        work.observe(
+            "tool_call_update",
+            &json!({"toolCallId":"before","status":"in_progress"}),
+            false,
+        );
+        assert!(work.can_finish(false));
+        assert_eq!(work.quiet_period(full_quiet), Duration::from_secs(2));
+        assert_eq!(work.quiet_period(Duration::ZERO), Duration::ZERO);
+
         work.observe_late_update();
-        assert!(work.visible_wait());
-        assert!(!work.needs_continuation());
+        work.observe(
+            "tool_call",
+            &json!({"toolCallId":"late","status":"in_progress"}),
+            false,
+        );
+        assert!(!work.can_finish(false));
+        assert_eq!(work.quiet_period(full_quiet), full_quiet);
+        assert!(!work.legacy_only());
+        work.observe(
+            "tool_call_update",
+            &json!({"toolCallId":"late","status":"completed"}),
+            false,
+        );
+        assert!(work.can_finish(false));
+
+        work.observe(
+            "tool_call",
+            &json!({"toolCallId":"resume","status":"in_progress"}),
+            false,
+        );
+        assert!(!work.can_finish(false));
+        assert!(!work.mark_response());
+        assert!(work.can_finish(false));
+    }
+
+    #[test]
+    fn a_completed_continuation_can_end_a_legacy_only_wait() {
+        let mut work = BackgroundWork::default();
+        work.legacy.insert("legacy-task".into());
+        assert!(!work.can_finish(false));
+        assert!(work.can_finish(true));
+        work.observe(
+            "async_task_spawned",
+            &json!({"asyncTaskId":"another-task"}),
+            false,
+        );
+        assert!(!work.can_finish(true));
     }
 }

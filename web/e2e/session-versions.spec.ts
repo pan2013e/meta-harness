@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, type APIRequestContext } from "@playwright/test";
+import { expect as baseExpect, type APIRequestContext } from "@playwright/test";
 import { clickWorkspaceAction, fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
 import type { SavedVersion } from "../src/types/api";
 
@@ -8,6 +8,8 @@ import type { SavedVersion } from "../src/types/api";
 const readText = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 // Each test runs several integrations and reversals; slow macOS runners exceed 30 s.
 test.describe.configure({ timeout: 90_000 });
+// Checks and integrations can take longer than 5 s on Windows and macOS runners.
+const expect = baseExpect.configure({ timeout: 30_000 });
 
 async function trackedSave(request: APIRequestContext, id: string, name: string, content: string) {
   const path = `/api/sessions/${id}/files/${name}`;

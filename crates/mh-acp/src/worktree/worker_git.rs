@@ -1090,6 +1090,30 @@ fn remove_stage_dir(path: &Path) -> io::Result<()> {
             "Git staging directory changed.",
         ));
     }
+    remove_dir_all_settled(path)
+}
+
+/// Windows can briefly keep handles open in a directory after a Git child
+/// exits (sharing violations, delete-pending entries). Retry for a short time
+/// there; other platforms remove once.
+fn remove_dir_all_settled(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut delay = std::time::Duration::from_millis(25);
+        for _ in 0..6 {
+            match std::fs::remove_dir_all(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                    // An earlier attempt may have finished the removal.
+                    if !path.exists() {
+                        return Ok(());
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
     std::fs::remove_dir_all(path)
 }
 

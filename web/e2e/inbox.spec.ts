@@ -64,7 +64,8 @@ test("finds an exact blocker across projects and refreshes after a second device
   })).toBeOK();
   await page.getByRole("button", { name: "Inbox, 1 waiting" }).click({ timeout: 10_000 });
   await dialog.getByRole("button", { name: "Next request" }).click({ timeout: 10_000 });
-  await expect(page.getByText("Which strategy should I use?")).toBeVisible();
+  // The Inbox dialog may still be closing, so check the opened chat itself.
+  await expect(page.locator("#workspace-main").getByText("Which strategy should I use?")).toBeVisible();
   const opened = (await snapshot()).chats.find(chat => chat.session_id === blocked)?.requests[0];
   expect(opened?.read).toBe(true);
   await page.getByRole("button", { name: "Inbox, 1 waiting" }).click();

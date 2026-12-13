@@ -129,7 +129,9 @@ test("requested changes pause the check and Fix starts a distinct review attempt
     },
   })).toBeOK();
   const latest = async () => (await (await request.get(`/api/sessions/${workspace.sessionId}/sketchboard-plan`)).json());
-  await expect.poll(async () => (await latest())?.workflow.requested_fixes).toContain("REQUEST_CHANGES");
+  // Two agent turns and an integration run first; slow WebKit runners need more than 5 s.
+  await expect.poll(async () => (await latest())?.workflow.requested_fixes, { timeout: 30_000 })
+    .toContain("REQUEST_CHANGES");
   const first = await latest();
   expect(first.tasks[2].status).toBe("blocked");
   expect(first.workflow.checked_head).toBeNull();
@@ -140,7 +142,7 @@ test("requested changes pause the check and Fix starts a distinct review attempt
     const current = await latest();
     return current?.status === "paused" && current.workflow.requested_fixes?.includes("REQUEST_CHANGES")
       && !!current.tasks[1].turn_id && current.tasks[1].turn_id !== first.tasks[1].turn_id;
-  }).toBe(true);
+  }, { timeout: 30_000 }).toBe(true);
   expect((await latest()).workflow.checked_head).toBeNull();
 });
 

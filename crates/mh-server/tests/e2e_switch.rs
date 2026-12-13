@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use mh_acp::{AcpSupervisor, QuotaTracker, ensure_member_worktree, init_git_repo};
 use mh_core::{AdapterConfig, AppConfig, AppPaths, DispatchTaskSpec, MessageKind, PromoteMode};
@@ -32,6 +33,28 @@ use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 // These fixtures wait for a result from subprocesses. Tests of cancellation and
 // watchdog latency set their own deadlines.
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn next_test_ws_event(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Value {
+    use futures_util::StreamExt;
+
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let frame = socket
+                .next()
+                .await
+                .expect("WebSocket should stay open")
+                .unwrap();
+            let event: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            // Inbox activity is published asynchronously and can arrive between
+            // the frames these tests use as ordering barriers.
+            if event["type"] != "session.activity_updated" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("Timed out waiting for a WebSocket event")
+}
 
 #[tokio::test]
 async fn native_import_links_only_the_fork_and_preserves_searchable_history() {
@@ -10297,7 +10320,7 @@ async fn migrated_projects_obey_the_configured_remote_root() {
 
 #[tokio::test]
 async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
     use mh_core::{TrajectoryEventKind, WsEvent};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -10414,7 +10437,6 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
         .await
         .unwrap();
     let send = |frame: Value| Message::text(frame.to_string());
-    let read = |frame: Message| serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap();
     let apply = |turn_id: &str| {
         let mut event = persisted[499].clone();
         event.turn_id = turn_id.to_owned();
@@ -10443,43 +10465,26 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
 
     // The pong and counter frames are ordered barriers, so absence assertions need no sleep.
     socket.send(send(json!({"type":"ping"}))).await.unwrap();
-    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(read(frame)["type"], "pong");
+    let event = next_test_ws_event(&mut socket).await;
+    assert_eq!(event["type"], "pong");
     apply(&first.turn_id);
     counters();
-    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(read(frame)["type"], "trajectory.counters");
+    let event = next_test_ws_event(&mut socket).await;
+    assert_eq!(event["type"], "trajectory.counters");
 
     socket.send(send(json!({"type":"subscribe_trajectory","turn_ids":[first.turn_id, second.turn_id],"request_id":9}))).await.unwrap();
-    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let event = next_test_ws_event(&mut socket).await;
     assert_eq!(
-        read(frame),
+        event,
         json!({"type":"trajectory.subscription","request_id":9})
     );
     apply(&hidden.turn_id);
     apply(&first.turn_id);
     apply(&second.turn_id);
     for turn_id in [&first.turn_id, &second.turn_id] {
-        let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let detail = read(frame);
-        assert_eq!(detail["type"], "trajectory.event");
-        assert_eq!(detail["turn_id"].as_str(), Some(turn_id.as_str()));
+        let event = next_test_ws_event(&mut socket).await;
+        assert_eq!(event["type"], "trajectory.event");
+        assert_eq!(event["turn_id"].as_str(), Some(turn_id.as_str()));
     }
 
     socket
@@ -10489,20 +10494,12 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
         .await
         .unwrap();
     socket.send(send(json!({"type":"ping"}))).await.unwrap();
-    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(read(frame)["type"], "pong");
+    let event = next_test_ws_event(&mut socket).await;
+    assert_eq!(event["type"], "pong");
     apply(&first.turn_id);
     apply(&second.turn_id);
-    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(read(frame)["turn_id"], second.turn_id);
+    let event = next_test_ws_event(&mut socket).await;
+    assert_eq!(event["turn_id"], second.turn_id);
     server.abort();
 }
 
@@ -10684,7 +10681,7 @@ async fn side_chat_uses_parent_checkout_and_reads_live_parent_activity() {
 
 #[tokio::test]
 async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
     use tokio_tungstenite::{connect_async, tungstenite::Message};
 
     let (base, switch, _auth, server) = start_test_server(false).await;
@@ -10768,14 +10765,15 @@ async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
             .send(Message::text(r#"{"type":"ping"}"#))
             .await
             .unwrap();
-        let pong = tokio::time::timeout(FIXTURE_TIMEOUT, viewer.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(pong.to_text().unwrap(), r#"{"type":"pong"}"#);
+        assert_eq!(
+            next_test_ws_event(&mut viewer).await,
+            json!({"type":"pong"})
+        );
         viewers.push(viewer);
     }
+
+    // A session activity broadcast can reach both subscribed viewers before the mutation.
+    switch.publish_session_activity(&session.id).await;
 
     // Mutate board
     let mutated: Value = http
@@ -10797,12 +10795,7 @@ async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
     assert_eq!(mutated["whiteboard"]["revision"], 2);
     assert_eq!(mutated["whiteboard"]["node_count"], 2);
     for viewer in &mut viewers {
-        let frame = tokio::time::timeout(FIXTURE_TIMEOUT, viewer.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let update: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        let update = next_test_ws_event(viewer).await;
         assert_eq!(update["type"], "whiteboard.updated");
         assert_eq!(update["board"], mutated["whiteboard"]);
         assert_eq!(update["project_id"], proj.id);

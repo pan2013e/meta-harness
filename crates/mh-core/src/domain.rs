@@ -148,6 +148,10 @@ impl PermissionPolicy {
     }
 }
 
+/// Session hop limit that never pauses a chain. Counters only advance while
+/// `hops_used < max_hops`, so the ordinary limit checks need no special case.
+pub const UNLIMITED_HOPS: u32 = u32::MAX;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -162,6 +166,7 @@ pub struct Session {
     pub confirm_before_dispatch: bool,
     #[serde(default)]
     pub auto_handoff_on_rate_limit: bool,
+    /// Agent hops before the chain pauses for confirmation. [`UNLIMITED_HOPS`] never pauses.
     pub max_hops: u32,
     pub permission_policy: PermissionPolicy,
     pub working_summary: String,

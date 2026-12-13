@@ -9,6 +9,7 @@ import { Select, Switch } from "../common/FormControls";
 import { HelpBubble } from "../common/HelpBubble";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { ProjectGitSettings, SessionGitSettings } from "./GitCheckSettings";
+import { hopLimitLabel, isUnlimitedHops, UNLIMITED_HOPS } from "../../hopLimit";
 
 const guidanceOptions = [
   { value: "queue", label: "Queue after the current turn" },
@@ -24,8 +25,11 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
 }) {
   const [saving, setSaving] = useState(false);
   const project = useAppStore((state) => state.projects.find((item) => item.id === session.project_id));
-  const minHops = Math.min(2, session.max_hops);
-  const maxHops = Math.max(32, session.max_hops);
+  const unlimited = isUnlimitedHops(hops);
+  const [lastFiniteHops, setLastFiniteHops] = useState(unlimited ? DEFAULT_MAX_HOPS : hops);
+  const sliderHops = unlimited ? lastFiniteHops : hops;
+  const minHops = Math.min(2, sliderHops);
+  const maxHops = Math.max(32, sliderHops);
   const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch" |
     "max_hops" | "auto_handoff_on_rate_limit" | "workspace_backend_override" | "check_command_override">>) => {
     setSaving(true);
@@ -58,15 +62,24 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
       <div className="space-y-1">
         <div className="flex items-center gap-1">
           <label htmlFor="session-hop-limit" className="text-sm font-medium">Agent hop limit</label>
-          <span className="text-sm tabular-nums text-ink-soft">· {hops} hops</span>
+          <span className="text-sm tabular-nums text-ink-soft">· {hopLimitLabel(hops)}</span>
           <HelpBubble topic="Agent hop limit">Choose when to confirm another agent-to-agent handoff.</HelpBubble>
         </div>
-        <input id="session-hop-limit" type="range" min={minHops} max={maxHops} value={hops} aria-valuetext={`${hops} hops`}
-          style={{ "--range-progress": `${100 * (hops - minHops) / (maxHops - minHops)}%` } as CSSProperties}
-          className="session-hop-range block w-full" onChange={event => onHopsChange(event.currentTarget.valueAsNumber)} />
+        <input id="session-hop-limit" type="range" min={minHops} max={maxHops} value={sliderHops} disabled={unlimited}
+          aria-valuetext={hopLimitLabel(sliderHops)}
+          style={{ "--range-progress": `${100 * (sliderHops - minHops) / (maxHops - minHops)}%` } as CSSProperties}
+          className="session-hop-range block w-full disabled:opacity-50" onChange={event => onHopsChange(event.currentTarget.valueAsNumber)} />
         <div className="flex justify-between text-xs tabular-nums text-ink-muted" aria-hidden="true">
           <span>{minHops}</span><span>{maxHops}</span>
         </div>
+        <label className="flex min-h-11 items-center justify-between gap-3 text-sm">
+          <span>Unlimited hops</span>
+          <Switch checked={unlimited} onChange={checked => {
+            if (checked) setLastFiniteHops(hops);
+            onHopsChange(checked ? UNLIMITED_HOPS : lastFiniteHops);
+          }} />
+        </label>
+        {unlimited && <p className="text-xs text-warn">Agents keep handing off without asking. Use Stop to end a long chain.</p>}
       </div>
       {session.isolation_mode === "worktree_per_member" && <SessionGitSettings key={session.id} session={session} project={project} />}
     </AdvancedSettings>

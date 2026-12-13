@@ -24,6 +24,7 @@ import { TurnActivityTimeline } from "./TurnActivityTimeline";
 import { connectionNotices } from "./connectionNotices";
 import { SessionRecap } from "./SessionRecap";
 import { chatDisplayRows, requestProgress } from "./requestProgress";
+import { isUnlimitedHops } from "../../hopLimit";
 
 const RequestProgressRow = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.RequestProgressRow })));
 const ChatPlanProgress = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.ChatPlanProgress })));
@@ -691,7 +692,7 @@ export function ChatPane() {
                 </span>
                 <div className="flex gap-2">
                   <Button variant="primary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>
-                    Continue (+{activeSession?.max_hops ?? 12} hops)
+                    {isUnlimitedHops(activeSession?.max_hops) ? "Continue without limit" : `Continue (+${activeSession?.max_hops ?? 12} hops)`}
                   </Button>
                   <Button size="sm" onClick={() => void stopAll()}>Stop</Button>
                 </div>

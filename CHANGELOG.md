@@ -4,6 +4,8 @@
 
 ### Added
 
+- Add an **Unlimited hops** option to the session and draft hop limit for long-running agent chains.
+
 - Browse and name saved Git revisions, open independent historical chats, and preview a selective reversal without changing the primary checkout.
 
 - Add Ask, Review, Plan, and Build task modes, editable chat and project guidance, and workflow previews with revision-bound review and test gates.

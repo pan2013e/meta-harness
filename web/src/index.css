@@ -236,54 +236,9 @@ samp,
     @apply flex h-11 shrink-0 items-center border-b border-line bg-panel;
   }
 
-  .session-hop-range {
-    appearance: none;
-    height: 1.5rem;
-    background: transparent;
-    --range-track: linear-gradient(to right, var(--mh-brand) var(--range-progress), var(--mh-line-strong) var(--range-progress));
-  }
-
-  .session-hop-range::-webkit-slider-runnable-track {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--range-track);
-  }
-
-  .session-hop-range::-moz-range-track {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--range-track);
-  }
-
-  .session-hop-range::-webkit-slider-thumb {
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    margin-top: -5px;
-    border: 2px solid var(--mh-brand);
-    border-radius: 50%;
-    background: var(--mh-panel);
-  }
-
-  .session-hop-range::-moz-range-thumb {
-    box-sizing: border-box;
-    width: 14px;
-    height: 14px;
-    border: 2px solid var(--mh-brand);
-    border-radius: 50%;
-    background: var(--mh-panel);
-  }
-
-  .session-hop-range:focus-visible {
-    outline: 2px solid var(--mh-brand-ink);
-    outline-offset: 2px;
-    border-radius: var(--corner-detail);
-  }
-
-  @media (forced-colors: active) {
-    .session-hop-range { appearance: auto; }
-    .session-hop-range::-webkit-slider-thumb { appearance: auto; }
-  }
+  .number-stepper-input { appearance: textfield; }
+  .number-stepper-input::-webkit-inner-spin-button,
+  .number-stepper-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 
   .mh-input,
   .settings-input {
@@ -450,7 +405,8 @@ details[open] > summary .details-chevron {
 
 @media (pointer: coarse) {
   .app-frame {
-    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    background: var(--mh-panel);
+    padding: var(--mh-safe-area-top) env(safe-area-inset-right)
       env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   :where(button, select, summary, [role="button"]) { touch-action: manipulation; }
@@ -499,10 +455,6 @@ details[open] > summary .details-chevron {
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
   .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; min-width: 0; }
   .composer-toolbar[data-running="true"] { flex-wrap: wrap; }
-  .composer-mode > svg { display: none; }
-  .composer-routing:has(.composer-mode) .composer-model-trigger > svg { display: none; }
-  .composer-routing:has(.composer-mode) .composer-model-trigger,
-  .composer-mode { padding-inline: 6px; }
   .composer-routing > div:first-child { min-width: 0; }
   .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 3px; }
   .composer-model-trigger {
@@ -525,9 +477,6 @@ details[open] > summary .details-chevron {
 }
 
 @media (pointer: coarse) and (max-width: 639px) {
-  .settings-detail p.text-sm,
-  .settings-detail label.text-sm,
-  .settings-detail .setting-label { font-size: var(--text-base); }
   .composer-permission, .composer-meter button, .composer-send-actions > button {
     width: 44px; height: 44px;
   }
@@ -565,7 +514,10 @@ details[open] > summary .details-chevron {
 
 html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
 html { touch-action: pan-x pan-y; }
-html { background: var(--mh-panel); }
+html {
+  --mh-safe-area-top: env(safe-area-inset-top, 0px);
+  background: var(--mh-panel);
+}
 body { margin: 0; }
 .app-frame {
   position: fixed;
@@ -585,7 +537,7 @@ body { margin: 0; }
   --dialog-radius: var(--corner-dialog);
   --dialog-viewport-height: min(100dvh, var(--workspace-height, 100dvh));
   --dialog-viewport-top: var(--workspace-top, 0px);
-  --dialog-top: calc(var(--dialog-chrome-height, 0px) + env(safe-area-inset-top) + 1rem);
+  --dialog-top: calc(var(--dialog-chrome-height, 0px) + var(--mh-safe-area-top) + 1rem);
   --dialog-bottom: calc(env(safe-area-inset-bottom) + 1rem);
   --dialog-left: max(1rem, env(safe-area-inset-left));
   --dialog-right: max(1rem, env(safe-area-inset-right));
@@ -631,7 +583,7 @@ body { margin: 0; }
     max-height: none;
     border: 0;
     border-radius: 0;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    padding: var(--mh-safe-area-top) env(safe-area-inset-right)
       env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   :root[data-platform="ios"] .mh-modal[data-presentation="ios-sheet"]:modal,
@@ -656,18 +608,10 @@ body { margin: 0; }
 .terminal-prediction { position: absolute; z-index: 3; pointer-events: none; white-space: pre; color: var(--mh-ink-soft); background: var(--mh-inset); border-right: 1px solid var(--mh-ink); }
 .workspace-menu-action { display: flex; flex-shrink: 0; align-items: center; gap: .65rem; width: 100%; padding: .6rem .7rem; border-radius: var(--corner-control); font-size: .875rem; }
 .workspace-menu-action:hover, .workspace-menu-action:focus-visible { background: var(--mh-hover); }
-.package-list { max-height: min(43dvh, 24rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
-@media (pointer: coarse) {
-  /* Give the status area an opaque surface in Home Screen and browser modes. */
-  .app-frame::before {
-    content: ""; pointer-events: none; position: absolute; inset: 0 0 auto;
-    height: env(safe-area-inset-top); background: var(--mh-panel);
-  }
-}
 @media (max-width: 639px) {
   .notifications {
-    top: calc(var(--workspace-top, 0px) + env(safe-area-inset-top) + 50px);
+    top: calc(var(--workspace-top, 0px) + var(--mh-safe-area-top) + 50px);
     bottom: auto; inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
     width: auto; max-height: min(45dvh, 18rem); overflow: auto; overscroll-behavior: contain;
   }

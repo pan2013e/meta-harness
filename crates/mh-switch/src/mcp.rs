@@ -436,7 +436,7 @@ pub fn list_switch_tools() -> Vec<Value> {
     }));
     tools.extend(crate::job_actions::tools());
     tools.push(json!({"name":"session_update_from_base",
-        "description":"Propose an update from the project base branch. The owner must approve after the current turn finishes.",
+        "description":"Propose an update from the project base branch. The owner can approve now. The update waits for any occupied checkouts.",
         "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     tools
 }

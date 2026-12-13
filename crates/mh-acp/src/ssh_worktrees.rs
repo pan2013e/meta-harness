@@ -826,6 +826,7 @@ fn safe_delta(path: &RelPath) -> bool {
 
 // Read the direct HEAD rather than following a chain of symbolic branches.
 // Linked checkouts on older Git also store it in a regular files-backend file.
+// Parenthesize case patterns for Bash 3.2 when the caller uses $().
 fn direct_head(path: &str) -> String {
     let git = git(path);
     format!(
@@ -838,9 +839,9 @@ if [ -L "$head" ] || [ ! -f "$head" ]; then
 fi
 value=$(cat "$head") || exit 125
 case "$value" in
-  'ref: refs/'*) printf '%s\n' "${{value#ref: }}" ;;
-  *)
-    case "$value" in ''|*[!0-9a-fA-F]*) exit 125 ;; esac
+  ('ref: refs/'*) printf '%s\n' "${{value#ref: }}" ;;
+  (*)
+    case "$value" in (''|*[!0-9a-fA-F]*) exit 125 ;; esac
     [ "${{#value}}" -eq 40 ] || [ "${{#value}}" -eq 64 ] || exit 125
     ;;
 esac"#
@@ -1739,6 +1740,7 @@ pub(crate) async fn preserve_and_prune_checkouts(
     data_dir: &Path,
     intent: crate::worktree::CleanupIntent<'_>,
 ) -> Result<Vec<String>, AcpError> {
+    let deleting_chat = matches!(intent, crate::worktree::CleanupIntent::DeleteChat);
     let project = project.to_owned();
     let project = tokio::task::spawn_blocking(move || dunce::canonicalize(project))
         .await
@@ -1814,10 +1816,11 @@ pub(crate) async fn preserve_and_prune_checkouts(
         );
         let archive =
             matches!(intent, crate::worktree::CleanupIntent::Archive(_)) && attached == expected;
-        if let Some(active) = lookup(&checkout) {
+        let active = lookup(&checkout);
+        if let Some(active) = &active {
             reservations.push(active.try_lock()?);
             active.checked(&reject_nested_untracked(&git(path))).await?;
-            if archive {
+            if archive || deleting_chat {
                 active.sync_dirty().await?;
             }
         }
@@ -1852,7 +1855,7 @@ else
   scratch=$(mktemp -d "$admin/mh-recovery-XXXXXXXX")
   trap 'rm -f -- "$scratch/index" "$scratch/paths" "$scratch/ignored"; rmdir -- "$scratch"' EXIT
   {git} ls-files --others --ignored --exclude-standard -z -- . ':(exclude,top,icase).meta-harness' > "$scratch/ignored"
-  if [ -s "$scratch/ignored" ]; then
+  if [ {preserve_ignored} = yes ] && [ -s "$scratch/ignored" ]; then
     umask 077
     owner=$(cd "$HOME" && pwd -P)
     root=$(cd {root} && pwd -P)
@@ -1895,6 +1898,7 @@ printf 'head %s\nfingerprint %s\n' "$verified_head" "$fingerprint""#,
             direct_head = direct_head(path), reject_nested = reject_nested_untracked(&git(path)),
             fingerprint = checkout_fingerprint(path),
             expected = quote(&expected), archive = if archive { "yes" } else { "no" }, reference = quote(&reference),
+            preserve_ignored = if deleting_chat { "no" } else { "yes" },
         ))).await?.checked().map_err(vfs_error)?;
         let result = String::from_utf8_lossy(&result);
         let preserved_head = result
@@ -1925,12 +1929,21 @@ printf 'head %s\nfingerprint %s\n' "$verified_head" "$fingerprint""#,
                 _ => {}
             }
         }
-        if virtual_worktrees::marker(&checkout)
+        let has_overlay_state = virtual_worktrees::marker(&checkout)
             .and_then(|marker| marker.parent().map(|upper| upper.join("state.json")))
-            .is_some_and(|state| state.is_file())
+            .is_some_and(|state| state.is_file());
+        // An inactive local SSH overlay can contain changes that have never reached the host.
+        if has_overlay_state
+            && (!deleting_chat
+                || active.is_none() && virtual_worktrees::has_dirty_backing(&checkout)?)
         {
-            locations
-                .push(crate::worktree::preserve_upper(&checkout, data_dir, session, head).await?);
+            let location =
+                crate::worktree::preserve_upper(&checkout, data_dir, session, head).await?;
+            locations.push(if deleting_chat {
+                "Kept unsynced edits from the SSH checkout. Review them in Settings → Storage & data.".into()
+            } else {
+                location
+            });
         }
         saved.push((
             checkout,
@@ -2301,11 +2314,12 @@ mod tests {
         assert!(output.status.success());
         let command = direct_head(root.to_str().unwrap());
         assert!(!command.contains("--no-recurse"));
+        let command = format!("attached=$({command})\nprintf '%s\\n' \"$attached\"");
         assert_eq!(shell(root, &command).stdout, b"refs/heads/alias\n");
         assert!(shell(root, "git checkout --detach -q").status.success());
         let detached = shell(root, &command);
         assert!(detached.status.success());
-        assert!(detached.stdout.is_empty());
+        assert_eq!(detached.stdout, b"\n");
     }
 
     #[test]

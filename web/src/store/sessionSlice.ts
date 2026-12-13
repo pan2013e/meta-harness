@@ -573,10 +573,9 @@ export function createSessionSlice(
             saveComposerModelOverrides(created.id, modelOverrides);
             return { composerDrafts: {
               ...composerDrafts,
-              [welcomeKey]: { ...followUp, settings: undefined, taskMode: undefined, text: transferText ? "" : followUp.text, modelOverrides: {} },
+              [welcomeKey]: { ...followUp, settings: undefined, text: transferText ? "" : followUp.text, modelOverrides: {} },
               [created.id]: {
                 ...destination,
-                taskMode: destination.taskMode ?? followUp.taskMode,
                 text: transferText ? [destination.text, followUp.text].filter(Boolean).join("\n") : destination.text,
                 modelOverrides,
               },

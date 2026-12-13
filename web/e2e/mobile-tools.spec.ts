@@ -187,8 +187,7 @@ test("keeps the header and composer usable after resizing back to portrait", asy
   await page.getByRole("button", { name: /permission policy/ }).click();
   await expect(page.getByText("Approval mode", { exact: true })).toBeVisible();
   await page.mouse.click(12, 100);
-  await page.getByRole("button", { name: "More composer actions" }).click();
-  await page.getByRole("menuitem", { name: /Context usage for/ }).click();
+  await page.getByRole("button", { name: /Context usage for/ }).click();
   await expect(page.getByText(/Context usage · @/)).toBeVisible();
   await page.setViewportSize(size);
 });

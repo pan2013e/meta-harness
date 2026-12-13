@@ -22,6 +22,9 @@ Options:
   --browser <name>  auto | chromium | firefox | webkit (default: auto)
   --build           Run web build and build mh-test-fixture before capturing
   --no-mobile       Skip mobile (390x844) captures
+  --safe-area-top <px>  Simulate the top safe-area inset in mobile captures
+  --header-comparison  Capture the top 120px of the iPhone workspace and Settings side by side
+  --headed          Launch the browser on an available display
   --help            Show this help message`);
 }
 
@@ -32,6 +35,8 @@ function parseArgs(argv) {
     browser: "auto",
     build: false,
     mobile: true,
+    headerComparison: false,
+    headed: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -42,6 +47,13 @@ function parseArgs(argv) {
       args.build = true;
     } else if (flag === "--no-mobile") {
       args.mobile = false;
+    } else if (flag === "--safe-area-top" && /^\d+$/.test(argv[i + 1] ?? "")) {
+      args.safeAreaTop = Number(argv[++i]);
+      if (args.safeAreaTop > 100) throw new Error("Top safe-area inset must be 0–100px");
+    } else if (flag === "--headed") {
+      args.headed = true;
+    } else if (flag === "--header-comparison") {
+      args.headerComparison = true;
     } else if (flag === "--out" && argv[i + 1]) {
       args.out = argv[++i];
     } else if (flag === "--theme" && argv[i + 1]) {
@@ -117,7 +129,7 @@ async function startFixtureServer(executable) {
   }
 }
 
-async function launchBrowser(playwright, preference) {
+async function launchBrowser(playwright, preference, headed) {
   const order = preference === "auto" ? ["chromium", "webkit", "firefox"] : [preference];
   const errors = [];
   for (const name of order) {
@@ -126,17 +138,17 @@ async function launchBrowser(playwright, preference) {
       if (name === "chromium") {
         const execPath = type.executablePath();
         try {
-          const browser = await type.launch({ headless: true });
+          const browser = await type.launch({ headless: !headed });
           return { name, browser };
         } catch (firstErr) {
           if (execPath && existsSync(execPath)) {
-            const browser = await type.launch({ executablePath: execPath, headless: true });
+            const browser = await type.launch({ executablePath: execPath, headless: !headed });
             return { name, browser };
           }
           throw firstErr;
         }
       }
-      const browser = await type.launch({ headless: true });
+      const browser = await type.launch({ headless: !headed });
       return { name, browser };
     } catch (error) {
       errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -836,16 +848,11 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       await page.getByRole("link", { name: "Open the guide" }).waitFor();
       await take(page, mobile ? "68-mobile-queued-review.png" : "67-queued-review.png", "Queued review and published PR", "Chat", viewport,
         "The owner can continue the existing handoff or stop the chain.");
-      if (mobile) {
-        await page.getByRole("button", { name: "More composer actions" }).tap();
-        await page.getByRole("menuitem", { name: /Context usage for/ }).tap();
-      } else {
-        await page.getByRole("button", { name: /Context usage for/ }).click();
-      }
+      await page.getByRole("button", { name: /Context usage for/ }).click();
       await page.getByText(/Context usage · @/).waitFor();
       await take(page, mobile ? "80-mobile-context.png" : "79-context.png", "Context usage", "Chat", viewport,
         "Review the context total for a session member.");
-      await page.mouse.click(12, 100);
+      await page.getByRole("button", { name: /Context usage for/ }).press("Enter");
       await page.getByText(/Context usage · @/).waitFor({ state: "hidden" });
       await page.getByRole("link", { name: "Open the guide" }).click();
       await page.getByText(/Outside managed checkout/).waitFor();
@@ -879,7 +886,40 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
   }
 }
 
-async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile, devices) {
+async function captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, safeAreaTop) {
+  const viewport = { width: 390, height: 844 };
+  const context = await browser.newContext({ ...devices["iPhone 15"], viewport, deviceScaleFactor: 1 });
+  const clip = { x: 0, y: 0, width: viewport.width, height: 120 };
+  let comparison;
+  try {
+    await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+    const page = await context.newPage();
+    await page.goto(baseUrl);
+    await page.addStyleTag({ content: `:root { --mh-safe-area-top: ${safeAreaTop ?? 59}px; }` });
+    const sidebarToggle = page.getByRole("button", { name: "Toggle sidebar" });
+    await sidebarToggle.click();
+    const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+    await selectSidebarProject(sidebar, workspace.project.name);
+    await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+    await page.getByRole("textbox", { name: "Message group chat" }).waitFor();
+    const workspaceTop = await take(page, "workspace-top.png", "Workspace top", "iPhone header", "390×120", "Workspace and simulated top inset.", clip);
+    await sidebarToggle.click();
+    await take(page, "sidebar-top.png", "Sidebar top", "iPhone header", "390×120", "Sidebar drawer and top inset.", clip);
+    await page.getByRole("button", { name: "Close sidebar" }).click();
+    await page.getByRole("button", { name: "Workspace actions", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("dialog", { name: "Settings", exact: true }).waitFor();
+    const settingsTop = await take(page, "settings-top.png", "Settings top", "iPhone header", "390×120", "Settings sheet and simulated top inset.", clip);
+    comparison = await browser.newPage({ viewport: { width: 780, height: 120 }, deviceScaleFactor: 1 });
+    await comparison.setContent(`<body style="margin:0; display:flex"><img alt="Workspace" src="data:image/png;base64,${workspaceTop.toString("base64")}"><img alt="Settings" src="data:image/png;base64,${settingsTop.toString("base64")}"></body>`);
+    await take(comparison, "header-comparison.png", "Workspace and Settings", "iPhone header", "780×120", "Workspace on the left and Settings on the right.");
+  } finally {
+    await comparison?.close();
+    await context.close();
+  }
+}
+
+async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile, devices, args) {
   const prefix = multiTheme ? `${theme}/` : "";
   const themeDir = multiTheme ? join(outDir, theme) : outDir;
   mkdirSync(themeDir, { recursive: true });
@@ -890,11 +930,21 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   }
 
   const shots = [];
-  const take = async (page, filename, title, category, viewport, description) => {
+  const simulatedPages = new WeakSet();
+  const take = async (page, filename, title, category, viewport, description, clip) => {
+    if (!args.headerComparison && args.safeAreaTop !== undefined && page.viewportSize()?.width < 640 && !simulatedPages.has(page)) {
+      await page.addStyleTag({ content: `:root { --mh-safe-area-top: ${args.safeAreaTop}px; }` });
+      simulatedPages.add(page);
+    }
     const target = join(themeDir, filename);
-    await page.screenshot({ path: target, animations: "disabled" });
+    const image = await page.screenshot({ path: target, animations: "disabled", clip });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
+    return image;
   };
+  if (args.headerComparison) {
+    await captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, args.safeAreaTop);
+    return shots;
+  }
   if (process.env.MH_SCREENSHOT_RELEASE_WORKFLOWS) {
     await captureReleaseWorkflows(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
@@ -1612,7 +1662,7 @@ async function main() {
   process.on("SIGTERM", onSignal);
 
   try {
-    const launched = await launchBrowser(playwright, args.browser);
+    const launched = await launchBrowser(playwright, args.browser, args.headed);
     browser = launched.browser;
     console.log(`Capturing screenshots using ${launched.name}...`);
     const screenshots = [];
@@ -1620,7 +1670,7 @@ async function main() {
       server = await startFixtureServer(executable);
       console.log(`  Theme: ${theme} (${server.url})`);
       const workspace = await seedWorkspace(server.url, server.projectPath);
-      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile, playwright.devices);
+      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile, playwright.devices, args);
       screenshots.push(...captured);
       await server.stop();
       server = undefined;

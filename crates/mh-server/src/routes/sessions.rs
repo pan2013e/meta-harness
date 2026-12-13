@@ -369,7 +369,12 @@ pub(crate) async fn create_session_workspace(
         },
         orchestrator_member: orch,
         confirm_before_dispatch: body.confirm_before_dispatch.unwrap_or(false),
-        max_hops: cfg.switch.max_agent_hops_per_user_turn,
+        max_hops: state
+            .switch
+            .store
+            .default_session_hops()
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .unwrap_or(cfg.switch.max_agent_hops_per_user_turn),
         permission_policy: body
             .permission_policy
             .unwrap_or_else(|| PermissionPolicy::parse(&cfg.switch.default_permission_policy)),

@@ -18,6 +18,26 @@ pub struct AppPreferences {
 }
 
 impl Store {
+    pub fn default_session_hops(&self) -> Result<Option<u32>, StoreError> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT value FROM default_session_hops WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_default_session_hops(&self, value: u32) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "INSERT INTO default_session_hops VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET value = excluded.value",
+            [value],
+        )?;
+        Ok(())
+    }
+
     pub fn background_task_settings(&self) -> Result<Option<BackgroundTaskSettings>, StoreError> {
         let conn = self.conn()?;
         read_background_tasks(&conn)

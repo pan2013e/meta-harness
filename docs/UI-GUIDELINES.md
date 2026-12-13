@@ -1,0 +1,444 @@
+# Meta-Harness UI & Frontend Design Guidelines
+
+This document is the canonical frontend design specification for Meta-Harness (`web/`). Every UI addition, layout edit, or visual fix must follow these rules and complete the [mandatory UI change checklist](#10-mandatory-ui-change-checklist) before handoff.
+
+Rules are grounded in the actual CSS tokens (`web/src/index.css`, `web/src/platform-corners.css`), shared primitives (`web/src/components/common/`), and modal shells (`web/src/components/modals/`). Proposed primitives that do not yet exist in the codebase are explicitly marked **(to add)**.
+
+---
+
+## 1. Design tokens
+
+### Color tokens and themes
+
+Use semantic Tailwind theme utilities (`bg-panel`, `text-ink`, `border-line`, etc.) backed by `--mh-*` CSS custom properties in `web/src/index.css`. Never hardcode raw hex/RGB colors or Tailwind palette classes (`bg-slate-900`, `text-white`, `text-gray-400`) in components.
+
+| Token (`@theme` utility) | CSS variable | Obsidian Studio (`obsidian`) | Tokyo Night (`tokyo-night`) | Catppuccin Mocha (`catppuccin`) | Paper Daylight (`daylight`) | Role |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bg-app` | `--mh-app` | `#090b10` | `#161722` | `#181825` | `#f4f6f9` | Page canvas, Settings detail backdrop |
+| `bg-panel` | `--mh-panel` | `#0e1219` | `#1a1b26` | `#1e1e2e` | `#ffffff` | App chrome, workspace header, sidebar, dialogs, menus, status strip |
+| `bg-elevated` | `--mh-elevated` | `#151b26` | `#222639` | `#28283c` | `#f8fafc` | Cards, secondary buttons, active tabs, tooltips |
+| `bg-hover` | `--mh-hover` | `#1c2433` | `#292e42` | `#313244` | `#eef2f7` | Pointer hover surface for rows and buttons |
+| `bg-inset` | `--mh-inset` | `#06080c` | `#12131c` | `#11111b` | `#f1f4f8` | Form inputs, code blocks, metric wells, terminal bg (dark) |
+| `border-line` | `--mh-line` | `rgba(148,163,184,0.14)` | `rgba(122,162,247,0.15)` | `rgba(180,190,254,0.14)` | `rgba(15,23,42,0.10)` | Structural hairlines and row dividers |
+| `border-line-strong` | `--mh-line-strong` | `rgba(148,163,184,0.26)` | `rgba(122,162,247,0.30)` | `rgba(203,166,247,0.30)` | `rgba(15,23,42,0.22)` | Dialog/popover borders, hovered input borders, switch track off |
+| `text-ink` | `--mh-ink` | `#f1f5f9` | `#c8d3f5` | `#cdd6f4` | `#0f172a` | Primary text, headings, enabled button labels |
+| `text-ink-soft` | `--mh-ink-soft` | `#b8c4d6` | `#9aa5ce` | `#a6adc8` | `#334155` | Secondary text, ghost button labels, unselected nav |
+| `text-ink-muted` | `--mh-ink-muted` | `#8a97ad` | `#929dc5` | `#a1a7bd` | `#526177` | Descriptions, metadata, timestamps, placeholders |
+| `bg-brand` / `text-on-brand` | `--mh-brand` / `--mh-on-brand` | `#5658eb` / `#ffffff` | `#7aa2f7` / `#0b1220` | `#cba6f7` / `#171121` | `#4f46e5` / `#ffffff` | Primary CTA fill and foreground (never hardcode `text-white`) |
+| `bg-brand-hover` | `--mh-brand-hover` | `#4f46e5` | `#608df0` | `#b48ef0` | `#4338ca` | Primary CTA hover fill |
+| `bg-brand-soft` / `text-brand-ink` | `--mh-brand-soft` / `--mh-brand-ink` | `rgba(99,102,241,0.15)` / `#a5b4fc` | `rgba(122,162,247,0.16)` / `#9eceff` | `rgba(203,166,247,0.16)` / `#dec2ff` | `rgba(79,70,229,0.10)` / `#4338ca` | Selected nav, active toggles, links, focus ring |
+| `text-pos` / `bg-pos-soft` | `--mh-pos` / `--mh-pos-soft` | `#34d399` / `13%` | `#9ece6a` / `14%` | `#a6e3a1` / `14%` | `#047857` / `10%` | Available status, healthy quota, additions |
+| `text-warn` / `bg-warn-soft` | `--mh-warn` / `--mh-warn-soft` | `#fbbf24` / `14%` | `#e0af68` / `15%` | `#f9e2af` / `15%` | `#92400e` / `12%` | Warnings, pending approvals, medium quota |
+| `text-neg` / `bg-neg-soft` / `text-on-neg` | `--mh-neg` / `--mh-neg-soft` / `--mh-on-neg` | `#fb7185` / `14%` / `#19090d` | `#f7768e` / `14%` / `#19090d` | `#f38ba8` / `15%` / `#19090d` | `#b91c1c` / `10%` / `#ffffff` | Errors, destructive actions, low quota |
+| `text-skill` / `bg-skill-soft` | `--mh-skill` / `--mh-skill-soft` | `#38bdf8` / `14%` | `#7dcfff` / `15%` | `#89dceb` / `15%` | `#0369a1` / `11%` | Informational badges, active work pulse, `/skill` chips |
+
+**Contrast minimums (enforced across all four themes):**
+- **Text:** `≥ 4.5:1` against its actual rendered background (`bg-panel`, `bg-elevated`, `bg-inset`, or `*-soft` tinted surface).
+- **Icons, focus rings, and interactive borders:** `≥ 3:1`.
+- **Daylight warning surfaces:** Verify any warning banner or badge in `daylight`. `--mh-warn` was darkened to `#92400e` in `662c5ad` because `#b45309` on `--mh-warn-soft` fell to 4.42:1. For multi-sentence warning banners, prefer `text-ink` body copy paired with a `text-warn` icon and `border-warn/35`.
+- **Do:** Use `text-on-brand` on `bg-brand` and `text-on-neg` on `bg-neg` (Tokyo Night and Catppuccin use dark text on bright brand fills).
+- **Don't:** Use `text-white` on `bg-brand` or `bg-neg`, or `text-ink-muted` on an enabled `secondary` button.
+
+### Type scale and fonts
+
+Only five type steps exist in `web/src/index.css` `@theme`:
+
+| Utility | Size / Line-height | Weight | Exact role |
+| --- | --- | --- | --- |
+| `text-2xs` | `10px / 14px` | `font-medium` | Compact badges (`Badge` `size="sm"`), inline header counters |
+| `text-xs` | `12px / 16px` | `font-normal` / `font-medium` | Descriptions, metadata, timestamps, `sm` buttons, inputs, settings-nav group labels |
+| `text-sm` | `13px / 18px` | `font-normal` / `font-medium` | Body copy, `SettingRow` labels, `Button` (`md`/`lg`), menu items, card sub-titles |
+| `text-base` | `15px / 22px` | `font-semibold` | Settings page titles (`h2`), card headings (`.settings-heading` `h3`), mobile chat prose |
+| `text-lg` | `18px / 24px` | `font-semibold` | `ModalDialog` and `ConfirmDialog` titles (`h2`), prominent summary totals |
+
+- **Font families:** `--font-sans` (`Plus Jakarta Sans Variable` + CJK/system fallbacks) for all UI text. `--font-mono` (`JetBrains Mono Variable` + fallbacks; mirrored in `CODE_FONT_FAMILY` in `web/src/components/common/codeFont.ts` for Monaco and xterm) only for technical tokens.
+- **Code ligatures:** Off by default (`:root:not([data-code-ligatures="on"])` sets `font-variant-ligatures: none`), toggled via **Appearance > Code ligatures**. The terminal never uses ligatures.
+- **Do:** Stick strictly to the five named utilities (`text-2xs`, `text-xs`, `text-sm`, `text-base`, `text-lg`).
+- **Don't:** Use arbitrary sizes (`text-[10.5px]`, `text-[11px]`), or inflate `.setting-label` on mobile up to `text-base` where it matches card headings (`h3.settings-heading`).
+
+### Spacing grid
+
+All spacing sits on the **4px grid** (`gap-1` = 4px, `gap-2` = 8px, `gap-3` = 12px, `p-4` = 16px, `space-y-6` = 24px):
+- **Cards:** `.settings-card` uses `p-3 sm:p-4` (12px under 640px, 16px desktop). Nested wells (`.settings-inset`) use `p-3`.
+- **Vertical stacks:** `space-y-4` or `space-y-6` between cards/sections; `space-y-3` between rows in a card; `space-y-2` inside tightly related groups.
+- **Inline controls:** `gap-2` between sibling buttons (`flex flex-wrap items-center gap-2`); `gap-3` between a `SettingRow` label block and its control.
+
+### Corner tokens
+
+Corners adapt automatically to the host OS via `data-platform` (`appearancePlatform` in `web/src/components/common/platformAppearance.ts` + `web/src/platform-corners.css`):
+
+| Role | CSS variable | Tailwind utility | Default | Windows | macOS | Linux | iOS | Android |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Detail / badge | `--corner-detail` | `rounded-xs` / `rounded-sm` | `4px` | `4px` | `4px` | `4px` | `4px` | `4px` |
+| Control / button / input | `--corner-control` | `rounded-control` (`rounded-md`) | `6px` | `4px` | `6px` | `6px` | `8px` | `8px` |
+| Card / composer / code | `--corner-card` | `rounded-card` (`rounded-lg`), `rounded-code`, `rounded-message` | `10px` | `8px` | `10px` | `12px` | `12px` | `12px` |
+| Menu / popover | `--corner-menu` | `rounded-menu` (`rounded-xl`) | `12px` | `8px` | `12px` | `12px` | `14px` | `16px` |
+| Dialog | `--corner-dialog` | `rounded-2xl` (via `.mh-modal`) | `12px` | `8px` | `16px` | `18px` | `32px` | `28px` |
+| Mobile sheet | `--corner-sheet` | `--dialog-radius` on `.mh-modal` | `12px` | `8px` | `16px` | `18px` | `28px` | `28px` |
+
+- **Do:** Use semantic radius utilities (`rounded-control`, `rounded-card`, `rounded-menu`, `rounded-sm`, or `.settings-card` / `ModalDialog`). Use `rounded-full` only for avatars, status dots, switches, and progress tracks.
+- **Don't:** Use arbitrary `rounded-[14px]` or mix `rounded-xl` on a card next to `rounded-md` cards.
+
+### Elevation, borders, and focus rings
+
+- **Surface stack (bottom to top):** `bg-app` (canvas) → `bg-panel` (chrome, dialogs, menus) → `bg-elevated` (cards, secondary buttons) → `bg-inset` (recessed inputs and code wells).
+- **Borders:** `border border-line` for stationary panels, cards, and row dividers (`divide-y divide-line`). `border-line-strong` for modal dialogs, floating menus, popovers, and hovered inputs.
+- **Shadows:** Flat within the workspace canvas (`shadow-none` or `shadow-2xs` on active tabs). Reserve `shadow-xl` / `shadow-2xl` for floating layers (`ContextMenu`, `Select` listbox, `HelpBubble`, `WorkspaceMenu`, `ModalDialog`).
+- **Focus rings:** Show keyboard focus only via `:focus-visible` (`outline: 2px solid var(--mh-brand-ink)`). Never show a focus ring after a mouse click or programmatic dialog open (put `outline-none` on `tabIndex={-1}` heading targets like `#settings-title`).
+
+---
+
+## 2. Layout anatomy
+
+### App shell
+
+Shell layout in `web/src/App.tsx`:
+
+```text
+.app-frame (bg-app, viewport-tracked --workspace-top / --workspace-height)
+├── DesktopTitleBar (Electron only; sets --dialog-chrome-height: 36px)
+├── Startup / WebSocket status banner (conditional)
+├── Flex row (relative isolate)
+│   ├── Sidebar (docked ≥1024px; slide-over drawer <1024px with backdrop)
+│   └── #workspace-main (WorkspaceTabs)
+│       ├── <header class="workspace-header"> (bg-panel, border-b border-line)
+│       └── Active tab body (ChatPane / Diff / Sketchboard / Shell / File / Split)
+├── InputContextMenu, NotificationViewport, ConfirmDialogViewport
+```
+
+### Sidebar
+
+Navigation and workspace menu in `web/src/components/sidebar/Sidebar.tsx` and `WorkspaceMenu.tsx`:
+
+- **Docked (`≥1024px`):** Fixed width column with `border-r border-line bg-panel`, collapsible via `Ctrl+B`.
+- **Drawer (`<1024px`):** Slide-over overlay (`width: min(82vw, 310px)`). Opening Settings or any modal from the drawer **closes the drawer first** (`App.tsx` `drawerVisible`).
+- **Primary button:** Split button with main action `New chat`; its chevron menu holds only `Import harness session…` (never repeats `New chat`).
+- **Session filter:** `SearchInput` keeps at least `160px` width.
+- **Navigation rows:** Unselected rows have transparent background (`text-ink-soft`); hover `bg-hover text-ink`; selected row uses `bg-brand-soft text-brand-ink` with a 2px `bg-brand` left indicator.
+
+### Chat and composer
+
+Message timeline and input bar in `web/src/components/chat/`:
+
+- **Chat list (`ChatPane.tsx`, `MessageRow.tsx`):** Virtualized via `@tanstack/react-virtual`. Message prose (`.chat-prose`) always allows native text selection (`user-select: text`). Attach `.touch-context-row` (`user-select: none; -webkit-touch-callout: none`) only to non-text chrome (avatars, message headers), never to prose.
+- **Message action bar:** On touch devices, show the `Copy / Reply / Fork` action row only on a turn's final reply; intermediate progress segments stay clean and expose actions via `…`.
+- **Permission card and model menu:** Permission cards use the heading `Permission required · @<handle>` with a sans kind `Badge`. Model pickers put `Default · <resolved model>` as the first row.
+- **Composer (`Composer.tsx`, `MentionEditor.tsx`):** Keep the clean 2.7.0 / 2.19.0 single-row toolbar:
+  - Left (`.composer-routing`): recipient model/effort trigger (`composer-model-trigger`), approval mode trigger (`composer-permission`).
+  - Right (`.composer-actions`): context usage meter (`ContextUsagePopover`), attach file button, Stop/Send button (`.composer-send-btn`).
+  - **Do not** add task-mode selectors (`Build / Ask / Plan / Review`), `Guidance`, or `Workflow` triggers to the composer.
+- **Text input hygiene (`web/src/components/common/textInput.ts`):**
+  - Spread `technicalInput` (`spellCheck={false}`, `autoCapitalize="off"`, `autoCorrect="off"`, `writingsuggestions="false"`, Grammarly opt-out attributes) onto every technical field: paths, URLs, handles, slugs, commands, JSON, `SKILL.md`, Mermaid source, and job code instructions.
+  - Spread `writingAssistantOptOut` onto `MentionEditor`. Spellcheck in composer prose is off by default and opt-in via **Appearance > Composer > Check spelling in messages**; mention pills, slash chips, and inline code always keep `spellCheck={false}`. In Electron, expose `dictionarySuggestions` and **Add to dictionary** in the context menu while the setting is on.
+
+### Settings shell
+
+Settings modal and navigation in `web/src/components/modals/SettingsDialog.tsx` and `SettingsNavigation.tsx`:
+
+- **Desktop (`≥640px`):** Two-column `ModalDialog` (`max-w-4xl`, height `min(88dvh, 920px)`). Left `SettingsNavigation` (`sm:w-52`, grouped into **Chats and agents**, **Integrations**, **Application** with `.settings-group-label`). Right `.settings-detail` scrolls independently.
+- **Mobile (`<640px`):** Full-height sheet (`presentation="mobile-full-height"`). Starts on the full-width section list; tapping a section transitions to detail view with a back `IconButton` (`ArrowLeft`) in the top bar that restores focus to the selected section row on return.
+
+### Single page title rule
+
+**Every surface renders its page title exactly once.**
+
+- **Mobile Settings detail:** The top strip of `SettingsDialog` already renders `<h2 className="sm:hidden">{settingsSectionLabel(section)}</h2>`. The detail pane body **must not** render a second `Skills`, `Personas`, `Jobs`, or section title.
+- **Desktop Settings detail:** The shell `<header>` renders the section title (`text-base font-semibold`) once at the top of `.settings-detail`.
+- **Where `?` (`HelpBubble`) and page actions belong:** Place the section's `HelpBubble` beside the single desktop heading (or at the start of a compact page toolbar row on mobile when no duplicate title is shown), and right-align page-level actions (`Refresh`, `Add skill ▾`, `New persona`, `New job`) in that same header/toolbar row.
+- **Do:** Audit `SettingsDialog.tsx` and every child section component together whenever changing section headers.
+- **Don't:** Render an unconditional `<h2>Skills</h2>` or `<h2>Personas</h2>` inside a detail component that is already titled by the mobile sheet top bar.
+
+### Dialogs and sheets
+
+Use `ModalDialog` (`web/src/components/modals/ModalDialog.tsx`, native top-layer `<dialog>`) with an explicit `presentation` prop:
+
+| `presentation` | Desktop (`≥640px`) | Mobile (`<640px`) | Use for |
+| --- | --- | --- | --- |
+| `"centered"` (default) | Centered modal (`--corner-dialog`) | Centered modal with safe-area margins | `ConfirmDialog`, compact forms (Add skill from Git, Create skill), `KeyboardShortcutsModal` |
+| `"mobile-sheet"` | Centered modal | Bottom sheet (`--corner-sheet` top corners, flush bottom with safe-area padding) | Pickers, `JobEditor`, medium forms |
+| `"ios-sheet"` | Centered modal | Bottom sheet on iOS, centered elsewhere | Platform-adaptive sheets |
+| `"mobile-full-height"` | Centered modal (`max-w-4xl`) | Full-viewport opaque `bg-panel` sheet (`100%` width, `--workspace-height`, all four safe-area insets) | `SettingsDialog`, `DiffReviewModal`, `MemoryModal`, `FolderPickerModal`, `ImportSessionModal` |
+| `"responsive-panel"` | Right-aligned side panel (`margin-inline-end: 0`) | Bottom sheet | Inspector/drawer panels |
+
+Standard dialog anatomy:
+- **Header:** `h2` (`text-lg font-semibold text-ink`) + close `IconButton` (`icon={X}`, `label="Close …"`).
+- **Body:** `p-4 space-y-4` (scrollable `min-h-0 flex-1 overflow-y-auto` when tall).
+- **Footer:** Right-aligned `.dialog-actions` (`flex flex-wrap items-center justify-end gap-2`) with `[Cancel (secondary)] [Primary or Danger]`.
+- **Keyboard:** `Enter` submits forms; `Escape` closes (when `dismissible`); focus the first interactive field (or `Cancel` on destructive confirms) on open; return focus to the opener trigger on close.
+
+---
+
+## 3. Settings page anatomy
+
+### Heading and row hierarchy
+
+Every Settings card must follow one strict four-level typographic hierarchy on both desktop and mobile:
+
+1. **Card heading:** `<h3 className="settings-heading">` (`text-base font-semibold leading-tight text-ink`).
+2. **Sub-section group label (optional):** `text-xs font-semibold uppercase tracking-wider text-ink-muted` (or `text-xs font-medium text-ink-soft` inside a bordered sub-group) — never underlined, never larger than a row label.
+3. **Row label:** `SettingRow` `.setting-label` (`text-sm font-medium text-ink`). **A row label must never be larger than or equal in visual weight to its card heading.**
+4. **Row description / meta:** `text-xs text-ink-muted` (below the row label, `mt-0.5`).
+
+- **Do:** Wrap every label + control pair inside a card with `SettingRow` (`web/src/components/common/SettingRow.tsx`).
+- **Don't:** Mix `SettingRow` rows (`Code ligatures`, `Chat alerts`) with ad-hoc `<label className="text-xs">` or `<label className="font-medium">` rows (`Auto-save edited files`, `Scheduled jobs` items) inside the same card.
+
+### Grouped sub-sections and master switches
+
+When a card has a master toggle (e.g., `NotificationSettings`, `MobileJobPushSettings`):
+- Put the card heading, concise status line (`On · Safari on iOS`), and master `Switch` in the card header row.
+- Place dependent rows inside a `<fieldset disabled={!enabled || busy} className="divide-y divide-line disabled:opacity-50">` with uniform vertical padding (`py-2.5`) on every row.
+- Separate a secondary sub-group (such as `Chat alerts` and `Quiet hours` under `Mobile push`) with `border-t border-line pt-3` and indent child rows that depend on a nested toggle (`pl-3 border-l border-line` with `divide-y divide-line`) so parent/child ownership is unmistakable.
+
+### Reference layout for list pages
+
+The **2.18.7 Jobs** page (`web/src/components/modals/JobsSettings.tsx`, [reference capture at v2.18.7](https://github.com/pan2013e/meta-harness/blob/v2.18.7/docs/media/screenshots/v2.18.7/workbench/obsidian/28-settings-jobs.png)) is the canonical layout for Settings list pages (`Jobs`, `Personas`):
+
+1. **Top `settings-card` header:** `flex flex-wrap items-start justify-between gap-3` containing an `h3.settings-heading` that differs from the page title (`"Scheduled jobs"`, `"Global personas"`), an optional `HelpBubble` next to the `h3` (never a lone `?` row on mobile), a one-sentence description (`text-xs text-ink-muted`), and the **primary** create button (`Button variant="primary" icon={Plus}`) right-aligned (`New job`, `New persona`).
+2. **Loading state:** `<div className="settings-card"><LoadingRows label="Loading …" /></div>`.
+3. **Error state:** `<p role="alert" className="text-xs text-neg">…</p>`.
+4. **Empty state:** Keep the top `settings-card` header (with its primary create button) and render `<EmptyState icon={…} title="…" hint="One sentence." />` **without** an action button, so there is never a duplicate CTA.
+5. **Item list:** Stacked `<article>` cards (`space-y-3`, `rounded-card border border-line bg-panel p-3 sm:p-4`) below the header card:
+   - Top row: `min-w-0 flex-1` item title (`h3`, `text-sm font-medium text-ink`), wrapped metadata/description (`text-xs text-ink-soft` / `text-ink-muted`), status `Badge`, and right-aligned `Switch` (when toggleable, paired with visible `"Enabled"` or accessible label).
+   - Action row: `flex flex-wrap items-center gap-2` using uniform `Button size="sm"` and `IconButton size="sm"` (`MoreHorizontal` opening `useContextMenu` for `Edit`, `Duplicate`, `Delete`).
+
+Specific list-page conventions:
+- **Personas (`GlobalPersonas.tsx`):** Follow the 2.18.7 `JobsSettings` structure verbatim — top `settings-card` with `h3` `"Global personas"` (and `HelpBubble` beside the `h3`), one-sentence description (`"Reuse a harness, model and instructions across chats."`), and primary `New persona` button on the right; stacked persona `<article>` cards below; when empty, keep the header card and render `EmptyState` without an action.
+- **Skills (`SkillsSettings.tsx`):** Toolbar holds `HelpBubble` (`?`) + `[Refresh (ghost)]` `[Add skill ▾ (secondary)]` (menu: `From folder…` opening `FolderPickerModal` directly, `From Git…`, `Create skill…`). The **From Git** dialog has autofocused `Repository` (mono) and optional `Subpath` (mono) with `Cancel` / `Install`. The **Create skill** dialog has `Name`, auto-derived editable `Command` (`/slug`, mono), one-line `When agents should use it`, and 10-row mono `Instructions` (`technicalInput`), with `Cancel` / `Create skill`. Keep skill rows' source badges sans, built-in skills' `Enabled` switch visible, and footer path `Skills folder: <path>` + Copy path `IconButton` in `text-xs text-ink-muted`.
+
+### Harness card header anatomy
+
+Apply one responsive layout across `SettingsDialog.tsx` and `HarnessMaintenance.tsx` to **every** harness card (Codex, Claude Code, Antigravity, and custom adapters):
+- **Row 1 (identity):** `HarnessAvatar` (`size="sm"`) + harness display name (`text-sm font-semibold whitespace-nowrap`) + status `Badge` (`Available` / `Sign-in required` / `Sign-in unverified`).
+- **Row 2 (account):** Plan `Badge` (sans, omit generic `"Google Account"`) + account email (`min-w-0 truncate` with `Tooltip` showing the full address — never character-by-character wrapping) or verified-profile note (`text-xs text-ink-muted`).
+- **Actions (`Switch account…`, `Sign out`, profile switch):** Same-size `Button size="sm"` controls from one style family (`secondary` for `Switch account…`, `ghost` or danger-styled `ghost` for `Sign out` — identical `h-7` height and padding; when signed out locally, `[Sign in to separate profile (primary)] [Use default CLI profile (secondary)]`). Right-aligned beside the identity block at `≥640px`; placed on their own wrapped row (`flex flex-wrap items-center gap-2`) below the identity block under `640px`. Put `Check CLI version` as a `ghost sm` button beside the CLI version text.
+
+### Interrupted Git work dialog
+
+In `InterruptedGit.tsx` / `InterruptedGitDialog.tsx`, while any member is busy, show `Waiting for @<handle> to finish` with actions disabled (avoid long loading skeletons). **Save as branch** opens `confirm()` naming the branch before creating it.
+
+### `AdvancedSettings` and `Disclosure`
+
+- Use `AdvancedSettings` (`web/src/components/common/AdvancedSettings.tsx`) only for rarely changed expert controls (profile paths, manual quota calibration, worktree backend overrides).
+- Keep the default label `"Advanced"`, pass a computed `changed` count for the badge, and provide a `reset` handler when overrides exist.
+- **Don't:** Nest `Disclosure` / `AdvancedSettings` inside another `AdvancedSettings`, or hide the primary workflow action (like adding a skill or creating a persona) inside it.
+
+---
+
+## 4. Controls and primitives
+
+### Component inventory
+
+Always use existing shared primitives instead of raw `<button>`, `<select>`, `<input type="checkbox">`, or HTML `title=` attributes:
+
+| Pattern | Component / Helper | File |
+| --- | --- | --- |
+| Standard button | `Button` (`primary`, `secondary`, `ghost`, `danger`) | `web/src/components/common/Button.tsx` |
+| Icon-only button | `IconButton` (requires `label`) | `web/src/components/common/IconButton.tsx` |
+| Enumeration dropdown | `Select` | `web/src/components/common/FormControls.tsx` |
+| Boolean toggle | `Switch`, `Checkbox` | `web/src/components/common/FormControls.tsx` |
+| Search / filter field | `SearchInput` | `web/src/components/common/FormControls.tsx` |
+| Expandable section | `Disclosure`, `AdvancedSettings` | `FormControls.tsx`, `AdvancedSettings.tsx` |
+| Numeric value input | `NumberStepper` **(to add)** or styled `<input type="range">` | *(to add in `FormControls.tsx`)* |
+| Settings row | `SettingRow` | `web/src/components/common/SettingRow.tsx` |
+| Modal / sheet | `ModalDialog` | `web/src/components/modals/ModalDialog.tsx` |
+| Confirmation modal | `confirm()` / `ConfirmDialog` | `confirm.ts`, `ConfirmDialog.tsx` |
+| Context / dropdown menu | `useContextMenu` / `ContextMenu` | `web/src/components/common/ContextMenu.tsx` |
+| Tooltip & Help | `Tooltip`, `HelpBubble` | `Tooltip.tsx`, `HelpBubble.tsx` |
+| Status & feedback | `Badge`, `StatusDot`, `EmptyState`, `LoadingRows`, `notifyInApp` | `Badge.tsx`, `Badges.tsx`, `EmptyState.tsx`, `LoadingRows.tsx`, `inAppNotifications.ts` |
+| Technical input props | `technicalInput`, `writingAssistantOptOut` | `web/src/components/common/textInput.ts` |
+
+### Buttons and toolbars
+
+- **Variants (`Button`):**
+  - `primary`: The single main action of a view, dialog, or card (**max 1 visible per container**).
+  - `secondary` (default): Enabled alternatives (`border border-line bg-elevated text-ink`). Never dim enabled button text to `text-ink-muted`.
+  - `ghost`: Toolbar buttons, inline card links, and low-emphasis actions.
+  - `danger`: Destructive confirmations only (`ConfirmDialog` confirm button, inline confirmed delete).
+  - Avoid `variant="plain"` with legacy `.settings-button` / `.mh-btn-primary` classes in new or refactored code.
+- **Sizes (`Button`):** `sm` (`h-7`, dense cards/rows), `md` (`h-8`, default), `lg` (`h-10`, dialog footers and touch).
+- **Button rows:** `flex flex-wrap items-center gap-2`, left-aligned with the content above. If a section has a single action, put it on the right of the section header instead of creating an orphan row. Order inline actions `primary`, `secondary`, `ghost`.
+- **Long actions:** Show immediate busy state via `Button loading={…}` (`aria-busy` + spinner), a determinate progress bar when bytes are known, and a toast (`notifyInApp` / `reportInAppError`) on completion.
+- **Toolbars (`IconButton`):** Use one uniform style across an entire toolbar — all `ghost` `IconButton`s grouped by `1px bg-line` dividers (reference: `ImageViewer` `[Zoom out][35%][Zoom in][Fit] | [Copy][Download][Open in new tab] | [Close]`). Never mix boxed and plain icon buttons side by side.
+
+### Numeric inputs vs `Select`
+
+- **Concrete numbers** (agent hop limits, editor font size, timeouts, cache limits):
+  - **Do:** Use the shared `NumberStepper` **(to add)** (`−` `IconButton` + numeric `<input inputMode="numeric">` + `+` `IconButton`, enforcing `min`/`max`, paired with a `"Use app default (N)"` `Switch` or reset action where inheritance applies, and an `"Unlimited"` `Switch` where supported), or a range slider showing the live value beside the label (`Agent hop limit · 12 hops`) with `min`/`max` labels in `text-xs tabular-nums text-ink-muted` beneath the track ends.
+  - **Don't:** Use `Select` to list a range of numbers (`2, 3, 4, …, 32`), or build custom one-off `−`/`+` `<Button variant="plain">` pairs with mismatched heights.
+- **Enumerations (`Select`):** Use `Select` only for discrete named options (approval mode, harness adapter, model). Never use a raw HTML `<select>`.
+
+### Switches, menus, and confirmations
+
+- **Switch:** Always pair with visible text (`SettingRow` label, or `"Enabled"` beside the switch in list cards). Ensure `pointer-coarse:min-h-11 pointer-coarse:min-w-11` hit area on touch.
+- **Menus (`useContextMenu`):** Sentence case items; append `…` when opening a dialog or picker; never repeat a split button's main action inside its dropdown; pass `toggleOnAnchor: true` when tapping the trigger again should close the menu.
+- **Confirmations (`confirm()`):** Required for every irreversible or interrupting action (delete chat, delete archived sessions, sign out, discard recovery bundle, save interrupted work as branch, reset advanced settings).
+  - State the exact consequences, including stopped agents/turns, affected linked harness conversations, and side effects.
+  - For chat deletion, use: `"Agent checkouts, build caches and ignored files are deleted. Uncommitted edits are kept on a recovery branch."` Add the conditional line `"@x has unsaved Git work from an interrupted turn. It will be discarded."` only when it applies. Show a byte size only on the Storage panel's discard confirm for older `-upper`/`-git` bundles.
+  - Use `tone: "danger"` for destructive actions (automatically focuses `Cancel`).
+- **Tooltips (`Tooltip`) and `HelpBubble`:** Never use raw `title=`. Use `Tooltip` only for supplemental hints or full truncated values (essential values, limits, and reset times must stay visible in the layout). Use `HelpBubble` (`?`) for optional multi-sentence explanations.
+
+---
+
+## 5. Text robustness and wrapping
+
+Every container holding user data, paths, URLs, emails, or long labels must have an explicit overflow strategy and `min-w-0` on flex/grid ancestors:
+
+| Content type | Rule | Tailwind pattern |
+| --- | --- | --- |
+| Descriptions & prose | Wrap naturally; never clip horizontally | `min-w-0 break-words leading-relaxed` |
+| URLs, Git origins, file paths, long IDs | Wrap anywhere in detail views, or truncate with `Tooltip` in single-line cells | `min-w-0 [overflow-wrap:anywhere] select-text font-mono text-xs text-ink-muted` (or `break-all`) |
+| Account emails & display names | Never break mid-character; truncate with full value on hover/focus | `<Tooltip asChild text={email}><span className="block min-w-0 truncate text-xs text-ink-muted">{email}</span></Tooltip>` |
+| Label / value rows (usage, quotas, storage) | Fixed two-column grid; zero overlap at `280–420px` widths | `grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3`; label `line-clamp-2 break-words`; value `shrink-0 whitespace-nowrap tabular-nums`; secondary info (reset time) on `col-span-2 text-xs text-ink-muted` |
+
+- **Do:** Test every new card or popover with a 60-character email, a 120-character Git URL, and a 3-sentence description at both `390px` and `1280px`.
+- **Don't:** Apply `break-all` or `wrap-break-word` to an email squeezed next to buttons in a cramped flex row, or omit `min-w-0` on a flex child containing `truncate`.
+
+---
+
+## 6. Lists, scroll areas, and Sketchboard scaling
+
+### Filling available height inside sheets
+
+- **Do:** Make list-centric Settings pages (`Packages > Container tools`, `Skills`, `Jobs`, `ImportSessionModal`, `FolderPickerModal`) fill the available height of the dialog/sheet using a flex column chain (`flex h-full min-h-0 flex-col` on the page container and card, `min-h-0 flex-1 overflow-y-auto overscroll-contain` on the list).
+- **Don't:** Cap a sheet's primary list with an arbitrary fixed `max-height` such as `.package-list { max-height: min(43dvh, 24rem); }` that leaves half of the screen blank on desktop or tall phones.
+
+### Sticky footers and keyboard-accessible scroll regions
+
+- **Sticky footers:** When a popover or dialog has a sticky footer (`WorkspaceMenu`, `ModalDialog`), give the scrollable body above it `min-h-0 flex-1 overflow-y-auto overscroll-contain` plus bottom padding (`pb-4`) so the last item clears the border cleanly.
+- **Focusable scroll regions:** Any scrollable region that contains no focusable children (`PackagesSettings` list, `KeyboardShortcutsModal` list, Appearance code font `<pre>`, `WorkspaceMenu` quota list) must carry `tabIndex={0}` and an `aria-label` (or `role="region"`), with a `:focus-visible` outline.
+
+### Sketchboard zoomed-out cards
+
+Follow `web/src/components/whiteboard/overviewGeometry.ts`:
+- Below `OVERVIEW_ZOOM` (`0.7`): render a one-line title (`line-clamp-1`), status, and progress with no overlap.
+- Below `EDGE_LABEL_ZOOM` (`0.6`): hide edge labels until hover or focus.
+- Anchor arrows to the rendered overview bounds.
+
+---
+
+## 7. Mobile and iOS web-app rules
+
+### Safe areas and viewport tracking
+
+- `trackWorkspaceViewport()` (`web/src/components/common/workspaceViewport.ts`) maintains `--workspace-height` and `--workspace-top` for the visual viewport (soft keyboard open/close and rotation) and sets `data-platform` on `:root`.
+- Account for `env(safe-area-inset-top)`, `env(safe-area-inset-right)`, `env(safe-area-inset-bottom)`, and `env(safe-area-inset-left)` on `.app-frame`, full-height sheets, bottom sheets, toast stacks, and popovers.
+
+### iOS Home Screen web-app status bar and top bar
+
+When installed via Safari **Add to Home Screen** (`display-mode: standalone` / `viewport-fit=cover`):
+- **Single continuous opaque surface:** The iOS status-bar safe-area strip and `.workspace-header` must form **one unbroken, opaque surface** painted with `--mh-panel` (`bg-panel`) from `y = 0` down to the header's bottom `border-line`, matching `SettingsDialog` (`presentation="mobile-full-height"`).
+- **No seam, no blur, full contrast:** There must be no darker status-bar band, no visible seam above the header, no translucency or blur over the status strip or header, and full-contrast header icons and text across all four themes (including Paper Daylight `#ffffff`).
+- **Status-bar style meta per theme:** Set `<meta name="apple-mobile-web-app-status-bar-style">` to `"black-translucent"` for dark themes (`obsidian`, `tokyo-night`, `catppuccin`) and `"default"` for Paper Daylight (`daylight`, and `system` when light), because `black-translucent` always draws white status-bar text (invisible on Daylight's `#ffffff` panel). Set it in the `<head>` startup script and update it in `applyThemeToDom`.
+- **Overlays match the top surface:** The mobile sidebar drawer, its backdrop, and full-height sheets must preserve an opaque safe-area top so dimmed backdrops or scrolled chat rows never bleed into the status bar.
+
+### Touch targets, gestures, and motion
+
+- **Touch targets:** Every interactive element under `@media (pointer: coarse)` must be at least **`44×44px`** (`pointer-coarse:min-h-11 pointer-coarse:min-w-11`). Desktop minimum is `24px` (`h-7` / `h-8`). Audit compact controls (switches, filter chips, Sketchboard toolbar buttons, composer icons, header buttons, close icons).
+- **Prevent iOS auto-zoom:** Keep `font-size: 16px` on `<input>`, `<textarea>`, and `[contenteditable="true"]` under `@media (pointer: coarse)`.
+- **Native chat selection:** Never block text selection in chat messages. Open action sheets from explicit buttons or long-press on non-text chrome only.
+- **One overflow button per header:** Never render two `…` (`MoreHorizontal`) buttons or two identical icons next to each other. On mobile, fold **Open tabs** into the single `Workspace actions` (`…`) sheet instead of adding a second tab-overflow button.
+- **Reduced motion:** Gate every transition, active button press scale (`scale: .97`), spinner, pulse, and sheet/drawer/popover entrance animation behind `motion-safe:` or `@media (prefers-reduced-motion: no-preference)`.
+
+---
+
+## 8. Workspace header and menus
+
+Keep global, session-level, and mobile actions in their designated homes so headers stay uncluttered at `390px` and `1280px`:
+
+| Surface | Belongs here | Does NOT belong here |
+| --- | --- | --- |
+| **Workspace header — Desktop (`≥640px`)** (`WorkspaceTabs.tsx`) | Sidebar toggle (when collapsed); horizontally scrolling open tab strip + overflow menu when tabs exceed width; contextual session tools (`OrchestratorPicker`, Saved versions, Diff review `+N -M`, Shell, Memory, Sketchboard, Quiet toggle, Chat actions `…` → `Since you were away`, Side chats, Return to chat / Split / Refresh preview on non-chat tabs); Settings icon only when sidebar is collapsed | Global **Inbox** button (moved to `Usage and settings` in 2.19.0); account/quota readout; duplicate overflow menus |
+| **Desktop `Usage and settings` menu** (`WorkspaceMenu.tsx`, sidebar footer) | Scrollable **Subscription usage** list (per-harness name + plan `Badge` sans, optional muted email, `QuotaMeter` rows, min-width `18rem`); sticky footer with **Inbox** (with unread count badge; menu trigger shows an unread dot when unread > 0; preserves keyboard shortcut), **Settings**, and **Log out** (remote only) | `"Google Account"` fake plan badge; session-specific git/shell tools |
+| **Workspace header — Mobile (`<640px`)** (`WorkspaceTabs.tsx`) | Sidebar drawer toggle; active tab strip; contextual Return to chat / Refresh preview (when on non-chat tab); **one** `Workspace actions` (`…`) trigger with an indicator dot for unread Inbox items, pending diffs, or updates | Standalone Inbox button; second `…` button for tabs; desktop inline tool buttons |
+| **Mobile `…` (`Workspace actions`) sheet** (`WorkspaceTabs.tsx`) | Compact mobile quotas; **Inbox** (with unread count); `Since you were away`; `Quiet` switch; `OrchestratorPicker`; Saved versions; Diff review; Shell; Memory; Sketchboard; Side chats; **Open tabs** section; Update available; Settings | Duplicate actions already visible on the header strip |
+
+---
+
+## 9. Copy and formatting
+
+- **Sentence case everywhere:** Buttons, headings, menu items, form labels, badges, dialog titles, and status text (`Install from Git`, `Create skill`, `Permission required`, `Import harness session…`, `Not installed`, `Caches and orphan directories`). Reserve `uppercase tracking-wider` strictly for `.settings-group-label` in `SettingsNavigation`.
+- **Ellipsis character:** Always use the single Unicode character `…` (`U+2026`), never three ASCII dots `...`. Append `…` to buttons and menu items that open a dialog, picker, or further prompt (`Switch account…`, `From folder…`, `Import harness session…`).
+- **Monospace discipline:** Apply `font-mono` only to code, file paths, CLI commands, IDs, slugs, `/skill` commands, `@handle` tokens in technical contexts, and diff stats. Never use `font-mono` for plan names, status badges, model display names, percentages, plain fallback text (`No workspace path`), or prose.
+- **Numerals and units:** Use `tabular-nums` for percentages, counters, durations, and storage totals. Format all file and storage sizes in binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB` via `formatBytes`) — never mix `MB`/`GB` with `MiB`/`GiB`.
+- **Action and confirm copy:** Be direct and state side effects plainly (`Waiting for @codex to finish`, `Agent checkouts, build caches and ignored files are deleted. Uncommitted edits are kept on a recovery branch.`).
+
+---
+
+## 10. Mandatory UI change checklist
+
+Complete every step below before handing off **any** frontend change. Inside a writable Docker executor, prefix test and capture commands with `bash scripts/test-in-executor.sh --`.
+
+### A. Scope and sibling audit
+
+- [ ] List every screen, modal, popover, and breakpoint affected by the change.
+- [ ] **Check all sibling screens that share the pattern.** A fix to one Settings page (e.g., header deduplication on `Skills`, row hierarchy on `Code editor`, numeric stepper on `DraftSessionSettings`, card header on `Codex`) must be audited and applied across every sibling page (`Personas`, `Jobs`, `Mobile push`, `SessionBehaviorSettings`, `Claude`, `Antigravity`, custom harnesses, etc.).
+
+### B. State matrix
+
+Verify every touched surface in all applicable states:
+- [ ] **Default / populated** (typical content)
+- [ ] **Empty** (`EmptyState` without duplicate CTAs; on list pages with a top header card, `EmptyState` renders without an action button)
+- [ ] **Loading** (`LoadingRows` or `Button loading`)
+- [ ] **Error** (`role="alert"` inline message or toast)
+- [ ] **Long text** (long titles, 3-sentence descriptions, 60-char emails, 120-char Git URLs / paths)
+- [ ] **Many items** (scrolling fills available sheet height, sticky footer never clips last row)
+- [ ] **Disabled / busy** (controls disabled cleanly with `aria-busy`)
+- [ ] **Keyboard & focus** (`Tab` order, `:focus-visible` rings, `Escape` closes and returns focus, scroll regions reachable)
+
+### C. Forbidden patterns (automatic review rejection)
+
+- [ ] No raw `<button>`, `<select>`, `<input type="checkbox">`, or HTML `title=` where a shared primitive exists.
+- [ ] No duplicate page titles (especially mobile Settings sheet top bar + detail body).
+- [ ] No `Select` containing concrete numbers (use `NumberStepper` **(to add)** or range slider).
+- [ ] No row label larger than or equal in visual prominence to its card heading.
+- [ ] No horizontal text clipping or character-by-character wrapping of emails/names.
+- [ ] No fixed `max-height` cap on a sheet's main list when the list should fill available height.
+- [ ] No touch targets under `44×44px` on coarse pointers, and no two identical icons / overflow menus side by side.
+- [ ] No iOS status-bar seam, translucency, or blur over the workspace top bar.
+- [ ] No arbitrary px font sizes, hardcoded hex/white colors, Title Case labels, or `...` ASCII ellipses.
+
+### D. Verification and screenshot review commands
+
+1. **Web typecheck, unit tests, and production build:**
+   ```bash
+   npm --prefix web run typecheck
+   npm --prefix web run test
+   npm --prefix web run build
+   ```
+2. **Playwright E2E tests** (build web assets and `mh-test-fixture` first; use targeted `--project` / `--grep` during iteration):
+   ```bash
+   npm --prefix web run test:e2e -- --project desktop-chromium --project ios-webkit
+   ```
+3. **Before/after screenshot capture** using the offline fixture across all four themes (`obsidian`, `tokyo-night`, `catppuccin`, `daylight`):
+   ```bash
+   node scripts/capture-ui-screenshots.mjs --build --theme all --browser webkit --safe-area-top 47 --out ui-review
+   ```
+   - `390×844` mobile captures are on by default; **never pass `--no-mobile`** for UI changes.
+   - `--safe-area-top <px>` (`0–100` px, e.g. `47` for iPhone standalone mode) simulates the top safe-area inset on `390×844` captures so status-bar/header crops are reproducible.
+   - Capture every touched screen (plus long-text and empty states) at **`1280×800` desktop** and **`390×844` WebKit iPhone** (`--browser webkit` or Playwright `ios-webkit` project).
+   - For header/top-bar or sheet changes, add `--header-comparison` (with `--safe-area-top 47`) to capture the **top 120px** of the iPhone workspace and Settings sheet side by side in all four themes and verify one continuous opaque `--mh-panel` surface with zero seam or blur.
+4. **Compare against the previous gallery:** Open the captured PNGs and compare side by side against the previous reviewed gallery under `docs/media/screenshots/` (or the prior release tag in Git history). Every handoff maps each user comment to before/after crops of the affected screens. Do not mark a checklist item complete without visually inspecting the rendered images.
+5. **Release gallery validation** (before tagging a release):
+   ```bash
+   node scripts/check-ui-gallery.mjs vMAJOR.MINOR.PATCH
+   ```
+
+---
+
+## Appendix: Anti-patterns seen in history
+
+Every rule in this document responds to a regression verified in Git history (`git log -S`):
+
+| Introduced in | Regression / Incident | Root cause | Guardrail in this doc |
+| --- | --- | --- | --- |
+| `a312668` | iOS Home Screen status-bar seam and top-bar blur/haze | `apple-mobile-web-app-status-bar-style="black"` kept the Home Screen status bar outside the document, so `.app-frame::before` could not paint it, and the Settings sheet applied a different tint. Fixed in 2.19.0: `black-translucent` for dark themes and `default` for Daylight, with the app frame painting `--mh-panel` under the inset. | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
+| `a312668` | Half-empty `Packages > Container tools` sheet | `.package-list { max-height: min(43dvh, 24rem); }` artificially capped the list instead of flexing to fill the sheet | [§6 Lists and scroll areas](#6-lists-scroll-areas-and-sketchboard-scaling) |
+| `4fa01d2` | Double `"Skills"` and `"Personas"` titles on mobile | `SettingsDialog` added a `sm:hidden` section title (`settingsSectionLabel(section)`) in the mobile top bar while `SkillsSettings` and `GlobalPersonas` kept rendering unconditional `<h2>` headers | [§2 Single page title rule](#single-page-title-rule) |
+| `a5a0424`, `4fa01d2`, `80da528` | Mixed text sizes in `Code editor` and `Mobile push` | `Code editor` (`a5a0424`) and `MobileJobPushSettings` (`4fa01d2`) used raw `<label>` rows; `80da528` added `.settings-detail .setting-label { font-size: var(--text-base); }`, inflating `SettingRow` labels on mobile to match card headings while sibling raw labels stayed smaller | [§1 Type scale](#type-scale-and-fonts), [§3 Settings page anatomy](#3-settings-page-anatomy) |
+| `d57c38d` | Truncated Git source URLs in `Skills` | `SkillsSettings` rendered `skill.origin` inside `truncate` without line wrapping | [§5 Text robustness](#5-text-robustness-and-wrapping) |
+| `80da528` | Character-by-character email wrapping and mismatched action buttons in Harness cards | `SettingsDialog` applied `wrap-break-word` to `probe.profile_email` and `HarnessMaintenance` paired bordered `secondary` `Switch account…` with plain `ghost` `Sign out` inside one flex row | [§3 Harness card header](#harness-card-header-anatomy), [§4 Buttons](#buttons-and-toolbars), [§5 Text robustness](#5-text-robustness-and-wrapping) |
+| `d7d9461` | Numeric `Select` dropdown (`2…32`) for `Agent hop limit` in `DraftSessionSettings` | `DraftSessionSettings` (`draft-hops`) used `Select` for concrete numbers instead of a stepper or slider | [§4 Numeric inputs vs Select](#numeric-inputs-vs-select) |
+| `80da528` | Overcrowded composer (`Build/Ask/Plan/Review`, `Guidance`, `Workflow`) and `Inbox` crowding the workspace header | Added task-mode/workflow controls to `.composer-toolbar` and placed `<Inbox />` directly in `.workspace-header` instead of `Usage and settings` / mobile `…` | [§2 Chat and composer](#chat-and-composer), [§8 Workspace header and menus](#8-workspace-header-and-menus) |
+| `acae25e` | Daylight warning text failed WCAG AA contrast (4.42:1) | Daylight `--mh-warn` was `#b45309` on `--mh-warn-soft` (fixed in `662c5ad` to `#92400e`) | [§1 Color tokens](#color-tokens-and-themes) |
+| `9645f49` | Hardcoded `color: white` on bright dark-theme primary buttons | `.sign-in-primary` hardcoded `color: white` instead of `var(--mh-on-brand)` (fixed in `84a3d2a`) | [§1 Color tokens](#color-tokens-and-themes) |
+| `4fa01d2` | Touch text selection blocked on chat messages | `LongPressArea` (`.touch-context-row` with `user-select: none; -webkit-touch-callout: none`) wrapped message text in `MessageRow.tsx` (fixed in `662c5ad`) | [§2 Chat and composer](#chat-and-composer), [§7 Touch targets](#touch-targets-gestures-and-motion) |

@@ -14,9 +14,16 @@ The owner authorized merging PR #32 and publishing v1.4.0 on December 7, 2026. C
 
 The owner authorized merging PR #33 and publishing v1.5.0 on December 8, 2026, subject to passing verification. Candidate checks cover the read-only command allowlist and workspace file operations. Live provider timing and clean-machine upgrades remain unverified. [Candidate checks](https://github.com/pan2013e/meta-harness/pull/33/checks)
 
+## Version 2.19.0
+
+The release candidate includes the eleven reviewed UI fixes and a new [offline gallery](media/screenshots/v2.19.0/README.md) for all four themes. Local executor verification, the Rust workspace suite, and the Chromium and iPhone WebKit cases passed. The final Inbox and base-update revisions also passed focused tests on both engines.
+
+- [ ] Verify the status bar on a physical iPhone from the installed Home Screen app in a dark theme and Daylight.
+- [ ] Verify live account sign-in and run a clean-machine package upgrade and a deployment soak.
+
 ## Version 2.18.7
 
-The owner requested publication on December 12, 2026. [PR #99](https://github.com/pan2013e/meta-harness/pull/99) was merged as `80da528` with the same application tree as the candidate that passed [Ubuntu, Windows, and macOS CI](https://github.com/pan2013e/meta-harness/actions/runs/49075335769). The Linux executor verification and offline desktop and mobile gallery passed. [Packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/49078523490) · [Offline gallery](media/screenshots/v2.18.7/README.md)
+The owner requested publication on December 12, 2026. [PR #99](https://github.com/pan2013e/meta-harness/pull/99) was merged as `80da528` with the same application tree as the candidate that passed [Ubuntu, Windows, and macOS CI](https://github.com/pan2013e/meta-harness/actions/runs/49075335769). The Linux executor verification and offline desktop and mobile gallery passed. [Packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/49078523490) · [Offline gallery](https://github.com/pan2013e/meta-harness/blob/v2.18.7/docs/media/screenshots/v2.18.7/README.md)
 
 - [ ] Run background commands in signed-in Claude Code and Antigravity. Check when the ACP prompt returns relative to command and subagent completion. A harness that reports no background activity has up to two seconds after its reply to send the first qualifying update.
 - [ ] Receive a notification on a locked iPhone and tap it to open the chat.

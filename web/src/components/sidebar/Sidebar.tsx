@@ -1,3 +1,4 @@
+import { TriangleAlert } from "lucide-react";
 import { openSessionVersions } from "../../sessionVersionActions";
 import { Bookmark, History } from "lucide-react";
 import { Badge } from "../common/Badge";
@@ -161,10 +162,32 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
     return () => window.removeEventListener("keydown", onEscape);
   }, [drawer, onClose, contextMenu, projDropdownOpen]);
 
-  const confirmDelete = async ({ id, title }: Session) => {
+  const confirmDelete = async ({ id, title, isolation_mode }: Session) => {
+    const hasWorktrees = isolation_mode === "worktree_per_member";
+    let interrupted = "";
+    if (hasWorktrees) {
+      try {
+        const stages = await api.interruptedGit(id);
+        if (stages.length) {
+          const members = [...new Set(stages.flatMap(stage => stage.member ? [`@${stage.member}`] : []))];
+          interrupted = members.length
+            ? `Unsaved Git work from an interrupted turn (${members.join(", ")}) will be discarded.`
+            : "Unsaved Git work from an interrupted turn will be discarded.";
+        }
+      } catch {
+        interrupted = "Any unsaved Git work from interrupted turns will be discarded.";
+      }
+    }
     const approved = await confirm({
       title: "Delete session?",
-      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses. Any named versions in this session will be lost. Chats created from those versions are independent.`,
+      body: <div className="space-y-2">
+        <p>This deletes “{title}”, its worktrees, and linked conversations in supported harnesses. Named versions in this session will be lost. Chats created from those versions are independent.</p>
+        {hasWorktrees && <p className="text-xs text-ink-muted">Agent checkouts, build caches and ignored files are deleted. Uncommitted checkout edits are kept on a recovery branch.</p>}
+        {interrupted && <p className="flex items-start gap-2 text-sm text-ink">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
+          <span>{interrupted}</span>
+        </p>}
+      </div>,
       confirmLabel: "Delete session",
       tone: "danger",
     });
@@ -589,7 +612,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       </div>
 
       </div>}
-      <WorkspaceMenu />
+      <WorkspaceMenu onNavigate={onNavigate} />
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}
@@ -634,7 +657,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
               : { label: "Archive", icon: Archive, tone: "muted", action: () => runSessionAction(archiveSession(contextTarget.id, true)) },
             {
               label: "Delete", icon: Trash2, tone: "danger",
-              action: () => void confirmDelete(contextTarget),
+              action: () => { onNavigate?.(); void confirmDelete(contextTarget); },
             },
           ]}
         />

@@ -18,6 +18,8 @@ pub enum SwitchError {
     CycleDetected(Vec<String>),
     #[error("hop limit reached for chain {chain_id} ({hops_used} hops)")]
     HopLimitReached { chain_id: String, hops_used: u32 },
+    #[error("Wait for {0} to become available before updating from base.")]
+    BaseCheckoutBusy(String),
     #[error("operation timed out: {0}")]
     Timeout(String),
     #[error("operation cancelled")]

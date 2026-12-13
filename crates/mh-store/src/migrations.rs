@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 54;
+pub const LATEST_SCHEMA_VERSION: i64 = 56;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1042,6 +1042,26 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 55 && latest_version >= 55 {
+        // Retire composer workflows while preserving their saved steps and guidance.
+        conn.execute_batch(
+            "BEGIN;
+             UPDATE sketchboard_plan_runs SET active = 0 WHERE active = 1 AND board_id IS NULL;
+             INSERT INTO schema_migrations(version) VALUES (55);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 56 && latest_version >= 56 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE default_session_hops (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                value INTEGER NOT NULL CHECK (value BETWEEN 2 AND 32)
+             );
+             INSERT INTO schema_migrations(version) VALUES (56);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1050,6 +1070,28 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn retired_composer_workflows_keep_saved_state_and_release_the_active_slot() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_migrations_through(&conn, 54).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Chat',1,2);
+             INSERT INTO sketchboard_plan_runs (id,session_id,board_id,active,state_json)
+             VALUES ('workflow','s',NULL,1,'{\"workflow\":{}}');",
+        )
+        .unwrap();
+        apply_migrations(&conn).unwrap();
+        let (active, saved): (bool, String) = conn
+            .query_row(
+                "SELECT active, state_json FROM sketchboard_plan_runs WHERE id = 'workflow'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(!active);
+        assert_eq!(saved, r#"{"workflow":{}}"#);
+    }
 
     #[test]
     fn v43_session_upgrade_keeps_persona_and_resume_state_separate_from_direct_choices() {

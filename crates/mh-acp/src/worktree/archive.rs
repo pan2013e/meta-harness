@@ -15,6 +15,7 @@ use super::{
 pub enum CleanupIntent<'a> {
     Archive(&'a str),
     Delete,
+    DeleteChat,
 }
 
 pub async fn cleanup_session_checkouts(
@@ -133,13 +134,15 @@ async fn cleanup_local(
             } else if let Some(location) = preserve_git_state(&verified, session).await? {
                 locations.push(location);
             }
-            if (!verified.is_managed_head() || matches!(intent, CleanupIntent::Delete))
+            if !matches!(intent, CleanupIntent::DeleteChat)
+                && (!verified.is_managed_head() || matches!(intent, CleanupIntent::Delete))
                 && let Some(location) = preserve_ignored(&verified, data_dir, session).await?
             {
                 locations.push(location);
             }
-            if virtual_worktrees::workspace(&path)
-                .is_some_and(|view| !view.dirty_paths().is_empty())
+            if !matches!(intent, CleanupIntent::DeleteChat)
+                && virtual_worktrees::workspace(&path)
+                    .is_some_and(|view| !view.dirty_paths().is_empty())
             {
                 locations.push(preserve_upper(&path, data_dir, session, verified.head()).await?);
             }
@@ -158,22 +161,25 @@ async fn cleanup_local(
                     path.display()
                 )));
             }
-            for stage in stages {
-                let saved = worker_git::preserve_stage(stage, &verified, data_dir, session).await?;
-                locations.push(format!(
-                    "Preserved interrupted Git work at {}.",
-                    saved.display()
-                ));
+            if !matches!(intent, CleanupIntent::DeleteChat) {
+                for stage in stages {
+                    let saved =
+                        worker_git::preserve_stage(stage, &verified, data_dir, session).await?;
+                    locations.push(format!(
+                        "Preserved interrupted Git work at {}.",
+                        saved.display()
+                    ));
+                }
             }
             for stage in stages {
-                worker_git::remove_exported_stage(stage, &verified)?;
+                worker_git::remove_retained_stage(stage, &verified)?;
             }
             virtual_worktrees::unmount(path).await?;
             let path_arg = dunce::simplified(path).to_string_lossy();
             git_change(repo, &["worktree", "remove", "--force", &path_arg]).await?;
             virtual_worktrees::discard_new_backing(path).await?;
         }
-        if only.is_none() && matches!(intent, CleanupIntent::Delete) {
+        if only.is_none() && !matches!(intent, CleanupIntent::Archive(_)) {
             worker_git::remove_session_handoff_refs(repo, session).await?;
         }
         if only.is_none()
@@ -706,14 +712,14 @@ mod tests {
     use std::fs;
 
     #[tokio::test]
-    async fn deleting_a_native_checkout_reclaims_build_outputs_and_keeps_other_ignored_files() {
+    async fn deleting_a_chat_preserves_tracked_changes_and_discards_ignored_files() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(fixture.path()).unwrap().join("target");
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let project = root.join("project");
         let data = root.join("data");
         fs::create_dir_all(&project).unwrap();
-        fs::write(project.join(".gitignore"), "target/\n.env\n").unwrap();
-        fs::write(project.join("Cargo.lock"), "# Fixture lockfile\n").unwrap();
+        fs::write(project.join(".gitignore"), "target/\nnotes.ignored\n").unwrap();
+        fs::write(project.join("file.txt"), "tracked base").unwrap();
         init_git_repo(&project).await.unwrap();
         let checkout =
             crate::worktree::create_session_integration_worktree(&project, "delete-cache")
@@ -721,30 +727,28 @@ mod tests {
                 .unwrap();
         fs::create_dir(checkout.path.join("target")).unwrap();
         fs::write(checkout.path.join("target/fixture"), "transient output").unwrap();
-        fs::write(checkout.path.join(".env"), "private data").unwrap();
-        cleanup_session_checkouts(&project, "delete-cache", &data, CleanupIntent::Delete)
+        fs::write(checkout.path.join("notes.ignored"), "ignored data").unwrap();
+        fs::write(checkout.path.join("file.txt"), "tracked edit").unwrap();
+        cleanup_session_checkouts(&project, "delete-cache", &data, CleanupIntent::DeleteChat)
             .await
             .unwrap();
         assert!(!checkout.path.exists());
-        let backup = fs::read_dir(data.join("workspace-recovery"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let manifest = fs::read_to_string(backup.join("recovery.json")).unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-        let paths: Vec<_> = manifest["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|file| Path::new(file["path"].as_str().unwrap()))
-            .collect();
-        assert!(paths.contains(&Path::new(".env")));
-        assert!(!paths.iter().any(|path| path.starts_with("target")));
+        assert!(!data.join("workspace-recovery").exists());
+        let saved = git_value(
+            &project,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/mh-recovered/delete-cache/",
+            ],
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            fs::read_to_string(backup.join("0")).unwrap(),
-            "private data"
+            git_value(&project, &["show", &format!("{saved}:file.txt")])
+                .await
+                .unwrap(),
+            "tracked edit"
         );
     }
 
@@ -999,7 +1003,7 @@ mod tests {
             (
                 "virtual-switched",
                 vec!["switch", "-c", "virtual-temporary"],
-                CleanupIntent::Delete,
+                CleanupIntent::DeleteChat,
             ),
         ] {
             let checkout =
@@ -1010,11 +1014,17 @@ mod tests {
             let view = virtual_worktrees::workspace(&checkout.path).unwrap();
             let file = mh_vfs::RelPath::try_from("file.txt".to_owned()).unwrap();
             view.replace_file(&file, b"virtual draft").await.unwrap();
+            let bundles = data.join("workspace-recovery");
+            let count_bundles = || fs::read_dir(&bundles).map_or(0, |entries| entries.count());
+            let before = count_bundles();
             let warnings = cleanup_session_checkouts(&repo, session, &data, intent)
                 .await
                 .unwrap();
             assert!(!warnings.is_empty());
             assert!(!checkout.path.exists());
+            if matches!(intent, CleanupIntent::DeleteChat) {
+                assert_eq!(count_bundles(), before);
+            }
             let prefix = format!("refs/heads/mh-recovered/{session}/");
             let saved = git_value(&repo, &["for-each-ref", "--format=%(refname)", &prefix])
                 .await

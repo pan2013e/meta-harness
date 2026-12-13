@@ -12,6 +12,7 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
 import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
+import { Inbox } from "./components/common/Inbox";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const QuickOpen = lazy(() => import("./components/modals/QuickOpen").then(({ QuickOpen }) => ({ default: QuickOpen })));
@@ -305,7 +306,7 @@ function AppContent() {
       }} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-sm focus:bg-panel focus:px-3 focus:py-2">
         Skip to main content
       </a>
-      <div className="relative isolate flex min-h-0 flex-1">
+      <div className="relative isolate flex min-h-0 flex-1 bg-app">
         {docked && <Sidebar onOpenInterruptedGit={setInterruptedGit} />}
         {drawerVisible && (
           <>
@@ -321,6 +322,7 @@ function AppContent() {
         </div>
       </div>
 
+      <Inbox />
       <Suspense fallback={null}>
         {interruptedGit && <InterruptedGitDialog session={interruptedGit.id} archived={interruptedGit.archived} onClose={() => setInterruptedGit(null)} />}
         {importOpen && <ImportSessionModal onClose={() => useAppStore.getState().setImportModalOpen(false)} />}

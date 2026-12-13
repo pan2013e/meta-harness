@@ -82,7 +82,7 @@ test("places the persona action and shows the current hop limit", async ({ page,
   await settings.getByRole("button", { name: "Personas", exact: true }).click();
   const personas = settings.getByRole("region", { name: "Personas" });
   await expect(personas.getByRole("heading", { name: "No personas yet" })).toBeVisible();
-  await expect(personas.locator("header").getByRole("button", { name: "New persona" })).toHaveCount(0);
+  await expect(personas.locator("header").getByRole("button", { name: "New persona" })).toBeVisible();
   await personas.getByRole("button", { name: "New persona" }).click();
   await personas.getByRole("textbox", { name: "Handle" }).fill("reviewer");
   await personas.getByRole("textbox", { name: "Display name" }).fill("Reviewer");
@@ -93,11 +93,12 @@ test("places the persona action and shows the current hop limit", async ({ page,
   await settings.getByRole("button", { name: "Session", exact: true }).click();
   if (!hasTouch) await expect(settings.getByRole("button", { name: "Session", exact: true })).toHaveAttribute("aria-current", "page");
   await settings.getByRole("button", { name: /^Advanced(?: \d+ changed)?$/ }).first().click();
-  const slider = settings.getByRole("slider", { name: "Agent hop limit" });
-  await expect(slider).toHaveAttribute("aria-valuetext", "12 hops");
-  await slider.press("ArrowRight");
-  await expect(slider).toHaveAttribute("aria-valuetext", "13 hops");
-  await expect(settings.getByText("· 13 hops", { exact: true })).toBeVisible();
+  const stepper = settings.getByRole("spinbutton", { name: "Agent hop limit", exact: true });
+  await expect(stepper).toHaveAttribute("aria-valuetext", "12 hops");
+  await stepper.press("ArrowUp");
+  await expect(stepper).toHaveAttribute("aria-valuetext", "13 hops");
+  await settings.getByRole("button", { name: "Use app default (12)" }).click();
+  await expect(stepper).toHaveValue("12");
 });
 
 test("names the inherited model and shows a readable permission heading", async ({ page, workspace, hasTouch, request }) => {
@@ -144,7 +145,8 @@ test("keeps quota resets and profile controls readable", async ({ page, workspac
   await expect(menu.getByText("92% left")).toBeVisible();
   await expect(menu.getByText("Resets soon")).toBeVisible();
   await expect(menu.getByText("Google Account")).toHaveCount(0);
-  await expect(menu.getByRole("button", { name: "Settings", exact: true })).not.toBeFocused();
+  const inbox = menu.getByRole("button", { name: "Inbox", exact: true });
+  await expect(inbox).not.toBeFocused();
   const remaining = await menu.getByText("92% left").boundingBox();
   const reset = await menu.getByText("Resets soon").boundingBox();
   expect(reset?.y).toBeGreaterThan(remaining?.y ?? -1);
@@ -154,8 +156,11 @@ test("keeps quota resets and profile controls readable", async ({ page, workspac
   await expect(menu).toBeHidden();
   await expect(usage).toBeFocused();
   await usage.press("Enter");
-  await expect(menu.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
-  await menu.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(inbox).toBeFocused();
+  await page.keyboard.press("Tab");
+  const settingsButton = menu.getByRole("button", { name: "Settings", exact: true });
+  await expect(settingsButton).toBeFocused();
+  await settingsButton.press("Enter");
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Harnesses & models", exact: true }).click();
   const profile = settings.locator("section").filter({ has: page.getByRole("heading", { name: "Codex", exact: true }) }).first();

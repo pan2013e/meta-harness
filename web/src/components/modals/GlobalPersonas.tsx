@@ -1,5 +1,6 @@
 import { technicalInput } from "../common/textInput";
 import { AdvancedSettings } from "../common/AdvancedSettings";
+import { IconButton } from "../common/IconButton";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { confirm } from "../common/confirm";
@@ -15,8 +16,6 @@ import { PersonaModelFields } from "./PersonaModelFields";
 import { AccessScopeBadges, AccessScopeFields, normalizeAccessScope } from "../common/AccessScopeFields";
 import { Select } from "../common/FormControls";
 import { HelpBubble } from "../common/HelpBubble";
-
-const actionClass = "settings-button";
 
 export function GlobalPersonas() {
   const {
@@ -36,7 +35,6 @@ export function GlobalPersonas() {
   })));
   const [editor, setEditor] = useState<{ persona: GlobalPersona; creating: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
-  const headingId = useId();
   const harnessId = useId();
   const adapterIds = Object.keys(adapters);
 
@@ -90,18 +88,18 @@ export function GlobalPersonas() {
   };
 
   return (
-    <section aria-labelledby={headingId} className="space-y-4 text-xs">
-      <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-1"><h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink">
-            Personas
-          </h2>
-          <HelpBubble topic="Global personas">
-            New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
-          </HelpBubble></div>
+    <section aria-label="Personas" className="space-y-6 text-sm">
+      <header className="settings-card flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-1">
+            <h3 className="settings-heading">Global personas</h3>
+            <HelpBubble topic="Global personas">
+              New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
+            </HelpBubble>
+          </div>
+          <p className="text-xs text-ink-muted">Reuse a harness, model and instructions across chats.</p>
         </div>
-        {globalPersonas.length > 0 && <Button icon={Plus}
-          disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>}
+        <Button variant="primary" icon={Plus} disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>
       </header>
       {editor && (
         <form className="settings-card space-y-3"
@@ -147,9 +145,9 @@ export function GlobalPersonas() {
           <AccessScopeFields value={editor.persona} onChange={updateEditor} disabled={saving} />
           </AdvancedSettings>
           <div className="flex justify-end gap-2 pt-1">
-            <button type="button" className={actionClass} onClick={() => setEditor(null)} disabled={saving}>Cancel</button>
-            <button type="submit" className="mh-btn-primary"
-              disabled={saving || !editor.persona.handle.trim()}>Save persona</button>
+            <Button onClick={() => setEditor(null)} disabled={saving}>Cancel</Button>
+            <Button type="submit" variant="primary"
+              disabled={saving || !editor.persona.handle.trim()}>Save persona</Button>
           </div>
         </form>
       )}
@@ -157,26 +155,25 @@ export function GlobalPersonas() {
         const ready = probes.some((probe) => probe.adapter_id === persona.adapter_id && chatAdapterAvailable(probe, remoteAccess));
         const inSession = members.some((member) => member.handle.toLowerCase() === persona.handle);
         return (
-          <article key={persona.handle} className="settings-card space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <article key={persona.handle} className="min-w-0 space-y-3 rounded-card border border-line bg-panel p-3 sm:p-4">
+            <div className="space-y-1">
               <div className="min-w-0">
-                <h3 className="break-words font-medium text-ink">{persona.display_name}</h3>
-                <p className="break-words text-ink-muted">@{persona.handle} · {adapters[persona.adapter_id]?.display_name ?? persona.adapter_id}</p>
+                <h3 className="text-sm font-medium text-ink [overflow-wrap:anywhere]">{persona.display_name}</h3>
+                <p className="text-xs text-ink-muted [overflow-wrap:anywhere]">@{persona.handle} · {adapters[persona.adapter_id]?.display_name ?? persona.adapter_id}</p>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
                 {activeSession && !activeSession.archived_at && (
-                  <button type="button" className={actionClass} disabled={saving || inSession || !ready}
+                  <Button size="sm" disabled={saving || inSession || !ready}
                     onClick={() => addToSession(persona)}>
                     {inSession ? "In session" : ready ? "Add to session" : "Harness unavailable"}
-                  </button>
+                  </Button>
                 )}
-                <button type="button" aria-label={"Edit global persona @" + persona.handle} disabled={saving}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
-                  onClick={() => setEditor({ persona, creating: false })}>
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" aria-label={"Delete global persona @" + persona.handle} disabled={saving}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg"
+                <IconButton icon={Pencil} size="sm" label={"Edit global persona @" + persona.handle} disabled={saving}
+                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                  onClick={() => setEditor({ persona, creating: false })} />
+                <IconButton icon={Trash2} size="sm" label={"Delete global persona @" + persona.handle} disabled={saving}
+                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   onClick={() => void run(async () => {
                     if (!await confirm({
                       title: `Delete global persona @${persona.handle}?`,
@@ -186,21 +183,17 @@ export function GlobalPersonas() {
                     })) return;
                     await deleteGlobalPersona(persona.handle);
                     if (editor?.persona.handle === persona.handle) setEditor(null);
-                  })}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+                  })} />
             </div>
             {(persona.active_model || persona.active_effort) && (
-              <p className="break-words text-ink-soft">{[persona.active_model && modelDisplayName(persona.active_model, adapterCatalogs[persona.adapter_id]), persona.active_effort].filter(Boolean).join(" · ")}</p>
+              <p className="text-xs text-ink-soft [overflow-wrap:anywhere]">{[persona.active_model && modelDisplayName(persona.active_model, adapterCatalogs[persona.adapter_id]), persona.active_effort].filter(Boolean).join(" · ")}</p>
             )}
-            {persona.persona_prompt && <p className="line-clamp-2 select-text break-words text-ink-muted">{persona.persona_prompt}</p>}
+            {persona.persona_prompt && <p className="line-clamp-2 select-text text-xs text-ink-muted [overflow-wrap:anywhere]">{persona.persona_prompt}</p>}
             <AccessScopeBadges value={persona} />
           </article>
         );
       })}
-      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No personas yet" hint="Create a persona to reuse its settings across chats."
-        action={<Button variant="primary" icon={Plus} disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>} />}
+      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No personas yet" hint="Create a persona to reuse its settings across chats." />}
     </section>
   );
 }

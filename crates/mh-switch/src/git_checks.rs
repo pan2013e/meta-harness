@@ -150,7 +150,10 @@ impl SwitchEngine {
         }
     }
 
-    fn effective_check_command(&self, session_id: &str) -> Result<Option<String>, SwitchError> {
+    pub(super) fn effective_check_command(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<String>, SwitchError> {
         let session = self.store.get_session(session_id)?;
         let command = match session.check_command_override {
             Some(command) => Some(command),

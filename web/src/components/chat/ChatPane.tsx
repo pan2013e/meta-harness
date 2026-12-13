@@ -23,9 +23,10 @@ import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 import { connectionNotices } from "./connectionNotices";
 import { SessionRecap } from "./SessionRecap";
-import { ChatPlanProgress, RequestProgressRow } from "./RequestProgressRow";
 import { chatDisplayRows, requestProgress } from "./requestProgress";
 
+const RequestProgressRow = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.RequestProgressRow })));
+const ChatPlanProgress = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.ChatPlanProgress })));
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
 const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
 
@@ -415,15 +416,15 @@ export function ChatPane() {
           <MessageRow key={notice.id} message={notice} quiet={quietChat} consultReplies={NO_CONSULT_REPLIES} allowResume={!outage.mergeResolved} />
         ))}
       </details>}
-      {plan && msg.id === planAnchor && <ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} />}
-      {request && msg.chain_id !== plan?.id && <RequestProgressRow progress={request} onJump={jumpToMessage}
+      {plan && msg.id === planAnchor && <Suspense fallback={null}><ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} /></Suspense>}
+      {request && msg.chain_id !== plan?.id && <Suspense fallback={null}><RequestProgressRow progress={request} onJump={jumpToMessage}
         expanded={expandedProgress.has(msg.id)} onExpandedChange={expanded => setExpandedProgress(previous => {
           if (previous.has(msg.id) === expanded) return previous;
           const next = new Set(previous);
           if (expanded) next.add(msg.id);
           else next.delete(msg.id);
           return next;
-        })} />}
+        })} /></Suspense>}
     </div>;
   }
 
@@ -608,7 +609,7 @@ export function ChatPane() {
                 busy={Object.values(memberStatuses).some(member => !!member.turnId)} />
             </Suspense>}
           {plan && !planAnchor && (plan.status === "running" || plan.status === "paused") &&
-            <ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} />}
+            <Suspense fallback={null}><ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} /></Suspense>}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}

@@ -13,7 +13,7 @@ type PlanTaskCompletion = (String, String, Result<(String, String), SwitchError>
 
 #[derive(Default)]
 pub(super) struct PlanWorkers {
-    active: Mutex<HashMap<String, watch::Sender<u64>>>,
+    pub(super) active: Mutex<HashMap<String, watch::Sender<u64>>>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -21,6 +21,7 @@ pub(super) struct PlanWorkers {
 pub enum PlanControl {
     Cancel,
     Resume,
+    Fix,
     Retry {
         card_id: String,
         assignee: Option<String>,
@@ -31,14 +32,14 @@ pub enum PlanControl {
 }
 
 impl SwitchEngine {
-    fn broadcast_plan(&self, run: &PlanRun) {
+    pub(super) fn broadcast_plan(&self, run: &PlanRun) {
         let _ = self.events_tx.send(WsEvent::SketchboardPlanUpdated {
             session_id: run.session_id.clone(),
             run: Box::new(run.clone()),
         });
     }
 
-    fn update_plan_and_broadcast(
+    pub(super) fn update_plan_and_broadcast(
         &self,
         session_id: &str,
         id: &str,
@@ -100,6 +101,13 @@ impl SwitchEngine {
     ) -> Result<PlanRun, SwitchError> {
         let runtime = self.runtime(session_id).await?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
+        if let Some(run) = self
+            .store
+            .latest_plan(session_id)?
+            .filter(|run| run.id == id && run.workflow.is_some())
+        {
+            return self.control_workflow(&runtime, run, action).await;
+        }
         if let PlanControl::Retry {
             assignee: Some(assignee),
             ..
@@ -127,6 +135,11 @@ impl SwitchEngine {
                             task.status = PlanTaskStatus::Interrupted;
                         }
                     }
+                }
+                PlanControl::Fix => {
+                    return Err(StoreError::Conflict(
+                        "Choose a workflow with requested fixes.".into(),
+                    ));
                 }
                 PlanControl::Resume => {
                     if run.status != PlanRunStatus::Paused {
@@ -173,7 +186,7 @@ impl SwitchEngine {
         Ok(run)
     }
 
-    async fn cancel_plan_worker(&self, session_id: &str) {
+    pub(super) async fn cancel_plan_worker(&self, session_id: &str) {
         if let Some(signal) = self.plans.active.lock().await.get(session_id) {
             signal.send_modify(|generation| *generation = generation.wrapping_add(1));
         }
@@ -197,7 +210,11 @@ impl SwitchEngine {
         }
     }
 
-    async fn launch_plan_worker(self: &Arc<Self>, run: &PlanRun, runtime: &Arc<SessionRuntime>) {
+    pub(super) async fn launch_plan_worker(
+        self: &Arc<Self>,
+        run: &PlanRun,
+        runtime: &Arc<SessionRuntime>,
+    ) {
         let mut workers = self.plans.active.lock().await;
         if workers.contains_key(&run.session_id) {
             return;
@@ -214,13 +231,14 @@ impl SwitchEngine {
         };
         let engine = Arc::clone(self);
         let session_id = run.session_id.clone();
+        let workflow = run.workflow.is_some();
         tokio::spawn(async move {
             let _chain = chain_guard;
             let mut signal = signal;
             if let Err(error) = engine
                 .run_plan_worker(&session_id, &chain_id, cancel, &mut signal)
                 .await
-                && !matches!(error, SwitchError::Cancelled)
+                && (workflow || !matches!(error, SwitchError::Cancelled))
             {
                 warn!(%error, %session_id, "Sketchboard plan worker stopped");
                 let _ = engine.update_plan_and_broadcast(&session_id, &chain_id, |plan| {
@@ -247,6 +265,13 @@ impl SwitchEngine {
         cancel: watch::Sender<u64>,
         signal: &mut watch::Receiver<u64>,
     ) -> Result<(), SwitchError> {
+        if self
+            .store
+            .latest_plan(session_id)?
+            .is_some_and(|run| run.id == id && run.workflow.is_some())
+        {
+            return self.run_workflow(session_id, id, cancel, signal).await;
+        }
         let mut workers = JoinSet::new();
         let result = self
             .dispatch_plan_tasks(session_id, id, &cancel, signal, &mut workers)
@@ -472,7 +497,11 @@ impl SwitchEngine {
         Some(chosen.unwrap_or(fallback))
     }
 
-    async fn ensure_plan_merge(&self, session_id: &str, assignee: &str) -> Result<(), SwitchError> {
+    pub(super) async fn ensure_plan_merge(
+        &self,
+        session_id: &str,
+        assignee: &str,
+    ) -> Result<(), SwitchError> {
         let session = self.store.get_session(session_id)?;
         let member = self.store.get_member(session_id, assignee)?;
         let (Some(integration), Some(branch)) = (
@@ -525,7 +554,7 @@ impl SwitchEngine {
         Ok(())
     }
 
-    fn publish_plan_completion(&self, plan: &PlanRun) -> Result<(), SwitchError> {
+    pub(super) fn publish_plan_completion(&self, plan: &PlanRun) -> Result<(), SwitchError> {
         if let Some(group) = &plan.group_id {
             let operation = mh_core::WhiteboardMutationOp::UpdateNode {
                 id: group.clone(),

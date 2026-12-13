@@ -14,6 +14,7 @@ mod scheduled_follow_ups;
 mod turn_acp;
 mod turn_recovery;
 mod turn_workspace;
+mod workflows;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -72,6 +73,7 @@ pub struct UserMessageContext {
     pub id: Option<uuid::Uuid>,
     pub time_zone: Option<String>,
     pub check_fix: bool,
+    pub task_mode: mh_core::task::TaskMode,
     pub attachments: Vec<(mh_core::ChatAttachment, String)>,
 }
 
@@ -110,6 +112,7 @@ impl TurnPurpose {
 enum TurnContext {
     FollowUp,
     PlanTask(watch::Sender<u64>, String),
+    WorkflowTask(workflows::WorkflowTurn),
     PeerHandoff(Arc<ChatMessage>),
     UserMessage {
         message_id: String,
@@ -153,6 +156,7 @@ impl TurnContext {
             | Self::Handoff {
                 inherited_access, ..
             } => inherited_access,
+            Self::WorkflowTask(task) => &task.inherited_access,
             _ => &[],
         }
     }
@@ -721,6 +725,7 @@ impl SessionRuntime {
             has_project_memory: session.project_id.is_some(),
             is_side_chat: session.side_chat_parent_id.is_some(),
             can_publish_pr: false,
+            task_read_only: false,
         }
     }
 
@@ -779,6 +784,7 @@ pub(crate) struct ActiveMemberTurn {
     pub(crate) turn_id: String,
     pub(crate) chain_id: String,
     pub(crate) follow_up_access: Vec<mh_core::AccessScopeSpec>,
+    pub(crate) task_read_only: bool,
     cancel_epoch: u64,
     github_generation: Option<u64>,
     pr_publication: Option<Arc<publish_pr::ActivePrPublication>>,
@@ -1398,6 +1404,7 @@ impl SwitchEngine {
                 has_project_memory: session.project_id.is_some(),
                 is_side_chat: session.side_chat_parent_id.is_some(),
                 can_publish_pr: false,
+                task_read_only: false,
             },
             |runtime| runtime.tool_scope(session, caller),
         );
@@ -1407,11 +1414,12 @@ impl SwitchEngine {
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(caller)
-                .map(|turn| turn.pr_publication.is_some())
+                .map(|turn| (turn.pr_publication.is_some(), turn.task_read_only))
         });
+        scope.task_read_only = active.is_some_and(|(_, read_only)| read_only);
         scope.can_publish_pr = self.remote_project_root.is_some()
             && self.supervisor.agent_github_generation().is_some()
-            && active.unwrap_or_else(|| {
+            && active.map(|(publish, _)| publish).unwrap_or_else(|| {
                 self.store
                     .get_member(&session.id, caller)
                     .is_ok_and(|member| {
@@ -1762,6 +1770,8 @@ impl SwitchEngine {
             }
             let should_auto_title = current.title == "New session"
                 && !self.store.has_newer_user_message(session_id, 0)?;
+            let guidance =
+                mh_core::task::effective_guidance(&self.store.list_task_guidance(session_id)?);
             let message = self.store.append_message_with_attachments(
                 NewMessageParams {
                     id: None,
@@ -1776,6 +1786,8 @@ impl SwitchEngine {
                     turn_id: None,
                     metadata: json!({
                         "check_fix": client_context.check_fix,
+                        "task_mode": client_context.task_mode,
+                        "task_guidance": guidance,
                         "client_message_id": client_context.id,
                         "client_time_zone": client_context
                             .time_zone
@@ -1961,6 +1973,12 @@ impl SwitchEngine {
             ));
         }
         let source = self.store.get_message(message_id)?;
+        if source.metadata["workflow_step"] == true {
+            return Err(SwitchError::Validation(
+                "Retry this step from the workflow so its review and check gates still apply."
+                    .into(),
+            ));
+        }
         if source.metadata["turn_recovery"].is_object() && !recovery_confirmed {
             return Err(SwitchError::Validation(
                 "Review this paused task before resuming.".into(),
@@ -2897,6 +2915,7 @@ impl SwitchEngine {
                     checkout,
                 } => (Some(cancellation), checkout.as_ref()),
                 TurnContext::PlanTask(signal, _) => (Some(signal), None),
+                TurnContext::WorkflowTask(task) => (Some(&task.cancel), None),
                 _ => (None, None),
             };
             let queued_cancellation = match &context {
@@ -2910,6 +2929,18 @@ impl SwitchEngine {
             }
             let is_orchestrator_context = purpose.is_orchestrator_turn();
             let inherited = context.inherited_access();
+            let context_chain = match &context {
+                TurnContext::Resume { chain, .. } => chain.as_str(),
+                _ => chain_id,
+            };
+            let task_settings = match &context {
+                TurnContext::WorkflowTask(task) => task.settings.clone(),
+                _ => self.store.chain_task_settings(session_id, context_chain)?,
+            };
+            let task_read_only = task_settings.task_mode.read_only()
+                || task.access.read_only
+                || inherited.iter().any(|scope| scope.read_only);
+            task.access.read_only |= task_read_only;
             let side_chat = self.store.get_session(session_id)?.side_chat_parent_id;
             task.access.read_only |= side_chat.is_some()
                 || matches!(
@@ -3176,6 +3207,10 @@ impl SwitchEngine {
                 .await
                 .insert(member.handle.clone(), chain_id.to_string());
 
+            if self.store.get_member(session_id, &member.handle)?.access != member.access {
+                return Err(SwitchError::Cancelled);
+            }
+
             // The harness can request tools while establishing its ACP session.
             let turn_role = rt.enter_turn_role(&task.target, &purpose);
 
@@ -3225,6 +3260,18 @@ impl SwitchEngine {
                     .await?;
             }
 
+            if let TurnContext::WorkflowTask(task) = &context
+                && let Some(expected) = &task.expected_head
+                && mh_acp::worktree::clean_worktree_head(&work_cwd)
+                    .await?
+                    .as_str()
+                    != expected
+            {
+                return Err(SwitchError::Validation(
+                    "Integration changed before the review started.".into(),
+                ));
+            }
+
             let scope_cwd = verified
                 .as_ref()
                 .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
@@ -3251,7 +3298,6 @@ impl SwitchEngine {
                 TurnContext::Resume { chain, .. } => Some(chain.as_str()),
                 _ => None,
             };
-            let context_chain = original_chain.unwrap_or(chain_id);
             let images = if matches!(
                 purpose,
                 TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage
@@ -3299,7 +3345,8 @@ impl SwitchEngine {
             let mut chat_metadata = json!({
                 "model": traj.model, "effort": traj.effort, "streaming": true,
                 "resume_chain_id": context_chain, "resume_brief": resume_brief,
-                "resume_access": task.access,
+                "resume_access": task.access, "task_mode": task_settings.task_mode,
+                "workflow_step": matches!(context, TurnContext::WorkflowTask(_)),
                 "recovery_interactive": matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage),
                 "recovery_handoff": match &context {
                     TurnContext::Handoff { source, .. } => Some(source),
@@ -3555,7 +3602,7 @@ impl SwitchEngine {
             }
             unseen.retain(|message| !handoffs.iter().any(|handoff| message.seq == handoff.seq));
 
-            let brief = if original_chain.is_some() {
+            let mut brief = if original_chain.is_some() {
                 format!(
                     "Resume the interrupted task from its current state. Check the workspace and prior progress before taking action. Continue only the unfinished work.\n\n{}",
                     task.task_brief
@@ -3563,6 +3610,17 @@ impl SwitchEngine {
             } else {
                 task.task_brief.clone()
             };
+            if let Some(instruction) = task_settings.task_mode.instruction() {
+                brief.push_str("\n\n");
+                brief.push_str(instruction);
+            }
+            if !task_settings.task_guidance.is_empty() {
+                brief.push_str("\n\nOwner guidance follows. Keep all requirements. Current task instructions take precedence over saved advice.\n");
+                brief.push_str(
+                    &serde_json::to_string(&task_settings.task_guidance)
+                        .map_err(mh_store::StoreError::from)?,
+                );
+            }
             let browser_time_zone = self
                 .store
                 .chain_client_time_zone(session_id, context_chain)
@@ -3643,6 +3701,7 @@ impl SwitchEngine {
                 turn_id: turn_id.clone(),
                 chain_id: chain_id.to_owned(),
                 follow_up_access: carry_access(&carried_access, &task.access),
+                task_read_only,
                 cancel_epoch: epoch_at_start,
                 github_generation: spawn_spec
                     .fs_isolation
@@ -5432,6 +5491,7 @@ mod reclamation_tests {
             turn_id: "publisher".into(),
             chain_id: "publishing".into(),
             follow_up_access: vec![],
+            task_read_only: false,
             cancel_epoch: 0,
             github_generation: None,
             pr_publication: None,
@@ -6465,6 +6525,7 @@ mod prompt_and_tool_scope_tests {
             turn_id: "t_codex".into(),
             chain_id: "c_1".into(),
             follow_up_access: vec![],
+            task_read_only: false,
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
             pr_publication: None,
@@ -6512,6 +6573,7 @@ mod prompt_and_tool_scope_tests {
             turn_id: "t_claude".into(),
             chain_id: "c_1".into(),
             follow_up_access: vec![],
+            task_read_only: false,
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
             pr_publication: None,

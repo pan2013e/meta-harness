@@ -432,7 +432,10 @@ export interface ModelSelection {
   effort: string | null;
 }
 
+export type TaskMode = "build" | "ask" | "review" | "plan";
+
 export interface MessageOptions {
+  task_mode?: TaskMode;
   attachments?: Array<ChatImageInput & { filename: string }>;
   client_message_id?: string;
   model?: string | null;
@@ -1133,7 +1136,7 @@ export type SketchboardPlanSelection =
   | { kind: "cards"; card_ids: string[] };
 
 export type SketchboardPlanControl =
-  | { action: "cancel" | "resume" }
+  | { action: "cancel" | "resume" | "fix" }
   | { action: "retry"; card_id: string; assignee?: string }
   | { action: "skip"; card_id: string };
 
@@ -1156,6 +1159,7 @@ export interface SketchboardPlanRun {
   status: "running" | "paused" | "cancelled" | "completed";
   budget: number;
   tasks: SketchboardPlanTask[];
+  workflow?: WorkflowSnapshot;
 }
 
 export type TurnRecoveryState = "paused" | "waiting" | "confirm" | "expired" | "handing_off" | "handed_off" | "resumed" | "stopped";
@@ -1191,3 +1195,39 @@ export type TurnRecoveryAction =
   | { action: "wait"; resume_when_available: boolean; hours?: number }
   | { action: "hand_off"; target: string; preview: string }
   | { action: "resume" | "stop" };
+
+
+export interface TaskGuidance {
+  id: string;
+  revision: number;
+  scope: "chat" | "project";
+  topic: string;
+  text: string;
+  required: boolean;
+}
+
+export type WorkflowTemplate = "implement_review_test" | "investigate_explain";
+export type WorkflowRole = "implement" | "review" | "test" | "investigate" | "explain";
+export interface WorkflowStep {
+  role: WorkflowRole;
+  instruction: string;
+  assignee: string | null;
+  optional: boolean;
+}
+export interface StartWorkflow {
+  template: WorkflowTemplate;
+  task: string;
+  steps: WorkflowStep[];
+  check_command: string | null;
+}
+export interface WorkflowSnapshot extends StartWorkflow {
+  reviewers_shared_quota: boolean;
+  reviewed_head: string | null;
+  checked_head: string | null;
+  requested_fixes: string | null;
+}
+export interface WorkflowPromotion {
+  id: string;
+  head: string | null;
+  issues: string[];
+}

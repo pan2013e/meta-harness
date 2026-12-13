@@ -9,6 +9,7 @@ import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  BookmarkPlus,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -46,6 +47,7 @@ import type { AgentActionProposal } from "./AgentActionCard";
 import { isConnectionFailure } from "./connectionNotices";
 import { TurnRecoveryCard } from "./TurnRecoveryCard";
 
+const TaskGuidanceDialog = lazy(() => import("./TaskGuidanceDialog").then(module => ({ default: module.TaskGuidanceDialog })));
 const AgentActionCard = lazy(() => import("./AgentActionCard").then(module => ({ default: module.AgentActionCard })));
 
 interface Props {
@@ -154,6 +156,13 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const member = state.members.find((m) => m.handle === message.sender_id);
     return (member && state.adapters[member.adapter_id]?.accent_color);
   });
+  const [remember, setRemember] = useState<string | undefined>();
+  const guidanceSession = useChatStore(state => state.activeSession?.id === message.session_id ? state.activeSession : null);
+  function rememberText(text: string) {
+    setRemember(text.split(/\r?\n/).filter(line => !line.trimStart().startsWith(">")).join("\n").trim());
+  }
+  const guidanceDialog = guidanceSession && remember !== undefined && <Suspense fallback={null}><TaskGuidanceDialog sessionId={guidanceSession.id}
+    project={!!guidanceSession.project_id} seed={remember} recipients={[]} onClose={() => setRemember(undefined)} /></Suspense>;
   const [resuming, setResuming] = useState(false);
   const consultKey = `consult:${message.id}`;
   const [copied, setCopied] = useState(false);
@@ -169,6 +178,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
     openMenu(location, [
       { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
+      ...(guidanceSession ? [{ label: "Remember this", icon: BookmarkPlus, action: () => rememberText(text) }] : []),
       ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
     ]);
   };
@@ -198,7 +208,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const branchError = oldBranchFailure || message.metadata.error_reason === "worker_branch";
   const restoreBranch = oldBranchFailure || message.metadata.restore_managed_branch === true;
   const canResume = useChatStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
-    message.metadata.forked_history !== true && (!branchError || restoreBranch) &&
+    message.metadata.forked_history !== true && message.metadata.workflow_step !== true && (!branchError || restoreBranch) &&
     state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
     !state.messages.some((item) => item.session_id === message.session_id && (
       (item.sender_kind === "user" && item.seq > resumeSeq) || item.metadata.resumed_turn_id === message.turn_id ||
@@ -451,6 +461,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     minute: "2-digit",
   });
 
+  const mode = message.metadata.task_mode;
   if (isUser) {
     const attachments = (Array.isArray(message.metadata.attachments) ? message.metadata.attachments : []).flatMap((item: unknown) => {
       if (!item || typeof item !== "object" || !("id" in item) || !("filename" in item) ||
@@ -493,11 +504,15 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 <RotateCcw size={16} />
               </Button>}
             </div>}
+            {guidanceSession && !!message.content.trim() && <IconButton size="sm" icon={BookmarkPlus} label="Remember this"
+              className={messageActionClass} onClick={() => rememberText(message.content)} />}
             {messageMenuButton}
+            {(mode === "ask" || mode === "review" || mode === "plan") && <span className="capitalize">{mode} · read only</span>}
             <span>{time}</span>
           </div>
         </div>
         {contextMenu}
+        {guidanceDialog}
       </article>
     );
   }
@@ -572,6 +587,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           )}
           {finalResponse && (
             <div role="group" aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
+              {guidanceSession && <IconButton size="sm" icon={BookmarkPlus} label="Remember this"
+                className={messageActionClass} onClick={() => rememberText(message.content)} />}
               <Button variant="plain" type="button" aria-label="Copy message as Markdown" tooltip="Copy Markdown"
                 className={messageActionClass}
                 onClick={copyMessage}>
@@ -598,6 +615,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         </div>
       </div>
       {contextMenu}
+      {guidanceDialog}
     </article>
   );
 });

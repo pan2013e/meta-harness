@@ -149,6 +149,20 @@ When multiple agents take part in a request, open its **Parallel work** row for 
 
 Use **Quiet** in the chat header on desktop, or in **Workspace actions** on mobile. Quiet folds adjacent routine updates in place and keeps tool steps available to expand. Questions, approvals, decisions, failures, final replies, and Stop remain accessible. The setting starts off and is saved in this browser.
 
+### Setting a task mode
+
+Select **Ask**, **Review**, or **Plan** in the composer to give that request read-only access. Choose **Switch to Build** to allow edits under the chat's current permissions. The selected mode follows dispatches, handoffs, and resumes. In shared-folder chats, **Build** uses the shared project folder.
+
+### Saving task guidance
+
+Choose **Remember this** on a message to open editable guidance. Supply a topic and choose **This project** or **This chat**. Quick Sessions default to chat guidance. Open **Guidance** in the composer to edit or remove saved entries and see which scope applies. Current task instructions take precedence over matching chat advice, and chat advice takes precedence over project advice. Requirements are carried across both scopes. Changes apply to future requests.
+
+### Running a workflow
+
+Open **Workflow** from the composer of an isolated Git group chat. Choose **Implement → Review → Test** or **Investigate → Explain**, then edit the task, step instructions and assignees. **Test** uses the check command in the preview. **Run workflow** saves those choices. Inspect progress and controls in the chat.
+
+Implementation reviews use a distinct member. Personas on the same adapter share quota. A request for changes pauses the workflow. Choose **Fix and re-review** to send the findings back through implementation and review. The check and approval must match the current clean integration revision. Review & Promote shows unfinished workflow steps before you independently confirm promotion.
+
 ### Project instructions
 
 Set **Read-only**, **Writable paths**, and **Read-only paths** in the global persona editor or a session member’s **Edit workspace access** panel. Enter one workspace-relative glob per line, such as `web/**`. Read-only paths override writable paths. A read-only persona works in the session’s integration checkout without creating an executor checkout.

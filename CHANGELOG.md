@@ -4,6 +4,8 @@
 
 ### Added
 
+- Add Ask, Review, Plan, and Build task modes, editable chat and project guidance, and workflow previews with revision-bound review and test gates.
+
 - Show request-level progress for parallel work, with linked assignments, check results, and replies. Add a device-local Quiet toggle for routine chat updates.
 
 - Pause interactive rate-limited chat work with recovery in Inbox, an opt-in wait, and a revision-bound handoff preview. A session setting enables one automatic handoff after verified read-only activity.

@@ -1,3 +1,4 @@
+import { Checkbox } from "../common/FormControls";
 import { Tooltip } from "../common/Tooltip";
 import { Button } from "../common/Button";
 import { FileDiffPanel } from "./FileDiffPanel";
@@ -20,7 +21,7 @@ import { notifyInApp } from "../../inAppNotifications";
 import { useProjectPush } from "../../projectPush";
 import { SessionFileLink } from "../common/SessionFileLink";
 import { useAppStore } from "../../store/useAppStore";
-import type { PromoteMode, SessionDiffReport } from "../../types/api";
+import type { PromoteMode, SessionDiffReport, WorkflowPromotion } from "../../types/api";
 import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 
 export function DiffReviewModal({ onClose, docked = false, visible = true }: { onClose: () => void; docked?: boolean; visible?: boolean }) {
@@ -39,6 +40,8 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [promotionReview, setPromotionReview] = useState<SessionDiffReport | null>(null);
   const [promotionError, setPromotionError] = useState<string | null>(null);
+  const [workflowPromotion, setWorkflowPromotion] = useState<WorkflowPromotion | null>(null);
+  const [acknowledgedWorkflow, setAcknowledgedWorkflow] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [marking, setMarking] = useState(false);
   const [reviewError, setReviewError] = useState("");
@@ -57,6 +60,18 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshSessionDiff, promoting, visible]);
 
+  const promotionSession = activeSession?.id;
+  useEffect(() => {
+    setWorkflowPromotion(null);
+    setAcknowledgedWorkflow(false);
+    if (!visible || !promotionSession || sessionDiffStatus !== "ready") return;
+    const controller = new AbortController();
+    void api.workflowPromotion(promotionSession, controller.signal).then(result => {
+      if (!controller.signal.aborted) setWorkflowPromotion(result);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [visible, promotionSession, sessionDiff, sessionDiffStatus]);
+
   if (!activeSession) return null;
 
   const baseBranch = activeSession.base_branch ?? sessionDiff?.base_branch ?? "project checkout";
@@ -71,6 +86,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
   const base = sessionDiff?.base_commit_sha;
   const baseChanged = checkout?.branch === baseBranch && head && base && head !== base;
   const blockedReason = checkout?.blocked_reason ?? (!head ? "The project checkout could not be verified. Refresh to check again." : null);
+  const unfinishedWorkflow = !!workflowPromotion?.issues.length;
   const promoteOpen = ready && !!sessionDiff && promotionReview === sessionDiff && !blockedReason;
   const markReviewed = async () => {
     if (!ready || !review?.revision || marking) return;
@@ -99,12 +115,14 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
   const handlePromote = async (mode: PromoteMode) => {
     const current = useAppStore.getState();
     if (current.activeSession?.id !== activeSession.id || current.sessionDiffStatus !== "ready" ||
-        current.sessionDiff !== promotionReview || !head || blockedReason || promoting) return;
+        current.sessionDiff !== promotionReview || !head || blockedReason || promoting || (unfinishedWorkflow && !acknowledgedWorkflow)) return;
     setPromotionReview(null);
     setPromotionError(null);
     setPromoting(true);
     try {
-      const res = await api.promoteSession(activeSession.id, mode, head);
+      const receipt = acknowledgedWorkflow && workflowPromotion ? { id: workflowPromotion.id, head: workflowPromotion.head } : undefined;
+      const res = receipt ? await api.promoteSession(activeSession.id, mode, head, receipt)
+        : await api.promoteSession(activeSession.id, mode, head);
       // The target branch moved even when the session could not be updated.
       const projectId = activeSession.project_id;
       const branch = res.result.target_branch;
@@ -175,7 +193,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
               <div className="@min-[36rem]:relative">
                 <Button variant="plain"
                   type="button"
-                  disabled={promoting || !ready || !!blockedReason}
+                  disabled={promoting || !ready || !!blockedReason || (unfinishedWorkflow && !acknowledgedWorkflow)}
                   aria-expanded={promoteOpen}
                   onClick={() => setPromotionReview(promoteOpen ? null : sessionDiff)}
                   className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-pos/30 bg-pos-soft px-3 py-2 text-xs font-semibold text-pos hover:border-pos disabled:opacity-50"
@@ -261,6 +279,14 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
               : baseChanged && <p className="w-full text-ink-soft">{baseBranch} has moved since this session started. Promotion applies the session changes to its current commit.</p>}
           </div>
         )}
+        {unfinishedWorkflow && workflowPromotion && <div className="space-y-2 border-b border-warn/30 bg-warn-soft px-5 py-2 text-xs text-warn">
+          <p className="font-semibold">Unfinished workflow steps</p>
+          <ul className="list-disc pl-4">{workflowPromotion.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
+          <label className="flex min-h-8 items-center gap-2">
+            <Checkbox checked={acknowledgedWorkflow} onChange={setAcknowledgedWorkflow} />
+            Promote independently of this workflow
+          </label>
+        </div>}
         {promotionError && promotionError !== blockedReason && <p role="alert" className="border-b border-neg/30 bg-neg-soft px-5 py-2 text-xs text-neg">{promotionError}</p>}
         {ready && sessionDiff?.truncated && !sessionDiff.files && (
           <p role="status" className="border-b border-warn/30 bg-warn-soft px-5 py-2 text-xs text-warn">

@@ -1,3 +1,5 @@
+import { Select } from "../common/FormControls";
+import type { MessageOptions, TaskMode } from "../../types/api";
 import { Button } from "../common/Button";
 import { PromptCacheBanner } from "./PromptCacheBanner";
 import { InlineImage } from "../common/InlineImage";
@@ -140,6 +142,9 @@ function quotaRemaining(quota?: QuotaSnapshot) {
 
 export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; author: string; sessionId: string };
 
+const TaskGuidanceDialog = lazy(() => import("./TaskGuidanceDialog").then(module => ({ default: module.TaskGuidanceDialog })));
+const WorkflowDialog = lazy(() => import("./WorkflowDialog").then(module => ({ default: module.WorkflowDialog })));
+
 export const Composer = memo(function Composer({
   draftPreset,
   onConsumePreset,
@@ -217,6 +222,10 @@ export const Composer = memo(function Composer({
   const { text, quotes, sending, images, settings, modelOverrides: draftOverrides } = useChatStore(
     (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
+  const draftProject = useChatStore(state => state.projects.find(project => project.id === state.activeProjectId));
+  const [taskMode, setTaskMode] = useState<TaskMode>("build");
+  const [guidanceOpen, setGuidanceOpen] = useState(false);
+  const [workflowOpen, setWorkflowOpen] = useState(false);
   const savedOverrides = useMemo(() => readComposerModelOverrides(draftKey), [draftKey]);
   const modelOverrides = draftOverrides === EMPTY_COMPOSER_DRAFT.modelOverrides ? savedOverrides : draftOverrides;
   const updateComposerDraft = useChatStore((state) => state.updateComposerDraft);
@@ -685,7 +694,10 @@ export const Composer = memo(function Composer({
       const selection = modelOverrides[recipientKey(member)];
       return selection?.model || selection?.effort ? [[member.handle, selection]] : [];
     }));
-    const opts = Object.keys(overrides).length ? { recipient_overrides: overrides } : undefined;
+    const opts: MessageOptions | undefined = taskMode !== "build" || Object.keys(overrides).length ? {
+      ...(taskMode !== "build" ? { task_mode: taskMode } : {}),
+      ...(Object.keys(overrides).length ? { recipient_overrides: overrides } : {}),
+    } : undefined;
     const checkSendTarget = () => {
       const { activeSession, activeProjectId, sessionLoading, workspaceLoadError } = chatStore.getState();
       if (sessionLoading || workspaceLoadError || composerDraftKey(activeSession?.id, activeProjectId) !== draftKey) {
@@ -797,7 +809,7 @@ export const Composer = memo(function Composer({
     }
 
     const retry = chatStore.getState().composerDrafts[draftKey]?.retry;
-    const overridesKey = JSON.stringify(overrides);
+    const overridesKey = JSON.stringify(taskMode === "build" ? overrides : [taskMode, overrides]);
     const imageUrls = images.map(({ url }) => url);
     const id = retry?.content === outgoing && retry.overrides === overridesKey &&
       retry.imageUrls.length === imageUrls.length &&
@@ -859,6 +871,12 @@ export const Composer = memo(function Composer({
   return (
     <div className="chat-composer relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
       <div className="relative mx-auto max-w-[52rem] @container">
+        {guidanceOpen && activeSession && <Suspense fallback={null}><TaskGuidanceDialog sessionId={activeSession.id}
+          project={!!activeSession.project_id} recipients={recipients.map(member => member.handle)}
+          onClose={() => setGuidanceOpen(false)} /></Suspense>}
+        {workflowOpen && activeSession && <Suspense fallback={null}><WorkflowDialog session={activeSession} members={availableMembers}
+          preferred={recipients[0]?.handle} seed={raw} onClose={() => setWorkflowOpen(false)} /></Suspense>}
+
         {activeSession && !sideChat && !anyActive && canSend && !sessionAction && !projectAction && raw && (
           <PromptCacheBanner
             key={activeSession.id}
@@ -943,6 +961,20 @@ export const Composer = memo(function Composer({
           </div>
         )}
 
+        <div className="mb-1 flex flex-wrap items-center gap-2 px-1 text-xs">
+          {!sideChat && <Select size="sm" ariaLabel="Task mode" value={taskMode} disabled={sending}
+            options={[{ value: "build", label: "Build" }, { value: "ask", label: "Ask" },
+              { value: "review", label: "Review" }, { value: "plan", label: "Plan" }]}
+            onChange={value => setTaskMode(value as TaskMode)} />}
+          {sideChat || taskMode !== "build" ? <span className="text-ink-muted">Read only</span>
+            : (activeSession?.isolation_mode === "shared_cwd" || (!activeSession && draftProject && !draftProject.is_git_repo)) && <span className="text-warn">Writes use the shared folder</span>}
+          {!sideChat && taskMode !== "build" && <Button type="button" size="sm" variant="ghost"
+            onClick={() => setTaskMode("build")}>Switch to Build</Button>}
+          {activeSession && <Button type="button" size="sm" variant="ghost"
+            onClick={() => setGuidanceOpen(true)}>Guidance</Button>}
+          {activeSession && !sideChat && <Button type="button" size="sm" variant="ghost"
+            onClick={() => setWorkflowOpen(true)}>Workflow</Button>}
+        </div>
         <div className="composer-field space-y-2 border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand/60">
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">

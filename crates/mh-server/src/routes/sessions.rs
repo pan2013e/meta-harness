@@ -693,6 +693,18 @@ pub async fn patch_session(
         state.switch.supervisor.reopen_session(&session_id).await;
     }
     let sess = patched.map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    if matches!(
+        (existing.permission_policy, sess.permission_policy),
+        (
+            PermissionPolicy::FullAccess,
+            PermissionPolicy::ApproveForMe | PermissionPolicy::RequireApproval
+        ) | (
+            PermissionPolicy::ApproveForMe,
+            PermissionPolicy::RequireApproval
+        )
+    ) {
+        state.switch.cancel_all_in_session(&session_id).await;
+    }
     recovery_warnings.extend(match archived_at_patch {
         Some(Some(_)) => {
             sync_harness_conversations(&state, &session_id, HarnessConversationAction::Archive)

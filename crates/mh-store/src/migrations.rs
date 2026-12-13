@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 50;
+pub const LATEST_SCHEMA_VERSION: i64 = 52;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -975,6 +975,44 @@ pub(crate) fn apply_migrations_through(
              INSERT INTO schema_migrations(version) VALUES (50);
              COMMIT;",
         ))?;
+    }
+    if current_ver < 51 && latest_version >= 51 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE task_guidance (
+                id TEXT PRIMARY KEY,
+                session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                topic TEXT NOT NULL,
+                required INTEGER NOT NULL,
+                input_json TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                CHECK ((session_id IS NULL) != (project_id IS NULL))
+             );
+             CREATE UNIQUE INDEX idx_chat_guidance ON task_guidance(session_id, topic, required) WHERE session_id IS NOT NULL;
+             CREATE UNIQUE INDEX idx_project_guidance ON task_guidance(project_id, topic, required) WHERE project_id IS NOT NULL;
+             INSERT INTO schema_migrations(version) VALUES (51);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 52 && latest_version >= 52 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE sketchboard_plan_runs RENAME TO old_plan_runs;
+             CREATE TABLE sketchboard_plan_runs (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                board_id TEXT REFERENCES whiteboards(id) ON DELETE CASCADE,
+                active INTEGER NOT NULL,
+                state_json TEXT NOT NULL
+             );
+             INSERT INTO sketchboard_plan_runs SELECT * FROM old_plan_runs ORDER BY rowid;
+             DROP TABLE old_plan_runs;
+             CREATE UNIQUE INDEX idx_active_sketchboard_plan_session ON sketchboard_plan_runs(session_id) WHERE active = 1;
+             CREATE INDEX idx_sketchboard_plan_board ON sketchboard_plan_runs(board_id);
+             INSERT INTO schema_migrations(version) VALUES (52);
+             COMMIT;",
+        )?;
     }
     Ok(())
 }

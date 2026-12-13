@@ -51,8 +51,9 @@ function revisionLabel(revision: string | undefined) {
 
 function outcome(message: ChatMessage): ProgressEntry | undefined {
   const { metadata: meta, sender_id: sender, id } = message;
-  if (meta.kind === "post_merge_check_failed" || meta.kind === "post_merge_check_passed") {
-    const issue = meta.kind === "post_merge_check_failed";
+  if (meta.kind === "post_merge_check_failed" || meta.kind === "post_merge_check_passed" ||
+      meta.kind === "workflow_check_failed" || meta.kind === "workflow_check_passed") {
+    const issue = meta.kind === "post_merge_check_failed" || meta.kind === "workflow_check_failed";
     return { id, message, issue, label: `Check ${issue ? "failed" : "passed"}${revisionLabel(text(meta, "commit_sha"))}` };
   }
   if (message.kind === "merge_notice" && (meta.error === true || meta.git_handoff_report)) {

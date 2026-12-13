@@ -49,6 +49,7 @@ impl SwitchEngine {
         for dispatch in &mut dispatches {
             dispatch.target = dispatch.target.trim().trim_start_matches('@').to_string();
             apply_member_selection(dispatch, &direct);
+            dispatch.access.read_only |= turn.is_some_and(|turn| turn.task_read_only);
             dispatch.access = std::mem::take(&mut dispatch.access)
                 .validate()
                 .map_err(|error| SwitchError::Validation(error.to_string()))?;

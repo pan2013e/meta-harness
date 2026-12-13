@@ -191,19 +191,19 @@ When a card has a master toggle (e.g., `NotificationSettings`, `MobileJobPushSet
 
 ### Reference layout for list pages
 
-`web/src/components/modals/JobsSettings.tsx` is the canonical layout for all Settings list pages (`Jobs`, `Personas`, `Skills`):
+The **2.18.7 Jobs** page (`web/src/components/modals/JobsSettings.tsx`, reference capture `docs/media/screenshots/v2.18.7/workbench/*/28-settings-jobs.png`) is the canonical layout for Settings list pages (`Jobs`, `Personas`):
 
-1. **Top summary / action strip:** One concise intro/toolbar without repeating the mobile sheet's page title. When the list is **non-empty**, show the create/add CTA (`New job`, `New persona`, `Add skill ▾`) right-aligned here.
+1. **Top `settings-card` header:** `flex flex-wrap items-start justify-between gap-3` containing an `h3.settings-heading` that differs from the page title (`"Scheduled jobs"`, `"Global personas"`), an optional `HelpBubble` next to the `h3` (never a lone `?` row on mobile), a one-sentence description (`text-xs text-ink-muted`), and the **primary** create button (`Button variant="primary" icon={Plus}`) right-aligned (`New job`, `New persona`).
 2. **Loading state:** `<div className="settings-card"><LoadingRows label="Loading …" /></div>`.
 3. **Error state:** `<p role="alert" className="text-xs text-neg">…</p>`.
-4. **Empty state:** `<EmptyState icon={…} title="…" hint="One sentence." action={<Button variant="primary" …>…</Button>} />`. When empty, put the primary CTA inside `EmptyState` and omit the duplicate header CTA and repeated hint copy.
-5. **Item list:** Stacked `<article>` cards (`space-y-3`, `rounded-card border border-line bg-panel p-3 sm:p-4` or `.settings-card`):
+4. **Empty state:** Keep the top `settings-card` header (with its primary create button) and render `<EmptyState icon={…} title="…" hint="One sentence." />` **without** an action button, so there is never a duplicate CTA.
+5. **Item list:** Stacked `<article>` cards (`space-y-3`, `rounded-card border border-line bg-panel p-3 sm:p-4`) below the header card:
    - Top row: `min-w-0 flex-1` item title (`h3`, `text-sm font-medium text-ink`), wrapped metadata/description (`text-xs text-ink-soft` / `text-ink-muted`), status `Badge`, and right-aligned `Switch` (when toggleable, paired with visible `"Enabled"` or accessible label).
    - Action row: `flex flex-wrap items-center gap-2` using uniform `Button size="sm"` and `IconButton size="sm"` (`MoreHorizontal` opening `useContextMenu` for `Edit`, `Duplicate`, `Delete`).
 
 Specific list-page conventions:
+- **Personas (`GlobalPersonas.tsx`):** Follow the 2.18.7 `JobsSettings` structure verbatim — top `settings-card` with `h3` `"Global personas"` (and `HelpBubble` beside the `h3`), one-sentence description (`"Reuse a harness, model and instructions across chats."`), and primary `New persona` button on the right; stacked persona `<article>` cards below; when empty, keep the header card and render `EmptyState` without an action.
 - **Skills (`SkillsSettings.tsx`):** Toolbar holds `HelpBubble` (`?`) + `[Refresh (ghost)]` `[Add skill ▾ (secondary)]` (menu: `From folder…` opening `FolderPickerModal` directly, `From Git…`, `Create skill…`). The **From Git** dialog has autofocused `Repository` (mono) and optional `Subpath` (mono) with `Cancel` / `Install`. The **Create skill** dialog has `Name`, auto-derived editable `Command` (`/slug`, mono), one-line `When agents should use it`, and 10-row mono `Instructions` (`technicalInput`), with `Cancel` / `Create skill`. Keep skill rows' source badges sans, built-in skills' `Enabled` switch visible, and footer path `Skills folder: <path>` + Copy path `IconButton` in `text-xs text-ink-muted`.
-- **Personas (`GlobalPersonas.tsx`):** Match `JobsSettings` structure verbatim — `EmptyState` with `New persona` (`primary`) and no header CTA when empty; header `New persona` (`secondary`) when populated; never repeat help text in a header card.
 
 ### Harness card header anatomy
 
@@ -328,6 +328,7 @@ Follow `web/src/components/whiteboard/overviewGeometry.ts`:
 When installed via Safari **Add to Home Screen** (`display-mode: standalone` / `viewport-fit=cover`):
 - **Single continuous opaque surface:** The iOS status-bar safe-area strip and `.workspace-header` must form **one unbroken, opaque surface** painted with `--mh-panel` (`bg-panel`) from `y = 0` down to the header's bottom `border-line`, matching `SettingsDialog` (`presentation="mobile-full-height"`).
 - **No seam, no blur, full contrast:** There must be no darker status-bar band, no visible seam above the header, no translucency or blur over the status strip or header, and full-contrast header icons and text across all four themes (including Paper Daylight `#ffffff`).
+- **Status-bar style meta per theme:** Set `<meta name="apple-mobile-web-app-status-bar-style">` to `"black-translucent"` for dark themes (`obsidian`, `tokyo-night`, `catppuccin`) and `"default"` for Paper Daylight (`daylight`, and `system` when light), because `black-translucent` always draws white status-bar text (invisible on Daylight's `#ffffff` panel). Set it in the `<head>` startup script and update it in `applyThemeToDom`.
 - **Overlays match the top surface:** The mobile sidebar drawer, its backdrop, and full-height sheets must preserve an opaque safe-area top so dimmed backdrops or scrolled chat rows never bleed into the status bar.
 
 ### Touch targets, gestures, and motion
@@ -376,7 +377,7 @@ Complete every step below before handing off **any** frontend change. Inside a w
 
 Verify every touched surface in all applicable states:
 - [ ] **Default / populated** (typical content)
-- [ ] **Empty** (`EmptyState` with single CTA and no duplicate header CTA)
+- [ ] **Empty** (`EmptyState` without duplicate CTAs; on list pages with a top header card, `EmptyState` renders without an action button)
 - [ ] **Loading** (`LoadingRows` or `Button loading`)
 - [ ] **Error** (`role="alert"` inline message or toast)
 - [ ] **Long text** (long titles, 3-sentence descriptions, 60-char emails, 120-char Git URLs / paths)

@@ -4,7 +4,7 @@ mod recovery;
 use chat_updates::{format_group_chat_updates, message_context_text};
 mod prompt;
 mod publish_pr;
-use prompt::{INTERACTIVE_QUESTIONS, PromptScope};
+use prompt::{INTERACTIVE_QUESTIONS, PromptScope, TURN_COMPLETION};
 mod consult;
 mod dispatch;
 mod ephemeral;
@@ -4943,7 +4943,14 @@ impl SwitchEngine {
                 let is_orchestrator =
                     session.orchestrator_member.as_deref() == Some(member.handle.as_str());
                 let (meta_harness_tokens, telemetry) = accounting.get(&member.handle).map_or_else(
-                    || (count(INTERACTIVE_QUESTIONS) + count(&skill_context), 0),
+                    || {
+                        (
+                            count(INTERACTIVE_QUESTIONS)
+                                + count(TURN_COMPLETION)
+                                + count(&skill_context),
+                            0,
+                        )
+                    },
                     |usage| (usage.overhead, usage.telemetry),
                 );
                 let memory_and_telemetry_tokens = system

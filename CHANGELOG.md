@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Tell agents that their final reply ends the turn, so they wait for background commands instead of replying with work still running. Output after a turn ends is not recorded.
+
 ### Added
 
 - Add an **Unlimited hops** option to the session and draft hop limit for long-running agent chains.

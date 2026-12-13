@@ -253,6 +253,24 @@ pub fn default_shell() -> (String, Vec<String>) {
     }
 }
 
+/// Adds `args` to `command`. On Windows, a `cmd.exe /D /S /C <line>` invocation
+/// passes `<line>` verbatim inside one pair of quotes, which `/S` strips.
+/// Rust's default quoting escapes inner quotes as `\"`, which cmd.exe does not
+/// understand, so commands such as `node -e "..."` would otherwise break.
+pub fn add_command_args(command: &mut std::process::Command, args: &[String]) {
+    #[cfg(windows)]
+    if let [d, s, c, line] = args
+        && d == "/D"
+        && s == "/S"
+        && c == "/C"
+    {
+        use std::os::windows::process::CommandExt;
+        command.args([d, s, c]).raw_arg(format!("\"{line}\""));
+        return;
+    }
+    command.args(args);
+}
+
 /// Builds a shell invocation `(program, args)` for running a single command string in `terminal/*`.
 pub fn shell_command_invocation(raw_command: &str) -> (String, Vec<String>) {
     #[cfg(windows)]

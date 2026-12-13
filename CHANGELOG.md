@@ -5,6 +5,8 @@
 ### Fixed
 
 - Retry Git staging-directory removal briefly on Windows, where a just-exited Git process can still hold handles. Abandoned workspace checkpoints are now cleaned up reliably.
+- Run check and terminal commands with double quotes correctly on Windows. cmd.exe now receives the command line verbatim instead of with backslash-escaped quotes.
+- Compare saved-version file contents independently of Windows CRLF checkouts in browser tests.
 - Stabilize the requested-changes workflow and Inbox browser tests on slower macOS runners.
 - Keep turns open for linked subagent updates and late tool calls whose status is omitted. Respect the configured Gemini home environment when detecting Gemini CLI and Antigravity sign-in.
 - Update browser fixtures for the current Mobile push section and session defaults.

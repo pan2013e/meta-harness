@@ -4,6 +4,9 @@ import { expect, type APIRequestContext } from "@playwright/test";
 import { clickWorkspaceAction, fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
 import type { SavedVersion } from "../src/types/api";
 
+// Git on Windows runners checks files out with CRLF line endings.
+const readText = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+
 async function trackedSave(request: APIRequestContext, id: string, name: string, content: string) {
   const path = `/api/sessions/${id}/files/${name}`;
   const opened = await request.get(`${path}?edit=true`);
@@ -30,7 +33,7 @@ test("previews a tracked edit, reverses it without losing a later integration, a
   const checks = await request.patch(`/api/sessions/${id}`, { data: { check_command_override: "exit 0" } });
   await expect(checks).toBeOK();
   const primaryHead = fixtureGit(server.projectPath, "rev-parse", "HEAD").trim();
-  const original = readFileSync(join(server.projectPath, "README.md"), "utf8");
+  const original = readText(join(server.projectPath, "README.md"));
   const first = await trackedSave(request, id, "README.md", "Sidebar redesign\n");
   await openWorkspace(page, workspace, hasTouch);
   await sendChatMessage(page, '@codex [MOCK:WRITE path="login.ts" content="independent login fix"]', hasTouch);
@@ -50,11 +53,11 @@ test("previews a tracked edit, reverses it without losing a later integration, a
   const preview = page.getByRole("dialog", { name: "Preview reversal" });
   await expect(preview.getByRole("button", { name: /README.md/ })).toBeVisible();
   await expect(preview.getByText("Sidebar redesign").last()).toBeVisible();
-  expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("Sidebar redesign\n");
+  expect(readText(join(checkout, "README.md"))).toBe("Sidebar redesign\n");
   await preview.getByRole("button", { name: "Confirm reversal" }).click();
   await expect(history.getByRole("button", { name: "Undo reversal" })).toBeVisible();
-  expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe(original);
-  expect(readFileSync(join(checkout, "login.ts"), "utf8")).toBe("independent login fix");
+  expect(readText(join(checkout, "README.md"))).toBe(original);
+  expect(readText(join(checkout, "login.ts"))).toBe("independent login fix");
 
   const reversal = fixtureGit(checkout, "rev-parse", "HEAD").trim();
   await expect.poll(async () => {
@@ -64,9 +67,9 @@ test("previews a tracked edit, reverses it without losing a later integration, a
   await history.getByRole("button", { name: "Undo reversal" }).click();
   await preview.getByRole("button", { name: "Confirm reversal" }).click();
   await expect(history).toBeVisible();
-  expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("Sidebar redesign\n");
+  expect(readText(join(checkout, "README.md"))).toBe("Sidebar redesign\n");
   expect(fixtureGit(server.projectPath, "rev-parse", "HEAD").trim()).toBe(primaryHead);
-  expect(readFileSync(join(server.projectPath, "README.md"), "utf8")).toBe(original);
+  expect(readText(join(server.projectPath, "README.md"))).toBe(original);
 
   await history.getByRole("button", { name: /Sidebar redesign/ }).click();
   const created = page.waitForResponse((response) => response.url().endsWith(`/versions/${first}/copy`));
@@ -102,7 +105,7 @@ test("rejects stale and overlapping reversals and preserves a named Quick Sessio
   const overlap = await request.get(undo);
   expect(overlap.status()).toBe(409);
   expect(await overlap.text()).toContain("A later change touched the same files");
-  expect(readFileSync(join(checkout, "Example.txt"), "utf8")).toBe("Later overlapping change\n");
+  expect(readText(join(checkout, "Example.txt"))).toBe("Later overlapping change\n");
 
   await expect(await request.put(`/api/sessions/${id}/versions/${first}/name`, { data: { name: "Known good" } })).toBeOK();
   await expect(await request.patch(`/api/sessions/${id}`, { data: { archived: true } })).toBeOK();
@@ -113,7 +116,7 @@ test("rejects stale and overlapping reversals and preserves a named Quick Sessio
   await expect(await request.delete(`/api/sessions/${id}`)).toBeOK();
   expect(existsSync(checkout)).toBe(false);
   expect(fixtureGit(copy.integration_wt_path, "rev-parse", "HEAD").trim()).toBe(first);
-  expect(readFileSync(join(copy.integration_wt_path, "Example.txt"), "utf8")).toBe("First version\n");
+  expect(readText(join(copy.integration_wt_path, "Example.txt"))).toBe("First version\n");
   const fresh = await (await request.get(`/api/sessions/${copy.id}?view=chat`)).json();
   expect(fresh.messages).toHaveLength(1);
   expect(fresh.messages[0].metadata).toMatchObject({ historical_source_session: id, historical_revision: first });
@@ -123,7 +126,7 @@ test("rejects stale and overlapping reversals and preserves a named Quick Sessio
 test("can reverse a fast-forwarded change without editing the promoted checkout", async ({ request, workspace, server }) => {
   const id = workspace.sessionId;
   await expect(await request.patch(`/api/sessions/${id}`, { data: { check_command_override: "exit 0" } })).toBeOK();
-  const original = readFileSync(join(server.projectPath, "README.md"), "utf8");
+  const original = readText(join(server.projectPath, "README.md"));
   const commit = await trackedSave(request, id, "README.md", "Promoted contents\n");
   const getSession = async () => (await (await request.get(`/api/sessions/${id}?view=chat`)).json()).session;
   await expect.poll(async () => (await getSession()).last_check_status?.status).toBe("passed");
@@ -145,8 +148,8 @@ test("can reverse a fast-forwarded change without editing the promoted checkout"
     return [check?.status, check?.commit_sha];
   }).toEqual(["failed", reversal]);
   const { integration_wt_path: checkout } = await getSession();
-  expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe(original);
-  expect(readFileSync(join(server.projectPath, "README.md"), "utf8")).toBe("Promoted contents\n");
+  expect(readText(join(checkout, "README.md"))).toBe(original);
+  expect(readText(join(server.projectPath, "README.md"))).toBe("Promoted contents\n");
   expect(fixtureGit(server.projectPath, "rev-parse", "HEAD").trim()).toBe(promotedHead);
   expect((await versionList(request, id)).find((entry) => entry.sha === reversal)?.can_undo).toBe(true);
 });
@@ -208,6 +211,6 @@ test("reverses all commits in one fast-forward and preserves the actual precedin
   await expect(history.getByRole("button", { name: "Undo reversal" })).toBeVisible();
   expect(existsSync(join(checkout, "sidebar.txt"))).toBe(false);
   expect(existsSync(join(checkout, "navigation.txt"))).toBe(false);
-  expect(readFileSync(join(checkout, "manual.txt"), "utf8")).toBe("Earlier independent manual work\n");
-  expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("Later independent login notes\n");
+  expect(readText(join(checkout, "manual.txt"))).toBe("Earlier independent manual work\n");
+  expect(readText(join(checkout, "README.md"))).toBe("Later independent login notes\n");
 });

@@ -3417,8 +3417,8 @@ pub(crate) async fn run_session_preview_command(
         }
     };
     let mut command = tokio::process::Command::new(program);
+    mh_acp::platform::add_command_args(command.as_std_mut(), &args);
     command
-        .args(args)
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

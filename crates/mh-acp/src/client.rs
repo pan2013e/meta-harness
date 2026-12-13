@@ -1422,6 +1422,13 @@ impl AcpClient {
                 "plan" => vec![(TrajectoryEventKind::Plan, update.clone())],
                 _ => return,
             };
+            if !updates.is_empty()
+                && let Some(work) = &mut acc.background
+                && work.response_received()
+            {
+                acc.activity.record();
+                work.observe_late_update();
+            }
             for (event_kind, payload) in updates {
                 acc.trajectory_buf.push((TrajectoryEventKind::ToolCall, json!({
                     "toolCallId": parent,

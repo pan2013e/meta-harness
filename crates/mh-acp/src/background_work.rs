@@ -85,7 +85,7 @@ impl BackgroundWork {
                     if terminal(status) {
                         self.tools.remove(id);
                     } else if kind == "tool_call"
-                        && matches!(status, Some("pending" | "in_progress" | "running"))
+                        && matches!(status, None | Some("pending" | "in_progress" | "running"))
                     {
                         self.tools.insert(id.to_owned());
                     }
@@ -356,5 +356,19 @@ mod tests {
             false,
         );
         assert!(!work.can_finish(true));
+    }
+
+    #[test]
+    fn late_tool_call_without_status_is_pending_until_completed() {
+        let mut work = BackgroundWork::default();
+        work.mark_response();
+        work.observe("tool_call", &json!({"toolCallId":"late"}), false);
+        assert!(work.outstanding());
+        work.observe(
+            "tool_call_update",
+            &json!({"toolCallId":"late","status":"completed"}),
+            false,
+        );
+        assert!(work.can_finish(false));
     }
 }

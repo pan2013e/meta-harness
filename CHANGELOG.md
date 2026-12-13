@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Keep turns open for linked subagent updates and late tool calls whose status is omitted. Respect the configured Gemini home environment when detecting Gemini CLI and Antigravity sign-in.
+- Update browser fixtures for the current Mobile push section and session defaults.
+
 - Read account labels through aliases of the selected profile directory, including macOS system paths, while protecting the profile files against symlink substitution.
 - Make WebSocket tests handle asynchronous Inbox activity updates when checking pong and subscription ordering.
 

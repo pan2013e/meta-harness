@@ -154,3 +154,32 @@ test("ends an unconfirmed legacy wait after its one continuation", async ({
   expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
   expect(existsSync(join(integration, "background-start.txt"))).toBe(false);
 });
+
+test("linked child updates keep the original turn open after the parent replies", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  const path = `/api/sessions/${workspace.sessionId}?view=chat`;
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, "@codex [MOCK:BACKGROUND_SUBAGENT]", hasTouch);
+
+  await expect(page.getByText("Subagent command started.", { exact: true })).toBeVisible();
+  const activity = page.getByRole("region", { name: "Live agent activity" });
+  await expect(activity.getByText(/Waiting for background work.*@codex/)).toBeVisible();
+
+  const { messages } = await (await request.get(path)).json();
+  const parent = messages.find((message: { content: string }) => message.content === "Subagent command started.");
+  expect(parent?.turn_id).toBeTruthy();
+  await expect.poll(async () => {
+    const response = await request.get(`/api/trajectories/${parent.turn_id}`);
+    await expect(response).toBeOK();
+    const { events } = await response.json();
+    return events.flatMap((event: { payload?: { toolCallId?: string; subagent_update?: {
+      session_id: string; payload: { text: string };
+    } } }) => {
+      const child = event.payload?.subagent_update;
+      return event.payload?.toolCallId === "fixture-subagent-parent" && child?.session_id === "fixture-subagent-child"
+        ? [child.payload.text] : [];
+    });
+  }, { timeout: 9_000 }).toEqual(["Child began working.", "Child is still working.", "Child finished after the reply."]);
+  await expect(activity.getByText(/Waiting for background work/)).toHaveCount(0);
+});

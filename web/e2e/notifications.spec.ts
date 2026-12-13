@@ -55,10 +55,11 @@ test("shows mobile push as a separate card and sends a test to the current devic
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
   await page.getByRole("button", { name: "Notifications", exact: true }).click();
-  const card = page.getByRole("region", { name: "Mobile push (scheduled jobs)", exact: true });
+  const card = page.getByRole("region", { name: "Mobile push", exact: true });
+  const scheduledJobs = card.getByRole("group", { name: "Scheduled jobs" });
   await expect(card.getByRole("switch", { name: "Mobile push notifications" })).toBeChecked();
-  await expect(card.getByRole("switch", { name: "Ready for review" })).toBeChecked();
-  await expect(card.getByRole("switch", { name: "Needs approval" })).not.toBeChecked();
+  await expect(scheduledJobs.getByRole("switch", { name: "Ready for review" })).toBeChecked();
+  await expect(scheduledJobs.getByRole("switch", { name: "Needs approval" })).not.toBeChecked();
   await card.getByRole("button", { name: "Send test", exact: true }).click();
   await expect(page.getByText("Test mobile push sent.", { exact: true })).toBeVisible();
 });

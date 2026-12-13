@@ -339,6 +339,10 @@ async fn handle_prompt(
         }
         return;
     }
+    if task.contains("[MOCK:BACKGROUND_SUBAGENT]") {
+        mock_background_subagent(id, &sid, &stdout).await;
+        return;
+    }
     if let Some(ms) = extract_tag_attr(&task, "[MOCK:BACKGROUND", "ms")
         .and_then(|value| value.parse::<u64>().ok())
     {
@@ -1048,6 +1052,65 @@ async fn handle_prompt(
     }
 }
 
+async fn mock_background_subagent(
+    id: Option<Value>,
+    sid: &str,
+    stdout: &Arc<Mutex<tokio::io::Stdout>>,
+) {
+    write_json(
+        stdout,
+        json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "fixture-subagent-parent",
+                "name": "invoke_subagent", "title": "invoke_subagent", "kind": "execute",
+                "status": "in_progress"
+            }}
+        }),
+    )
+    .await;
+    emit_update(
+        stdout,
+        sid,
+        "agent_message_chunk",
+        json!({
+            "type": "text", "text": "Subagent command started."
+        }),
+    )
+    .await;
+    if let Some(id) = id {
+        write_json(
+            stdout,
+            json!({
+                "jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}
+            }),
+        )
+        .await;
+    }
+    // The child links on its first frame only. Later frames arrive after
+    // both the initial grace period and the first frame's quiet window.
+    for (delay, text, linked) in [
+        (500, "Child began working.", true),
+        (1750, "Child is still working.", false),
+        (1750, "Child finished after the reply.", false),
+    ] {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        let mut params = json!({"sessionId": "fixture-subagent-child", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}
+        }});
+        if linked {
+            params["parentToolCallId"] = json!("fixture-subagent-parent");
+        }
+        write_json(
+            stdout,
+            json!({
+                "jsonrpc": "2.0", "method": "session/update", "params": params,
+            }),
+        )
+        .await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn mock_background_turn(
     id: Option<Value>,
@@ -1117,7 +1180,7 @@ async fn mock_background_turn(
             stdout,
             update(json!({
                 "sessionUpdate":"tool_call", "toolCallId":"generic", "kind":"execute",
-                "title":"Fixture command", "status":"in_progress"
+                "title":"Fixture command"
             })),
         )
         .await;

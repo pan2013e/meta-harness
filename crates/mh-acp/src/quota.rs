@@ -1131,6 +1131,21 @@ fn codex_credentials_present(profile: Option<&Path>) -> bool {
     profile_home(profile, "CODEX_HOME", ".codex").is_some_and(|dir| dir.join("auth.json").is_file())
 }
 
+fn google_probe_profile(adapter: &AdapterConfig, agy: bool) -> Option<&Path> {
+    let key = if agy {
+        "GEMINI_HOME"
+    } else {
+        "GEMINI_CLI_HOME"
+    };
+    adapter.profile_dir.as_deref().or_else(|| {
+        adapter
+            .extra_env
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .map(Path::new)
+    })
+}
+
 pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
     let mut results = Vec::new();
 
@@ -1177,6 +1192,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                 )
             }
             "google_local" => {
+                let profile = google_probe_profile(cfg, agy);
                 let signed_in = has_google_cli_auth(profile, agy);
                 let has_key = std::env::var_os("GEMINI_API_KEY").is_some_and(|v| !v.is_empty())
                     || std::env::var_os("GOOGLE_API_KEY").is_some_and(|v| !v.is_empty());
@@ -1228,6 +1244,65 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_google_probe_uses_the_configured_cli_profile_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let agy = root.path().join("agy");
+        let gemini = root.path().join("gemini");
+        let agy_token = agy.join("antigravity-cli/antigravity-oauth-token");
+        let gemini_token = gemini.join(".gemini/oauth_creds.json");
+        for token in [agy_token, gemini_token] {
+            std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+            std::fs::write(token, "{}").unwrap();
+        }
+        let mut adapter = AdapterConfig {
+            extra_env: [
+                ("GEMINI_HOME".into(), agy.to_string_lossy().into_owned()),
+                (
+                    "GEMINI_CLI_HOME".into(),
+                    gemini.to_string_lossy().into_owned(),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+
+        assert_eq!(google_probe_profile(&adapter, true), Some(agy.as_path()));
+        assert_eq!(
+            google_probe_profile(&adapter, false),
+            Some(gemini.as_path())
+        );
+        assert!(has_google_cli_auth(
+            google_probe_profile(&adapter, true),
+            true
+        ));
+        assert!(has_google_cli_auth(
+            google_probe_profile(&adapter, false),
+            false
+        ));
+
+        let unsigned = root.path().join("unsigned");
+        adapter.profile_dir = Some(unsigned.clone());
+        assert_eq!(
+            google_probe_profile(&adapter, true),
+            Some(unsigned.as_path())
+        );
+        assert!(!has_google_cli_auth(
+            google_probe_profile(&adapter, true),
+            true
+        ));
+        assert!(!has_google_cli_auth(
+            google_probe_profile(&adapter, false),
+            false
+        ));
+
+        adapter.profile_dir = None;
+        adapter
+            .extra_env
+            .insert("GEMINI_HOME".into(), String::new());
+        assert_eq!(google_probe_profile(&adapter, true), None);
+    }
 
     #[tokio::test]
     async fn shared_usage_respects_adapter_opt_out() {

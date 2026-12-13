@@ -826,6 +826,7 @@ fn safe_delta(path: &RelPath) -> bool {
 
 // Read the direct HEAD rather than following a chain of symbolic branches.
 // Linked checkouts on older Git also store it in a regular files-backend file.
+// Parenthesize case patterns for Bash 3.2 when the caller uses $().
 fn direct_head(path: &str) -> String {
     let git = git(path);
     format!(
@@ -838,9 +839,9 @@ if [ -L "$head" ] || [ ! -f "$head" ]; then
 fi
 value=$(cat "$head") || exit 125
 case "$value" in
-  'ref: refs/'*) printf '%s\n' "${{value#ref: }}" ;;
-  *)
-    case "$value" in ''|*[!0-9a-fA-F]*) exit 125 ;; esac
+  ('ref: refs/'*) printf '%s\n' "${{value#ref: }}" ;;
+  (*)
+    case "$value" in (''|*[!0-9a-fA-F]*) exit 125 ;; esac
     [ "${{#value}}" -eq 40 ] || [ "${{#value}}" -eq 64 ] || exit 125
     ;;
 esac"#
@@ -905,7 +906,7 @@ fn checkout_fingerprint(path: &str) -> String {
   cd {path}
   admin=$({git} rev-parse --absolute-git-dir)
   scratch=$(mktemp -d "$admin/mh-fingerprint-XXXXXXXX")
-  trap 'rm -f -- "$scratch/status" "$scratch/digest" "$scratch/paths"; rmdir -- "$scratch"' EXIT
+  trap 'rm -f -- "$scratch/stream" "$scratch/digest" "$scratch/paths"; rmdir -- "$scratch"' EXIT
   if command -v sha256sum >/dev/null 2>&1; then
     hash_stream() {{ sha256sum; }}
   elif command -v shasum >/dev/null 2>&1; then
@@ -917,18 +918,16 @@ fn checkout_fingerprint(path: &str) -> String {
     exit 125
   fi
   digest() {{
-    # A POSIX pipeline streams the checkout without a separate FIFO reader.
-    # Keep the producer's status because POSIX sh reports only the last stage.
-    (
-      status=0
-      "$@" || status=$?
-      printf '%s\n' "$status" > "$scratch/status"
-    ) | hash_stream > "$scratch/digest"
-    read -r status < "$scratch/status"
+    mkfifo "$scratch/stream"
+    hash_stream < "$scratch/stream" > "$scratch/digest" &
+    reader=$!
+    status=0
+    "$@" > "$scratch/stream" || status=$?
+    wait "$reader"
     test "$status" -eq 0 || exit "$status"
     read -r hash rest < "$scratch/digest"
     printf '%s\n' "$hash"
-    rm -f -- "$scratch/status" "$scratch/digest"
+    rm -f -- "$scratch/stream" "$scratch/digest"
   }}
   staged=$(digest {git} ls-files --stage -z)
   unstaged=$(digest {git} diff --no-ext-diff --no-textconv --no-renames --binary --full-index --ignore-submodules=none --)
@@ -2315,11 +2314,12 @@ mod tests {
         assert!(output.status.success());
         let command = direct_head(root.to_str().unwrap());
         assert!(!command.contains("--no-recurse"));
+        let command = format!("attached=$({command})\nprintf '%s\\n' \"$attached\"");
         assert_eq!(shell(root, &command).stdout, b"refs/heads/alias\n");
         assert!(shell(root, "git checkout --detach -q").status.success());
         let detached = shell(root, &command);
         assert!(detached.status.success());
-        assert!(detached.stdout.is_empty());
+        assert_eq!(detached.stdout, b"\n");
     }
 
     #[test]

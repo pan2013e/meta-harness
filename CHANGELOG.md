@@ -15,6 +15,7 @@
 ### Fixed
 
 - Unify Settings headers, numeric controls, notifications, and harness account layouts across desktop and mobile.
+- Keep the workspace header and iOS Home Screen safe area on one opaque surface.
 - Apply approved base updates once active turns release their checkouts.
 
 ## 2.18.7

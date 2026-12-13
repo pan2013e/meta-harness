@@ -392,7 +392,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-elevated/40 px-5 sm:gap-4 sm:px-6 sm:py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-panel px-5 sm:gap-4 sm:px-6 sm:py-3">
           <div className="flex min-w-0 items-center gap-2">
             {mobileDetail && <div className="sm:hidden">
               <IconButton icon={ArrowLeft} label="Back to Settings sections" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {

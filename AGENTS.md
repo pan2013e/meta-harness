@@ -4,7 +4,7 @@
 
 This document defines the mandatory architecture invariants, engineering standards, platform constraints, and verification gates for **any coding agent or developer** implementing **Meta-Harness**.
 
-Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocols, storage, and UI contracts. Use [the developer guide](docs/DEVELOPMENT.md) for setup and the [helper script guide](docs/SCRIPTS.md) to find build, test, screenshot, and release commands. For user workflows, see [the usage guide](docs/USAGE.md).
+Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocols, storage, and UI contracts, and follow [the UI guidelines](docs/UI-GUIDELINES.md) (including its UI review checklist) for every frontend or UI change. Use [the developer guide](docs/DEVELOPMENT.md) for setup and the [helper script guide](docs/SCRIPTS.md) to find build, test, screenshot, and release commands. For user workflows, see [the usage guide](docs/USAGE.md).
 
 ---
 
@@ -149,6 +149,7 @@ When changing an area in an oversized module, first extract the affected area in
   - `cargo test --locked --workspace`
 
 ### Frontend (`web/*`)
+- Every UI change must follow [docs/UI-GUIDELINES.md](docs/UI-GUIDELINES.md) and complete its [UI review checklist](docs/UI-GUIDELINES.md#10-mandatory-ui-change-checklist) across affected screens, sibling patterns, and all four themes before handoff.
 - Strict TypeScript (`"strict": true`, zero `any` in domain models).
 - Virtualize chat and trajectory lists (`@tanstack/react-virtual`) and memoize rows so streaming tokens across parallel agents sustain 60fps.
 - **Pre-completion checks**:

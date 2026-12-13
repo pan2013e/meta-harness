@@ -80,16 +80,19 @@ async fn save_edit(
         .resolve_session_repo_root(&session)
         .map_err(map_switch_err)?;
     let etag = file_etag(content.as_bytes());
-    let commit = if mh_acp::ssh_worktrees::is_remote(&repo) {
-        Some(
-            mh_acp::ssh_worktrees::commit_remote_file_edit(
-                &root,
-                &path,
-                previous.as_bytes(),
-                content.as_bytes(),
-            )
-            .await
-            .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?,
+    let (commit, previous_head) = if mh_acp::ssh_worktrees::is_remote(&repo) {
+        (
+            Some(
+                mh_acp::ssh_worktrees::commit_remote_file_edit(
+                    &root,
+                    &path,
+                    previous.as_bytes(),
+                    content.as_bytes(),
+                )
+                .await
+                .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?,
+            ),
+            None,
         )
     } else {
         let verified = mh_acp::worktree::prepare_file_edit(&repo, &root, &path)
@@ -128,9 +131,9 @@ async fn save_edit(
                     return Err(err_resp(StatusCode::CONFLICT, error.to_string()));
                 }
             };
-            Some(head)
+            (Some(head), Some(verified.head().to_owned()))
         } else {
-            None
+            (None, None)
         }
     };
     if let (Some(head), Some(branch)) = (commit.as_ref(), session.integration_branch.as_deref()) {
@@ -152,7 +155,15 @@ async fn save_edit(
         }
         state
             .switch
-            .after_integration_commit(&session, "user-edit", &root, branch, head.clone(), "user")
+            .after_integration_commit(
+                &session,
+                "user-edit",
+                &root,
+                branch,
+                head.clone(),
+                previous_head.as_deref(),
+                "user",
+            )
             .await;
     }
     Ok(Json(json!({"etag": etag, "commit": commit})))

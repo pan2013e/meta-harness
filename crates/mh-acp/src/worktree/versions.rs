@@ -17,15 +17,28 @@ pub struct SavedRevision {
     pub sha: String,
     pub subject: String,
     pub committed_at: i64,
+    #[serde(skip)]
+    pub first_parent: Option<String>,
+}
+
+pub async fn integration_tip(repo: &Path, branch: &str) -> Result<String, AcpError> {
+    git_value(
+        repo,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )
+    .await
+}
+
+fn history_range(tip: &str, base: Option<&str>) -> String {
+    base.map_or_else(|| tip.to_owned(), |base| format!("{base}..{tip}"))
 }
 
 pub async fn saved_revisions(
     repo: &Path,
-    branch: &str,
+    tip: &str,
     base: Option<&str>,
 ) -> Result<Vec<SavedRevision>, AcpError> {
-    let tip = format!("refs/heads/{branch}");
-    let range = base.map_or_else(|| tip.clone(), |base| format!("{base}..{tip}"));
+    let range = history_range(tip, base);
     let revisions = git_value(
         repo,
         &[
@@ -33,7 +46,7 @@ pub async fn saved_revisions(
             "--first-parent",
             "--no-notes",
             "--no-show-signature",
-            "--format=%H%x00%ct%x00%s",
+            "--format=%H%x00%ct%x00%P%x00%s",
             &format!("--max-count={HISTORY_LIMIT}"),
             &range,
             "--",
@@ -49,12 +62,40 @@ pub async fn saved_revisions(
     Ok(versions)
 }
 
+pub async fn in_recent_history(
+    repo: &Path,
+    tip: &str,
+    base: Option<&str>,
+    revision: &str,
+) -> Result<bool, AcpError> {
+    if Some(revision) == base {
+        return Ok(true);
+    }
+    let history = first_parent_history(repo, &history_range(tip, base), HISTORY_LIMIT).await?;
+    Ok(history.lines().any(|sha| sha == revision))
+}
+
+async fn first_parent_history(repo: &Path, range: &str, limit: usize) -> Result<String, AcpError> {
+    git_value(
+        repo,
+        &[
+            "rev-list",
+            "--first-parent",
+            &format!("--max-count={limit}"),
+            range,
+            "--",
+        ],
+    )
+    .await
+}
+
 fn parse_revisions(output: &str) -> impl Iterator<Item = SavedRevision> {
     output.lines().filter_map(|line| {
-        let mut fields = line.splitn(3, '\0');
+        let mut fields = line.splitn(4, '\0');
         Some(SavedRevision {
             sha: fields.next()?.to_owned(),
             committed_at: fields.next()?.parse().ok()?,
+            first_parent: fields.next()?.split_whitespace().next().map(str::to_owned),
             subject: fields.next()?.to_owned(),
         })
     })
@@ -76,7 +117,7 @@ pub async fn describe_revisions<'a>(
             "--no-walk=unsorted",
             "--no-notes",
             "--no-show-signature",
-            "--format=%H%x00%ct%x00%s",
+            "--format=%H%x00%ct%x00%P%x00%s",
             "--stdin",
         ],
         input.as_bytes(),
@@ -175,14 +216,20 @@ pub struct UndoPreview {
     pub unified_diff: String,
 }
 
+#[derive(Clone, Copy)]
+pub enum UndoBoundary<'a> {
+    Integration { previous_head: &'a str },
+    Commit { session_base: &'a str },
+}
+
 pub async fn preview_undo(
     repo: &Path,
     checkout: &Path,
     sha: &str,
-    base: Option<&str>,
+    boundary: UndoBoundary<'_>,
 ) -> Result<UndoPreview, AcpError> {
     let verified = checked_undo_checkout(repo, checkout).await?;
-    let (_, diff) = undo_tree(checkout, verified.head(), sha, base).await?;
+    let (_, diff) = undo_tree(checkout, verified.head(), sha, boundary).await?;
     Ok(UndoPreview {
         expected_head: verified.head().to_owned(),
         unified_diff: diff,
@@ -193,7 +240,7 @@ pub async fn apply_undo(
     repo: &Path,
     checkout: &Path,
     sha: &str,
-    base: Option<&str>,
+    boundary: UndoBoundary<'_>,
     expected_head: &str,
 ) -> Result<String, AcpError> {
     let verified = checked_undo_checkout(repo, checkout).await?;
@@ -203,7 +250,7 @@ pub async fn apply_undo(
             "The workspace changed. Open a new undo preview.".into(),
         ));
     }
-    let (tree, _) = undo_tree(checkout, head, sha, base).await?;
+    let (tree, _) = undo_tree(checkout, head, sha, boundary).await?;
     let commit = super::promotion_commit(
         checkout,
         &tree,
@@ -246,41 +293,54 @@ async fn undo_tree(
     checkout: &Path,
     head: &str,
     sha: &str,
-    base: Option<&str>,
+    boundary: UndoBoundary<'_>,
 ) -> Result<(String, String), AcpError> {
     let blocked = || {
         AcpError::Git(
         "This change cannot be isolated in the current history. Try this version in a new chat.".into()
     )
     };
-    let range = base.map_or_else(|| head.to_owned(), |base| format!("{base}..{head}"));
-    let log = git_value(
+    let too_old = || {
+        AcpError::Git(
+            "This change is too far back to undo here. Try this version in a new chat.".into(),
+        )
+    };
+    let inferred_base = match boundary {
+        UndoBoundary::Commit { session_base } => Some(session_base),
+        UndoBoundary::Integration { .. } => None,
+    };
+    let log = first_parent_history(
         checkout,
-        &[
-            "rev-list",
-            "--first-parent",
-            &format!("--max-count={}", MAX_UNDO_COMMITS + 1),
-            &range,
-            "--",
-        ],
+        &history_range(head, inferred_base),
+        MAX_UNDO_COMMITS + 1,
     )
     .await?;
     let commits: Vec<_> = log.lines().collect();
-    let position = commits
-        .iter()
-        .position(|id| *id == sha)
-        .ok_or_else(blocked)?;
-    let parent = git_value(checkout, &["rev-parse", &format!("{sha}^1")])
-        .await
-        .map_err(|_| blocked())?;
-    // For inferred entries, require a provable boundary with upstream history.
-    // Recorded revisions can still be reversed after a fast-forward promotion.
-    if let Some(base) = base {
-        let oldest = commits.last().ok_or_else(blocked)?;
-        if git_value(checkout, &["rev-parse", &format!("{oldest}^1")]).await? != base {
-            return Err(blocked());
+    let position = commits.iter().position(|id| *id == sha).ok_or_else(|| {
+        if commits.len() > MAX_UNDO_COMMITS {
+            too_old()
+        } else {
+            blocked()
         }
-    }
+    })?;
+    let parent = match boundary {
+        UndoBoundary::Integration { previous_head } => {
+            let span = first_parent_history(
+                checkout,
+                &history_range(sha, Some(previous_head)),
+                MAX_UNDO_COMMITS + 1,
+            )
+            .await?;
+            verify_first_parent_boundary(checkout, &span, previous_head).await?;
+            previous_head.to_owned()
+        }
+        UndoBoundary::Commit { session_base } => {
+            verify_first_parent_boundary(checkout, &log, session_base).await?;
+            git_value(checkout, &["rev-parse", &format!("{sha}^1")])
+                .await
+                .map_err(|_| blocked())?
+        }
+    };
     let changes = git_value(
         checkout,
         &[
@@ -392,10 +452,36 @@ async fn undo_tree(
         MAX_UNDO_PATCH,
     )
     .await?;
-    if truncated || diff.is_empty() {
+    if truncated {
+        return Err(AcpError::Git(
+            "This reversal is too large to preview. Try this version in a new chat.".into(),
+        ));
+    }
+    if diff.is_empty() {
         return Err(blocked());
     }
     Ok((tree, diff))
+}
+
+async fn verify_first_parent_boundary(
+    checkout: &Path,
+    history: &str,
+    boundary: &str,
+) -> Result<(), AcpError> {
+    let last = history.lines().last();
+    if let Some(last) = last
+        && git_value(checkout, &["rev-parse", &format!("{last}^1")])
+            .await
+            .is_ok_and(|parent| parent == boundary)
+    {
+        return Ok(());
+    }
+    let message = if history.lines().count() > MAX_UNDO_COMMITS {
+        "This change is too far back to undo here. Try this version in a new chat."
+    } else {
+        "This change cannot be isolated in the current history. Try this version in a new chat."
+    };
+    Err(AcpError::Git(message.into()))
 }
 
 async fn diff_paths(checkout: &Path, base: &str, head: &str) -> Result<HashSet<String>, AcpError> {

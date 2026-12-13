@@ -206,9 +206,9 @@ pub async fn recover(
                     let merged = apply_recovered_commit(&state, &session, &repo, &integration, branch, &commit).await?;
                     drop(_merge);
                     drop(_checkouts);
-                    if let Some(merged) = merged {
+                    if let Some((merged, previous_head)) = merged {
                         state.switch.after_integration_commit(
-                            &session, &turn, &integration, branch, merged, "git-broker",
+                            &session, &turn, &integration, branch, merged, Some(&previous_head), "git-broker",
                         ).await;
                     }
                 }
@@ -286,13 +286,17 @@ async fn apply_recovered_commit(
     integration: &FsPath,
     branch: &str,
     commit: &str,
-) -> Result<Option<String>, RouteError> {
+) -> Result<Option<(String, String)>, RouteError> {
     let merged = mh_acp::worktree::merge_published_member(integration, branch, commit, false)
         .await
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
     match merged {
-        mh_acp::MergeOutcome::Clean { merged_sha, .. } => {
+        mh_acp::MergeOutcome::Clean {
+            merged_sha,
+            previous_head,
+            ..
+        } => {
             if let Ok(diff) = mh_acp::get_session_diff_summary(
                 repo,
                 integration,
@@ -309,7 +313,7 @@ async fn apply_recovered_commit(
                     diff_stat: diff.diff_stat,
                 });
             }
-            Ok(Some(merged_sha))
+            Ok(Some((merged_sha, previous_head)))
         }
         mh_acp::MergeOutcome::NoChanges => Ok(None),
         mh_acp::MergeOutcome::Conflict {

@@ -66,6 +66,7 @@ pub enum MergeOutcome {
     NoChanges,
     Clean {
         merged_sha: String,
+        previous_head: String,
         diff_stat: DiffStat,
         touched_files: Vec<String>,
     },
@@ -1343,6 +1344,7 @@ pub async fn merge_published_member(
             compute_numstat_between(integration_wt, &before_merge, &merged_sha).await;
         return Ok(MergeOutcome::Clean {
             merged_sha,
+            previous_head: before_merge,
             diff_stat,
             touched_files,
         });

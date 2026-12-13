@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 53;
+pub const LATEST_SCHEMA_VERSION: i64 = 54;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1025,6 +1025,20 @@ pub(crate) fn apply_migrations_through(
                 PRIMARY KEY(session_id, commit_sha)
              );
              INSERT INTO schema_migrations(version) VALUES (53);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 54 && latest_version >= 54 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE session_versions ADD COLUMN previous_head TEXT;
+             ALTER TABLE session_versions ADD COLUMN integrated_at INTEGER;
+             UPDATE session_versions SET integrated_at = 0 WHERE chain_id IS NOT NULL;
+             CREATE INDEX idx_session_versions_recent ON session_versions(session_id, integrated_at DESC)
+                 WHERE integrated_at IS NOT NULL;
+             CREATE INDEX idx_session_versions_named ON session_versions(session_id, commit_sha)
+                 WHERE name IS NOT NULL;
+             INSERT INTO schema_migrations(version) VALUES (54);
              COMMIT;",
         )?;
     }

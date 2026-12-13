@@ -1239,6 +1239,7 @@ export interface SavedVersion {
   name: string | null;
   task: string | null;
   can_undo: boolean;
+  current: boolean;
 }
 
 export interface UndoVersionPreview {

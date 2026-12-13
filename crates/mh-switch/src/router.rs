@@ -4545,6 +4545,7 @@ impl SwitchEngine {
                         &int_wt,
                         int_br,
                         head,
+                        pre_head_sha,
                         &member.handle,
                     )
                     .await;
@@ -4656,6 +4657,7 @@ impl SwitchEngine {
                 Ok(MergeOutcome::NoChanges) => {}
                 Ok(MergeOutcome::Clean {
                     merged_sha,
+                    previous_head,
                     diff_stat,
                     touched_files: git_touched,
                 }) => {
@@ -4703,6 +4705,7 @@ impl SwitchEngine {
                         &int_wt,
                         int_br,
                         merged_sha,
+                        Some(&previous_head),
                         &member.handle,
                     )
                     .await;

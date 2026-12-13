@@ -1,5 +1,5 @@
 import { openSessionVersions } from "../../sessionVersionActions";
-import { History } from "lucide-react";
+import { Bookmark, History } from "lucide-react";
 import { Badge } from "../common/Badge";
 import { confirm } from "../common/confirm";
 import { LongPressArea } from "../common/LongPressArea";
@@ -605,7 +605,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
             },
             ...(contextTarget.integration_branch ? [{
-              label: "Saved versions", icon: History,
+              label: "Saved versions", icon: Bookmark,
               action: () => {
                 onNavigate?.();
                 openSessionVersions(contextTarget.id);

@@ -81,7 +81,10 @@ export function VersionHistory({ target, onClose }: { target: SessionVersionsTar
               setNaming(false);
             }}>
             <span className="min-w-0 break-all text-sm font-medium">{entry.name ?? entry.subject}</span>
-            <span className="text-xs text-ink-muted"><code>{entry.sha.slice(0, 12)}</code> · {new Date(entry.committed_at * 1000).toLocaleString()}</span>
+            <span className="text-xs text-ink-muted">
+              {entry.current && <span className="mr-2 rounded bg-brand-soft px-1.5 py-0.5 font-medium text-brand-ink">Current</span>}
+              <code>{entry.sha.slice(0, 12)}</code> · {new Date(entry.committed_at * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+            </span>
           </Button>
           {selectedSha === entry.sha && <div className="space-y-2 border-t border-line px-3 pb-3 pt-2">
             {entry.name && <p className="text-sm text-ink-soft">{entry.subject}</p>}

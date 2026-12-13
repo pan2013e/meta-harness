@@ -150,3 +150,64 @@ test("can reverse a fast-forwarded change without editing the promoted checkout"
   expect(fixtureGit(server.projectPath, "rev-parse", "HEAD").trim()).toBe(promotedHead);
   expect((await versionList(request, id)).find((entry) => entry.sha === reversal)?.can_undo).toBe(true);
 });
+
+test("reverses all commits in one fast-forward and preserves the actual preceding checkout", async ({
+  page, request, workspace, hasTouch,
+}) => {
+  const id = workspace.sessionId;
+  const route = `/api/sessions/${id}`;
+  await expect(await request.patch(route, {
+    data: { permission_policy: "full_access", check_command_override: "exit 0" },
+  })).toBeOK();
+  const snapshot = async () => (await (await request.get(`${route}?view=chat`)).json()).session;
+  const checkout: string = (await snapshot()).integration_wt_path;
+  writeFileSync(join(checkout, "manual.txt"), "Earlier independent manual work\n");
+  fixtureGit(checkout, "add", "--", "manual.txt");
+  fixtureGit(checkout, "commit", "-m", "Keep manual notes");
+  const before = fixtureGit(checkout, "rev-parse", "HEAD").trim();
+
+  const git = "git -c user.name=Fixture -c user.email=fixture@local";
+  const command = [
+    "echo sidebar>sidebar.txt",
+    "git add -- sidebar.txt",
+    `${git} commit -m sidebar-change`,
+    "echo navigation>navigation.txt",
+    "git add -- navigation.txt",
+    `${git} commit -m navigation-change`,
+  ].join(" && ");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, `@codex Update the sidebar in two commits. [MOCK:SH cmd="${command}"]`, hasTouch);
+  await expect.poll(async () => {
+    const check = (await snapshot()).last_check_status;
+    return check?.status;
+  }).toBe("passed");
+
+  const task = (await versionList(request, id)).find((entry) => entry.task?.includes("Update the sidebar in two commits"));
+  expect(task?.current).toBe(true);
+  const revision = task!.sha;
+  expect(fixtureGit(checkout, "rev-parse", `${revision}~2`).trim()).toBe(before);
+  expect(fixtureGit(checkout, "rev-list", "--parents", "-n", "1", revision).trim().split(" ")).toHaveLength(2);
+  const intermediate = fixtureGit(checkout, "rev-parse", `${revision}^1`).trim();
+  expect((await versionList(request, id)).some((entry) => entry.sha === intermediate)).toBe(false);
+  const independent = await trackedSave(request, id, "README.md", "Later independent login notes\n");
+  await expect.poll(async () => {
+    const check = (await snapshot()).last_check_status;
+    return [check?.status, check?.commit_sha];
+  }).toEqual(["passed", independent]);
+
+  await clickWorkspaceAction(page, "Saved versions", hasTouch);
+  const history = page.getByRole("dialog", { name: "Saved versions" });
+  await expect(history.getByRole("button", { name: /Current/ })).toContainText(independent.slice(0, 12));
+  await history.getByRole("button", { name: new RegExp(revision.slice(0, 12)) }).click();
+  await history.getByRole("button", { name: "Undo this change" }).click();
+  const preview = page.getByRole("dialog", { name: "Preview reversal" });
+  await expect(preview.getByRole("button", { name: /sidebar.txt/ })).toBeVisible();
+  await expect(preview.getByRole("button", { name: /navigation.txt/ })).toBeVisible();
+  await expect(preview.getByRole("button", { name: /manual.txt|README.md/ })).toHaveCount(0);
+  await preview.getByRole("button", { name: "Confirm reversal" }).click();
+  await expect(history.getByRole("button", { name: "Undo reversal" })).toBeVisible();
+  expect(existsSync(join(checkout, "sidebar.txt"))).toBe(false);
+  expect(existsSync(join(checkout, "navigation.txt"))).toBe(false);
+  expect(readFileSync(join(checkout, "manual.txt"), "utf8")).toBe("Earlier independent manual work\n");
+  expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("Later independent login notes\n");
+});

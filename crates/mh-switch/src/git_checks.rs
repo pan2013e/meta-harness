@@ -65,6 +65,7 @@ struct PendingCheck {
 }
 
 impl SwitchEngine {
+    #[allow(clippy::too_many_arguments)]
     pub async fn after_integration_commit(
         self: &Arc<Self>,
         session: &Session,
@@ -72,28 +73,36 @@ impl SwitchEngine {
         checkout: &Path,
         branch: &str,
         commit: String,
+        previous_head: Option<&str>,
         member: &str,
     ) {
-        self.schedule_check(session, chain_id, checkout, branch, commit, member, false)
-            .await;
+        self.schedule_check(
+            session,
+            chain_id,
+            checkout,
+            branch,
+            commit,
+            previous_head,
+            member,
+            false,
+        )
+        .await;
     }
 
     async fn record_saved_revision(
         &self,
         session: &Session,
-        checkout: &Path,
         commit: &str,
+        previous_head: Option<&str>,
         chain_id: &str,
     ) -> Result<(), SwitchError> {
         let repo = self.resolve_session_repo_root(session)?;
-        if mh_acp::ssh_worktrees::is_remote(&repo)
-            || mh_acp::get_head_sha(checkout).await.as_deref() != Some(commit)
-        {
+        if mh_acp::ssh_worktrees::is_remote(&repo) || previous_head == Some(commit) {
             return Ok(());
         }
         mh_acp::worktree::versions::retain_revision(&repo, &session.id, commit).await?;
         self.store
-            .record_session_version(&session.id, commit, chain_id)?;
+            .record_session_version(&session.id, commit, previous_head, chain_id)?;
         Ok(())
     }
 
@@ -107,11 +116,12 @@ impl SwitchEngine {
         checkout: &Path,
         branch: &str,
         commit: String,
+        previous_head: Option<&str>,
         member: &str,
         holds_checkout: bool,
     ) {
         if let Err(error) = self
-            .record_saved_revision(session, checkout, &commit, chain_id)
+            .record_saved_revision(session, &commit, previous_head, chain_id)
             .await
         {
             tracing::warn!(%error, "Could not retain the saved workspace revision");

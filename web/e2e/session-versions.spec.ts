@@ -6,6 +6,8 @@ import type { SavedVersion } from "../src/types/api";
 
 // Git on Windows runners checks files out with CRLF line endings.
 const readText = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+// Each test runs several integrations and reversals; slow macOS runners exceed 30 s.
+test.describe.configure({ timeout: 90_000 });
 
 async function trackedSave(request: APIRequestContext, id: string, name: string, content: string) {
   const path = `/api/sessions/${id}/files/${name}`;

@@ -265,14 +265,15 @@ Always use existing shared primitives instead of raw `<button>`, `<select>`, `<i
 - **Concrete numbers** (agent hop limits, editor font size, timeouts, cache limits):
   - **Do:** Use the shared `NumberStepper` **(to add)** (`−` `IconButton` + numeric `<input inputMode="numeric">` + `+` `IconButton`, enforcing `min`/`max`, paired with a `"Use app default (N)"` `Switch` or reset action where inheritance applies, and an `"Unlimited"` `Switch` where supported), or a range slider showing the live value beside the label (`Agent hop limit · 12 hops`) with `min`/`max` labels in `text-xs tabular-nums text-ink-muted` beneath the track ends.
   - **Don't:** Use `Select` to list a range of numbers (`2, 3, 4, …, 32`), or build custom one-off `−`/`+` `<Button variant="plain">` pairs with mismatched heights.
-- **Enumerations (`Select`):** Use `Select` only for discrete named options (approval mode, guidance mode, harness adapter, model). Never use a raw HTML `<select>`.
+- **Enumerations (`Select`):** Use `Select` only for discrete named options (approval mode, harness adapter, model). Never use a raw HTML `<select>`.
 
 ### Switches, menus, and confirmations
 
 - **Switch:** Always pair with visible text (`SettingRow` label, or `"Enabled"` beside the switch in list cards). Ensure `pointer-coarse:min-h-11 pointer-coarse:min-w-11` hit area on touch.
 - **Menus (`useContextMenu`):** Sentence case items; append `…` when opening a dialog or picker; never repeat a split button's main action inside its dropdown; pass `toggleOnAnchor: true` when tapping the trigger again should close the menu.
 - **Confirmations (`confirm()`):** Required for every irreversible or interrupting action (delete chat, delete archived sessions, sign out, discard recovery bundle, save interrupted work as branch, reset advanced settings).
-  - State the exact consequences, including stopped agents/turns, affected linked harness conversations, and side effects such as auto-discarded recovery bundles with their size (`Saved recovery files for this chat (4.5 GiB) will be discarded.`). Show side-effect notes conditionally only when applicable.
+  - State the exact consequences, including stopped agents/turns, affected linked harness conversations, and side effects.
+  - For chat deletion, use: `"Agent checkouts, build caches and ignored files are deleted. Uncommitted edits are kept on a recovery branch."` Add the conditional line `"@x has unsaved Git work from an interrupted turn. It will be discarded."` only when it applies. Show a byte size only on the Storage panel's discard confirm for older `-upper`/`-git` bundles.
   - Use `tone: "danger"` for destructive actions (automatically focuses `Cancel`).
 - **Tooltips (`Tooltip`) and `HelpBubble`:** Never use raw `title=`. Use `Tooltip` only for supplemental hints or full truncated values (essential values, limits, and reset times must stay visible in the layout). Use `HelpBubble` (`?`) for optional multi-sentence explanations.
 
@@ -308,8 +309,10 @@ Every container holding user data, paths, URLs, emails, or long labels must have
 
 ### Sketchboard zoomed-out cards
 
-- Below `0.7` zoom, preserve each card's real aspect ratio using a proportional placeholder (title bar with `line-clamp-1`, status, skeleton lines / checklist progress) rather than collapsing to a tiny strip; anchor edges to the rendered bounds.
-- Below `0.6` zoom, hide edge labels until hover or focus.
+Follow `web/src/components/whiteboard/overviewGeometry.ts`:
+- Below `OVERVIEW_ZOOM` (`0.7`): render a one-line title (`line-clamp-1`), status, and progress with no overlap.
+- Below `EDGE_LABEL_ZOOM` (`0.6`): hide edge labels until hover or focus.
+- Anchor arrows to the rendered overview bounds.
 
 ---
 
@@ -324,9 +327,8 @@ Every container holding user data, paths, URLs, emails, or long labels must have
 
 When installed via Safari **Add to Home Screen** (`display-mode: standalone` / `viewport-fit=cover`):
 - **Single continuous opaque surface:** The iOS status-bar safe-area strip and `.workspace-header` must form **one unbroken, opaque surface** painted with `--mh-panel` (`bg-panel`) from `y = 0` down to the header's bottom `border-line`, matching `SettingsDialog` (`presentation="mobile-full-height"`).
-- **No seam, no blur, no dimmed header:** Never leave a darker black status-bar band above the header, never apply translucency or `backdrop-filter` blur to the workspace header or status strip, and keep header icons/text at full contrast (`text-ink` / `text-ink-soft` on solid `bg-panel`).
-- **Keep `<meta name="theme-color">` and status-bar meta aligned:** `applyThemeToDom` updates `meta[name="theme-color"]` to `--mh-panel` for all four themes; verify both dark themes and Paper Daylight (`#ffffff`) in standalone mode.
-- **Overlays own their safe-area top:** The mobile sidebar drawer, its backdrop, and full-height sheets must each paint their own opaque safe-area top so dimmed backdrops or scrolled chat rows never bleed into the status bar.
+- **No seam, no blur, full contrast:** There must be no darker status-bar band, no visible seam above the header, no translucency or blur over the status strip or header, and full-contrast header icons and text across all four themes (including Paper Daylight `#ffffff`).
+- **Overlays match the top surface:** The mobile sidebar drawer, its backdrop, and full-height sheets must preserve an opaque safe-area top so dimmed backdrops or scrolled chat rows never bleed into the status bar.
 
 ### Touch targets, gestures, and motion
 
@@ -357,7 +359,7 @@ Keep global, session-level, and mobile actions in their designated homes so head
 - **Ellipsis character:** Always use the single Unicode character `…` (`U+2026`), never three ASCII dots `...`. Append `…` to buttons and menu items that open a dialog, picker, or further prompt (`Switch account…`, `From folder…`, `Import harness session…`).
 - **Monospace discipline:** Apply `font-mono` only to code, file paths, CLI commands, IDs, slugs, `/skill` commands, `@handle` tokens in technical contexts, and diff stats. Never use `font-mono` for plan names, status badges, model display names, percentages, plain fallback text (`No workspace path`), or prose.
 - **Numerals and units:** Use `tabular-nums` for percentages, counters, durations, and storage totals. Format all file and storage sizes in binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB` via `formatBytes`) — never mix `MB`/`GB` with `MiB`/`GiB`.
-- **Action and confirm copy:** Be direct and state side effects plainly (`Waiting for @codex to finish`, `Saved recovery files for this chat (4.5 GiB) will be discarded.`).
+- **Action and confirm copy:** Be direct and state side effects plainly (`Waiting for @codex to finish`, `Agent checkouts, build caches and ignored files are deleted. Uncommitted edits are kept on a recovery branch.`).
 
 ---
 
@@ -408,11 +410,13 @@ Verify every touched surface in all applicable states:
    ```
 3. **Before/after screenshot capture** using the offline fixture across all four themes (`obsidian`, `tokyo-night`, `catppuccin`, `daylight`):
    ```bash
-   node scripts/capture-ui-screenshots.mjs --build --theme all --out ui-review
+   node scripts/capture-ui-screenshots.mjs --build --theme all --browser webkit --safe-area-top 47 --out ui-review
    ```
-   - Capture every touched screen (plus long-text and empty states) at **`1280×800` desktop** and **`390×844` WebKit iPhone** (`--browser webkit` or Playwright `ios-webkit` project) with a **simulated top safe-area inset** (e.g. `env(safe-area-inset-top)` via WebKit/emulation or CSS variable injection matching iPhone standalone mode).
+   - `390×844` mobile captures are on by default; **never pass `--no-mobile`** for UI changes.
+   - `--safe-area-top <px>` **(to add)** injects a simulated top safe-area inset (e.g. `47` px for iPhone standalone mode) on the `390×844` captures so status-bar/header crops are reproducible.
+   - Capture every touched screen (plus long-text and empty states) at **`1280×800` desktop** and **`390×844` WebKit iPhone** (`--browser webkit` or Playwright `ios-webkit` project).
    - For header/top-bar or sheet changes, inspect a **120px-tall top crop** of the workspace alongside the Settings sheet in all four themes to verify one continuous opaque `--mh-panel` surface with zero seam or blur.
-4. **Compare against the previous gallery:** Open the captured PNGs and compare side by side against the previous reviewed gallery under `docs/media/screenshots/` (or the prior release tag in Git history). Do not mark a checklist item complete without visually inspecting the rendered images.
+4. **Compare against the previous gallery:** Open the captured PNGs and compare side by side against the previous reviewed gallery under `docs/media/screenshots/` (or the prior release tag in Git history). Every handoff maps each user comment to before/after crops of the affected screens. Do not mark a checklist item complete without visually inspecting the rendered images.
 5. **Release gallery validation** (before tagging a release):
    ```bash
    node scripts/check-ui-gallery.mjs vMAJOR.MINOR.PATCH
@@ -422,18 +426,18 @@ Verify every touched surface in all applicable states:
 
 ## Appendix: Anti-patterns seen in history
 
-Every rule in this document responds to a regression that actually shipped and had to be fixed later:
+Every rule in this document responds to a regression verified in Git history (`git log -S`):
 
-| Commit | Regression / Incident | Root cause | Guardrail in this doc |
+| Introduced in | Regression / Incident | Root cause | Guardrail in this doc |
 | --- | --- | --- | --- |
-| `8327872`, `a312668`, `d7d9461` | iOS Home Screen status-bar seam and top-bar blur/haze | `.app-frame::before` painted a separate safe-area strip behind overlays while `apple-mobile-web-app-status-bar-style="black"` and `.workspace-header` diverged from `mobile-full-height` sheets | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
+| `a312668` | iOS Home Screen status-bar seam and top-bar blur/haze | Pending: recorded by the 2.19.0 item 10 fix | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
 | `a312668` | Half-empty `Packages > Container tools` sheet | `.package-list { max-height: min(43dvh, 24rem); }` artificially capped the list instead of flexing to fill the sheet | [§6 Lists and scroll areas](#6-lists-scroll-areas-and-sketchboard-scaling) |
-| `d972557`, `80da528` | Double `"Skills"` and `"Personas"` titles on mobile | `SettingsDialog` added a mobile top-bar `<h2>` (`sm:hidden`) while `SkillsSettings` and `GlobalPersonas` kept rendering unconditional `<h2>` headers | [§2 Single page title rule](#single-page-title-rule) |
-| `80da528` | Mixed text sizes in `Code editor` and `Mobile push` | `.settings-detail .setting-label { font-size: var(--text-base); }` inflated `SettingRow` labels on mobile to match card headings (`h3.settings-heading`), while sibling raw `<label>` rows stayed `text-sm` / `text-xs` | [§1 Type scale](#type-scale-and-fonts), [§3 Settings page anatomy](#3-settings-page-anatomy) |
-| `80da528` | Clipped skill descriptions and Git URLs on mobile; character-by-character email wrapping in Harnesses | Missing wrap rules on skill descriptions, `truncate` without wrap on URLs, and `wrap-break-word` on emails crammed into a single flex row with status badges and buttons | [§3 Harness card header](#harness-card-header-anatomy), [§5 Text robustness](#5-text-robustness-and-wrapping) |
-| `80da528` | Numeric `Select` dropdown (`2…32`) for `Agent hop limit` in `DraftSessionSettings` | Reached for `Select` instead of a numeric stepper or slider, inconsistent with `SessionBehaviorSettings` | [§4 Numeric inputs vs Select](#numeric-inputs-vs-select) |
-| `80da528` | Mismatched `Switch account…` (bordered `secondary`) and `Sign out` (plain `ghost`) buttons beside a green pill in Harness cards | Mixed button styles and heights in one cramped horizontal row without a mobile breakpoint | [§3 Harness card header](#harness-card-header-anatomy), [§4 Buttons](#buttons-and-toolbars) |
-| `80da528` | Overcrowded composer (`Build/Ask/Plan/Review`, `Guidance`, `Workflow`) and cluttered header (`Inbox` crowding mobile tabs) | Added global and rarely used controls to primary chrome instead of keeping composer lean and placing Inbox in `Usage and settings` / mobile `…` | [§2 Chat and composer](#chat-and-composer), [§8 Workspace header and menus](#8-workspace-header-and-menus) |
-| `662c5ad` | Daylight warning text failed WCAG AA contrast (4.42:1); touch targets under 44px; spellcheck/Grammarly polluting code inputs | `--mh-warn` was `#b45309` on `--mh-warn-soft`; coarse-pointer controls lacked `min-h-11`; technical inputs lacked opt-out attributes | [§1 Color tokens](#color-tokens-and-themes), [§2 Chat and composer](#chat-and-composer), [§7 Touch targets](#touch-targets-gestures-and-motion) |
-| `84a3d2a`, `4fa01d2`, `a5a0424` | Raw `<button>`/`<select>` drift, hardcoded `color: white` on bright dark-theme brand buttons, and inconsistent corners across platforms | Ad-hoc markup bypassed `Button`, `Select`, `SettingRow`, `ConfirmDialog`, `text-on-brand`, and `platform-corners.css` | [§1 Design tokens](#1-design-tokens), [§4 Controls](#4-controls-and-primitives) |
-| `d972557`, `0f103fa`, `1c051f9`, `e5c131f`, `2d599c2`, `111ea73` | Accidental UI text selection, blocked chat text selection, verbose inline explanations, non-toggling mobile pickers, and duplicate tab controls | Missing `user-select` boundaries, missing `HelpBubble` / `useContextMenu` reuse, and uncoordinated mobile header actions | [§2 Layout anatomy](#2-layout-anatomy), [§4 Controls](#4-controls-and-primitives), [§7 Mobile rules](#7-mobile-and-ios-web-app-rules) |
+| `4fa01d2` | Double `"Skills"` and `"Personas"` titles on mobile | `SettingsDialog` added a `sm:hidden` section title (`settingsSectionLabel(section)`) in the mobile top bar while `SkillsSettings` and `GlobalPersonas` kept rendering unconditional `<h2>` headers | [§2 Single page title rule](#single-page-title-rule) |
+| `a5a0424`, `4fa01d2`, `80da528` | Mixed text sizes in `Code editor` and `Mobile push` | `Code editor` (`a5a0424`) and `MobileJobPushSettings` (`4fa01d2`) used raw `<label>` rows; `80da528` added `.settings-detail .setting-label { font-size: var(--text-base); }`, inflating `SettingRow` labels on mobile to match card headings while sibling raw labels stayed smaller | [§1 Type scale](#type-scale-and-fonts), [§3 Settings page anatomy](#3-settings-page-anatomy) |
+| `d57c38d` | Truncated Git source URLs in `Skills` | `SkillsSettings` rendered `skill.origin` inside `truncate` without line wrapping | [§5 Text robustness](#5-text-robustness-and-wrapping) |
+| `80da528` | Character-by-character email wrapping and mismatched action buttons in Harness cards | `SettingsDialog` applied `wrap-break-word` to `probe.profile_email` and `HarnessMaintenance` paired bordered `secondary` `Switch account…` with plain `ghost` `Sign out` inside one flex row | [§3 Harness card header](#harness-card-header-anatomy), [§4 Buttons](#buttons-and-toolbars), [§5 Text robustness](#5-text-robustness-and-wrapping) |
+| `d7d9461` | Numeric `Select` dropdown (`2…32`) for `Agent hop limit` in `DraftSessionSettings` | `DraftSessionSettings` (`draft-hops`) used `Select` for concrete numbers instead of a stepper or slider | [§4 Numeric inputs vs Select](#numeric-inputs-vs-select) |
+| `80da528` | Overcrowded composer (`Build/Ask/Plan/Review`, `Guidance`, `Workflow`) and `Inbox` crowding the workspace header | Added task-mode/workflow controls to `.composer-toolbar` and placed `<Inbox />` directly in `.workspace-header` instead of `Usage and settings` / mobile `…` | [§2 Chat and composer](#chat-and-composer), [§8 Workspace header and menus](#8-workspace-header-and-menus) |
+| `acae25e` | Daylight warning text failed WCAG AA contrast (4.42:1) | Daylight `--mh-warn` was `#b45309` on `--mh-warn-soft` (fixed in `662c5ad` to `#92400e`) | [§1 Color tokens](#color-tokens-and-themes) |
+| `9645f49` | Hardcoded `color: white` on bright dark-theme primary buttons | `.sign-in-primary` hardcoded `color: white` instead of `var(--mh-on-brand)` (fixed in `84a3d2a`) | [§1 Color tokens](#color-tokens-and-themes) |
+| `4fa01d2` | Touch text selection blocked on chat messages | `LongPressArea` (`.touch-context-row` with `user-select: none; -webkit-touch-callout: none`) wrapped message text in `MessageRow.tsx` (fixed in `662c5ad`) | [§2 Chat and composer](#chat-and-composer), [§7 Touch targets](#touch-targets-gestures-and-motion) |

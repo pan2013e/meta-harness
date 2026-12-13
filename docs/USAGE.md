@@ -97,9 +97,9 @@ Choose **Upload trajectory file…** to import a Codex, Claude Code, or Antigrav
 
 ### Find requests in the Inbox
 
-Open **Inbox** from the workspace header to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
+In **Usage and settings** on desktop or **Workspace actions** on mobile, open **Inbox** to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
 
-The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
+A dot on the menu button marks waiting requests, and the Inbox menu item shows their count. The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
 
 When a chat has updates, open its recap above the messages. **Since you were away** is also in the chat actions menu for browsing older changes. The recap links pending decisions, recorded check failures, Git activity and agent reports to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
 
@@ -148,20 +148,6 @@ Writable agents in container-hosted local Git worktrees commit into a private Gi
 When multiple agents take part in a request, open its **Parallel work** row for assignments, observed agent states, and links to replies and recorded outcomes. Check and integration failures stay visible alongside the agents’ replies. A Sketchboard plan shows its actual task count, assignees, and dependencies in the chat.
 
 Use **Quiet** in the chat header on desktop, or in **Workspace actions** on mobile. Quiet folds adjacent routine updates in place and keeps tool steps available to expand. Questions, approvals, decisions, failures, final replies, and Stop remain accessible. The setting starts off and is saved in this browser.
-
-### Setting a task mode
-
-Select **Ask**, **Review**, or **Plan** in the composer to give that request read-only access. Choose **Build** in the same picker to allow edits under the chat's current permissions. Each chat keeps its own selection, which follows dispatches, handoffs, and resumes. Read-only tasks can still collaborate on the Sketchboard. In shared-folder chats, **Build** uses the shared project folder.
-
-### Saving task guidance
-
-Choose **Remember this** on a message to open editable guidance. Supply a topic and choose **This project** or **This chat**. Quick Sessions default to chat guidance. Open **Guidance** from the composer’s **More composer actions** menu to edit or remove saved entries and see which scope applies. Current task instructions take precedence over matching chat advice, and chat advice takes precedence over project advice. Requirements are carried across both scopes. Changes apply to future requests.
-
-### Running a workflow
-
-Open **Workflow** from **More composer actions** in the composer of an isolated Git group chat. Choose **Implement → Review → Test** or **Investigate → Explain**, then edit the task, step instructions and assignees. **Test** uses the check command in the preview. **Run workflow** saves those choices. Inspect progress and controls in the chat.
-
-Implementation reviews use a distinct member. Personas on the same adapter share quota. A request for changes pauses the workflow. Choose **Fix and re-review** to send the findings back through implementation and review. The check and approval must match the current clean integration revision. Review & Promote shows unfinished workflow steps before you independently confirm promotion.
 
 ### Project instructions
 
@@ -368,7 +354,7 @@ Open **Memory** to browse completed jobs, accepted facts, and suggested facts. A
 
 ### Update a session from its base branch
 
-When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes.
+When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes. When you approve an agent’s update proposal during a turn, the request waits for the checkout and then applies the reviewed commit.
 
 Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
 

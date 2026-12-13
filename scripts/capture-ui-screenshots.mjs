@@ -836,12 +836,7 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       await page.getByRole("link", { name: "Open the guide" }).waitFor();
       await take(page, mobile ? "68-mobile-queued-review.png" : "67-queued-review.png", "Queued review and published PR", "Chat", viewport,
         "The owner can continue the existing handoff or stop the chain.");
-      if (mobile) {
-        await page.getByRole("button", { name: "More composer actions" }).tap();
-        await page.getByRole("menuitem", { name: /Context usage for/ }).tap();
-      } else {
-        await page.getByRole("button", { name: /Context usage for/ }).click();
-      }
+      await page.getByRole("button", { name: /Context usage for/ }).click();
       await page.getByText(/Context usage · @/).waitFor();
       await take(page, mobile ? "80-mobile-context.png" : "79-context.png", "Context usage", "Chat", viewport,
         "Review the context total for a session member.");

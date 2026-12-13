@@ -123,11 +123,7 @@ impl SwitchEngine {
                 tokio::time::Instant::now(),
             )
             .await
-            .map_err(|blocker| {
-                conflict(format!(
-                    "A turn owns the {blocker}. Try again when the chat is idle."
-                ))
-            })?;
+            .map_err(SwitchError::BaseCheckoutBusy)?;
         let _merge = runtime.git_merge_lock.lock().await;
         let status = self.read_session_base(&session).await?;
         if expected_base_head.is_some_and(|head| status.base_head_sha != head) {

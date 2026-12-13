@@ -589,7 +589,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       </div>
 
       </div>}
-      <WorkspaceMenu />
+      <WorkspaceMenu onNavigate={onNavigate} />
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}

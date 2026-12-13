@@ -1,3 +1,4 @@
+import { InboxMenuItem } from "../common/InboxMenuItem";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { useEffect, useRef, useState } from "react";
@@ -8,7 +9,8 @@ import { reportInAppError } from "../../inAppNotifications";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import { QuotaSnapshotSummary } from "../common/Badges";
 
-export function WorkspaceMenu() {
+export function WorkspaceMenu({ onNavigate }: { onNavigate?: () => void }) {
+  const waiting = useAppStore(state => state.inboxWaiting);
   const { quotas, probes, adapters, remote, settings, refreshHarnessProbes } = useAppStore(useShallow(s => ({
     quotas: s.quotas, probes: s.probes, adapters: s.adapters, remote: s.remoteAccess, settings: s.setSettingsOpen,
     refreshHarnessProbes: s.refreshHarnessProbes,
@@ -59,16 +61,18 @@ export function WorkspaceMenu() {
       <footer className="grid shrink-0 gap-1 border-t border-line p-1.5">
         <Button ref={firstAction} variant="ghost" icon={Settings2} className="justify-start"
           onClick={() => { setOpen(false); settings(true); }}>Settings</Button>
+        <InboxMenuItem onOpen={() => { setOpen(false); onNavigate?.(); }} />
         {remote && <Button variant="ghost" icon={LogOut} loading={busy} className="w-full justify-start hover:text-neg"
             onClick={() => {
               setBusy(true); void api.logout().then(() => window.location.reload()).catch(e => { reportInAppError(e); setBusy(false); });
             }}>Log out</Button>}
       </footer>
     </div>}
-    <Button variant="plain" ref={trigger} aria-label="Usage and settings" aria-haspopup="dialog" aria-expanded={open} onClick={(event) => { keyboardOpening.current = event.detail === 0; setOpen(v => !v); }}
+    <Button variant="plain" ref={trigger} aria-label="Usage and settings" aria-description={waiting ? `${waiting} waiting in Inbox` : undefined} aria-haspopup="dialog" aria-expanded={open} onClick={(event) => { keyboardOpening.current = event.detail === 0; setOpen(v => !v); }}
       className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover aria-expanded:bg-hover">
       <CircleUserRound size={24} className="shrink-0 text-brand-ink" />
       <span className="flex-1 text-sm font-medium">Usage and settings</span>
+      {waiting > 0 && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-brand" />}
       <ChevronsUpDown size={14} className="text-ink-muted" />
     </Button>
   </div>;

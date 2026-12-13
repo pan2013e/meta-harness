@@ -14,7 +14,6 @@ mod scheduled_follow_ups;
 mod turn_acp;
 mod turn_recovery;
 mod turn_workspace;
-mod workflows;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -73,7 +72,6 @@ pub struct UserMessageContext {
     pub id: Option<uuid::Uuid>,
     pub time_zone: Option<String>,
     pub check_fix: bool,
-    pub task_mode: mh_core::task::TaskMode,
     pub attachments: Vec<(mh_core::ChatAttachment, String)>,
 }
 
@@ -112,7 +110,6 @@ impl TurnPurpose {
 enum TurnContext {
     FollowUp,
     PlanTask(watch::Sender<u64>, String),
-    WorkflowTask(workflows::WorkflowTurn),
     PeerHandoff(Arc<ChatMessage>),
     UserMessage {
         message_id: String,
@@ -156,7 +153,6 @@ impl TurnContext {
             | Self::Handoff {
                 inherited_access, ..
             } => inherited_access,
-            Self::WorkflowTask(task) => &task.inherited_access,
             _ => &[],
         }
     }
@@ -1770,8 +1766,6 @@ impl SwitchEngine {
             }
             let should_auto_title = current.title == "New session"
                 && !self.store.has_newer_user_message(session_id, 0)?;
-            let guidance =
-                mh_core::task::effective_guidance(&self.store.list_task_guidance(session_id)?);
             let message = self.store.append_message_with_attachments(
                 NewMessageParams {
                     id: None,
@@ -1786,8 +1780,6 @@ impl SwitchEngine {
                     turn_id: None,
                     metadata: json!({
                         "check_fix": client_context.check_fix,
-                        "task_mode": client_context.task_mode,
-                        "task_guidance": guidance,
                         "client_message_id": client_context.id,
                         "client_time_zone": client_context
                             .time_zone
@@ -1975,7 +1967,7 @@ impl SwitchEngine {
         let source = self.store.get_message(message_id)?;
         if source.metadata["workflow_step"] == true {
             return Err(SwitchError::Validation(
-                "Retry this step from the workflow so its review and check gates still apply."
+                "This step belongs to a retired workflow. Send a new message to continue the work."
                     .into(),
             ));
         }
@@ -2915,7 +2907,6 @@ impl SwitchEngine {
                     checkout,
                 } => (Some(cancellation), checkout.as_ref()),
                 TurnContext::PlanTask(signal, _) => (Some(signal), None),
-                TurnContext::WorkflowTask(task) => (Some(&task.cancel), None),
                 _ => (None, None),
             };
             let queued_cancellation = match &context {
@@ -2933,13 +2924,8 @@ impl SwitchEngine {
                 TurnContext::Resume { chain, .. } => chain.as_str(),
                 _ => chain_id,
             };
-            let task_settings = match &context {
-                TurnContext::WorkflowTask(task) => task.settings.clone(),
-                _ => self.store.chain_task_settings(session_id, context_chain)?,
-            };
-            let task_read_only = task_settings.task_mode.read_only()
-                || task.access.read_only
-                || inherited.iter().any(|scope| scope.read_only);
+            let task_read_only =
+                task.access.read_only || inherited.iter().any(|scope| scope.read_only);
             task.access.read_only |= task_read_only;
             let side_chat = self.store.get_session(session_id)?.side_chat_parent_id;
             task.access.read_only |= side_chat.is_some()
@@ -3278,19 +3264,6 @@ impl SwitchEngine {
                     .await?;
             }
 
-            if let TurnContext::WorkflowTask(task) = &context
-                && let Some(expected) = &task.expected_head
-                && mh_acp::worktree::clean_worktree_head(&work_cwd)
-                    .await?
-                    .as_str()
-                    != expected
-            {
-                return Err(SwitchError::Validation(format!(
-                    "@{}'s checkout does not match the integration revision for this review.",
-                    member.handle,
-                )));
-            }
-
             let scope_cwd = verified
                 .as_ref()
                 .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
@@ -3364,8 +3337,7 @@ impl SwitchEngine {
             let mut chat_metadata = json!({
                 "model": traj.model, "effort": traj.effort, "streaming": true,
                 "resume_chain_id": context_chain, "resume_brief": resume_brief,
-                "resume_access": task.access, "task_mode": task_settings.task_mode,
-                "workflow_step": matches!(context, TurnContext::WorkflowTask(_)),
+                "resume_access": task.access,
                 "recovery_interactive": matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage),
                 "recovery_handoff": match &context {
                     TurnContext::Handoff { source, .. } => Some(source),
@@ -3621,7 +3593,7 @@ impl SwitchEngine {
             }
             unseen.retain(|message| !handoffs.iter().any(|handoff| message.seq == handoff.seq));
 
-            let mut brief = if original_chain.is_some() {
+            let brief = if original_chain.is_some() {
                 format!(
                     "Resume the interrupted task from its current state. Check the workspace and prior progress before taking action. Continue only the unfinished work.\n\n{}",
                     task.task_brief
@@ -3629,28 +3601,6 @@ impl SwitchEngine {
             } else {
                 task.task_brief.clone()
             };
-            if let Some(instruction) = task_settings.task_mode.instruction() {
-                brief.push_str("\n\n");
-                brief.push_str(instruction);
-            }
-            if !task_settings.task_guidance.is_empty() {
-                brief.push_str("\n\nOwner guidance follows. Keep all requirements. Current task instructions take precedence over saved advice.\n");
-                for guidance in &task_settings.task_guidance {
-                    brief.push_str("- ");
-                    if guidance.input.required {
-                        brief.push_str("[Required] ");
-                    }
-                    brief.push_str(&guidance.input.topic);
-                    brief.push_str(": ");
-                    for (index, line) in guidance.input.text.lines().enumerate() {
-                        if index != 0 {
-                            brief.push_str("\n  ");
-                        }
-                        brief.push_str(line);
-                    }
-                    brief.push('\n');
-                }
-            }
             let browser_time_zone = self
                 .store
                 .chain_client_time_zone(session_id, context_chain)

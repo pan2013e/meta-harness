@@ -499,10 +499,6 @@ details[open] > summary .details-chevron {
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
   .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; min-width: 0; }
   .composer-toolbar[data-running="true"] { flex-wrap: wrap; }
-  .composer-mode > svg { display: none; }
-  .composer-routing:has(.composer-mode) .composer-model-trigger > svg { display: none; }
-  .composer-routing:has(.composer-mode) .composer-model-trigger,
-  .composer-mode { padding-inline: 6px; }
   .composer-routing > div:first-child { min-width: 0; }
   .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 3px; }
   .composer-model-trigger {

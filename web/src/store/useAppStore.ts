@@ -199,6 +199,8 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   folderModalOpen: boolean;
   projectPickerMode: "open" | "clone" | "ssh";
   settingsOpen: boolean;
+  inboxOpen: boolean;
+  inboxWaiting: number;
   settingsSection: SettingsSection;
   memoryModalOpen: boolean;
   importModalOpen: boolean;
@@ -257,6 +259,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
   setFolderModalOpen: (open: boolean, mode?: "open" | "clone" | "ssh") => void;
+  setInboxOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   setImportModalOpen: (open: boolean) => void;
   setSettingsSection: (section: SettingsSection) => void;
@@ -569,6 +572,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
     folderModalOpen: false,
     projectPickerMode: "open",
     settingsOpen: false,
+    inboxOpen: false,
+    inboxWaiting: 0,
     settingsSection: "harnesses",
     memoryModalOpen: false,
     importModalOpen: false,
@@ -673,6 +678,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
     setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
+    setInboxOpen: (open) => set({ inboxOpen: open }),
     setSettingsOpen: (open) => set({ settingsOpen: open }),
     setImportModalOpen: (open) => set({ importModalOpen: open }),
     setSettingsSection: (section) => set({ settingsSection: section }),

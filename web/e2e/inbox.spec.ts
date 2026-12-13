@@ -38,18 +38,30 @@ test("finds an exact blocker across projects and refreshes after a second device
   const initialInbox = page.waitForResponse(response => new URL(response.url()).pathname === "/api/inbox" && response.ok());
   await page.goto("/");
   await initialInbox;
+  const trigger = page.getByRole("button", {
+    name: page.viewportSize()!.width < 640 ? "Workspace actions" : "Usage and settings",
+    exact: true,
+  });
+  const openInbox = async (name: string) => {
+    await trigger.click();
+    await page.getByRole("button", { name, exact: true }).click({ timeout: 10_000 });
+  };
+  await expect(page.getByRole("banner").getByRole("button", { name: "Inbox", exact: true })).toHaveCount(0);
+  await trigger.click();
   await expect(page.getByRole("button", { name: "Inbox", exact: true })).toBeVisible();
+  await trigger.click();
   await expect(await request.post(`/api/sessions/${blocked}/messages`, {
     data: { content: "@codex [MOCK:ASK_USER]" },
   })).toBeOK();
-  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click({ timeout: 10_000 });
+  await expect(trigger).toHaveAccessibleDescription("1 waiting in Inbox", { timeout: 10_000 });
+  await openInbox("Inbox, 1 waiting");
   const question = (await snapshot()).chats.find(chat => chat.session_id === blocked)!.requests[0];
   const dialog = page.getByRole("dialog", { name: "Inbox" });
   await expect(dialog.getByText("Buried blocker")).toBeVisible({ timeout: 10_000 });
   const other = join(dirname(server.projectPath), "Other fixtures");
   await rename(other, other + " offline");
   await dialog.getByRole("button", { name: "Close Inbox" }).click();
-  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click();
+  await openInbox("Inbox, 1 waiting");
   await expect(dialog.getByText("1 waiting · 1 project unavailable")).toBeVisible();
   await dialog.getByRole("button", { name: "Snooze 1h" }).click();
   await expect(dialog.getByRole("button", { name: "End snooze" })).toBeVisible();
@@ -58,17 +70,18 @@ test("finds an exact blocker across projects and refreshes after a second device
   await expect(dialog.getByRole("button", { name: "Next request" })).toHaveCount(0);
   expect((await snapshot()).chats.find(chat => chat.session_id === blocked)?.requests[0].snoozed_until).toBeGreaterThan(Date.now());
   await dialog.getByRole("button", { name: "Close Inbox" }).click();
-  await expect(page.getByRole("button", { name: "Inbox", exact: true })).toBeVisible();
+  await expect(trigger).not.toHaveAttribute("aria-description");
   await expect(await request.patch(`/api/inbox/${blocked}/${question.id}`, {
     data: { kind: "clear_snooze" },
   })).toBeOK();
-  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click({ timeout: 10_000 });
+  await expect(trigger).toHaveAccessibleDescription("1 waiting in Inbox", { timeout: 10_000 });
+  await openInbox("Inbox, 1 waiting");
   await dialog.getByRole("button", { name: "Next request" }).click({ timeout: 10_000 });
   // The Inbox dialog may still be closing, so check the opened chat itself.
   await expect(page.locator("#workspace-main").getByText("Which strategy should I use?")).toBeVisible();
   const opened = (await snapshot()).chats.find(chat => chat.session_id === blocked)?.requests[0];
   expect(opened?.read).toBe(true);
-  await page.getByRole("button", { name: "Inbox, 1 waiting" }).click();
+  await openInbox("Inbox, 1 waiting");
   await page.context().setOffline(true);
   disconnect?.();
   await expect(dialog.getByText("Reconnecting…")).toBeVisible();

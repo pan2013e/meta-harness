@@ -10,7 +10,7 @@ import { useShallow } from "zustand/react/shallow";
 import { PortPreview } from "./PortPreview";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import { sketchboardTitle } from "../../sketchboardLinks";
-import { Inbox } from "./Inbox";
+import { InboxMenuItem } from "./InboxMenuItem";
 import { openSessionRecap } from "../../recapActions";
 
 import { OPEN_SESSION_VERSIONS, openSessionVersions, type SessionVersionsTarget } from "../../sessionVersionActions";
@@ -206,11 +206,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard";
   const showMobileTabs = tabsOverflow || tabs.length > 1;
   const sketchboardLabel = whiteboardCardCount > 0 ? `Sketchboard ${whiteboardCardCount}` : "Sketchboard";
-  const hasFoldedMobileActions = Boolean(
-    availableUpdate || showMobileTabs || chatVisible || recapSessionId ||
-    (sessionActionsVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
-    collapsed
-  );
+  const inboxWaiting = useAppStore(state => state.inboxWaiting);
 
   return <>
     {versionTarget && <Suspense fallback={null}>
@@ -225,7 +221,6 @@ export function WorkspaceTabs({ children, navigation }: {
           <PanelLeftOpen className="h-4 w-4" />
         </Button>
       )}
-      <Inbox />
       <span aria-hidden="true" className="hidden h-5 w-px shrink-0 bg-line sm:block" />
       <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
@@ -381,10 +376,9 @@ export function WorkspaceTabs({ children, navigation }: {
               <RefreshCw aria-hidden="true" className="h-4 w-4" />
             </Button>
           )}
-          {hasFoldedMobileActions && (
-            <Button variant="plain"
+          <Button variant="plain"
               type="button"
-              aria-label="Workspace actions"
+              aria-label="Workspace actions" aria-description={inboxWaiting ? `${inboxWaiting} waiting in Inbox` : undefined}
               aria-expanded={mobileActionsOpen}
               className={`relative ${actionClass} ${mobileActionsOpen ? "bg-hover text-ink" : ""}`}
               onClick={() => {
@@ -393,11 +387,10 @@ export function WorkspaceTabs({ children, navigation }: {
               }}
             >
               <MoreHorizontal className="h-4 w-4" />
-              {(showDiff || availableUpdate) && (
-                <span aria-hidden="true" className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${showDiff ? "bg-pos" : "bg-brand"}`} />
+              {(inboxWaiting > 0 || showDiff || availableUpdate) && (
+                <span aria-hidden="true" className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${inboxWaiting > 0 || !showDiff ? "bg-brand" : "bg-pos"}`} />
               )}
-            </Button>
-          )}
+          </Button>
           {mobileActionsOpen && (
             <div
               role="region"
@@ -406,6 +399,7 @@ export function WorkspaceTabs({ children, navigation }: {
               className="absolute right-0 top-full z-40 mt-1.5 max-h-[min(70dvh,32rem)] w-56 space-y-0.5 overflow-y-auto overscroll-contain rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
               <MobileQuotas />
+              <InboxMenuItem onOpen={() => setMobileActionsOpen(false)} />
               {recapSessionId && <Button variant="plain" type="button"
                 className={mobileActionClass} onClick={() => { setMobileActionsOpen(false); openSessionRecap(recapSessionId); }}>
                 <span className="flex items-center gap-2"><BookOpen aria-hidden="true" className="h-3.5 w-3.5" />Since you were away</span>

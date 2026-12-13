@@ -42,35 +42,11 @@ impl Store {
     pub fn latest_plan(&self, session_id: &str) -> Result<Option<PlanRun>, StoreError> {
         let conn = self.conn()?;
         let text: Option<String> = conn.query_row(
-            "SELECT state_json FROM sketchboard_plan_runs WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            "SELECT state_json FROM sketchboard_plan_runs WHERE session_id = ?1 AND board_id IS NOT NULL ORDER BY rowid DESC LIMIT 1",
             [session_id],
             |row| row.get(0),
         ).optional()?;
         Ok(text.as_deref().map(serde_json::from_str).transpose()?)
-    }
-
-    pub fn latest_workflow(&self, session: &str) -> Result<Option<PlanRun>, StoreError> {
-        let raw: Option<String> = self.conn()?.query_row(
-            "SELECT state_json FROM sketchboard_plan_runs WHERE session_id = ?1 AND board_id IS NULL
-             AND CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.workflow.template') = 'implement_review_test' END
-             ORDER BY rowid DESC LIMIT 1",
-            [session], |row| row.get(0),
-        ).optional()?;
-        Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
-    }
-
-    pub fn has_workflow_check(
-        &self,
-        session: &str,
-        head: &str,
-        command: &str,
-    ) -> Result<bool, StoreError> {
-        Ok(self.conn()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sketchboard_plan_runs WHERE session_id = ?1 AND board_id IS NULL
-             AND CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.workflow.checked_head') = ?2
-             AND json_extract(state_json, '$.workflow.check_command') = ?3 END)",
-            params![session, head, command], |row| row.get(0),
-        )?)
     }
 
     pub fn start_plan(
@@ -104,54 +80,6 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
-    }
-
-    pub fn start_workflow_plan(
-        &self,
-        run: &PlanRun,
-        message: crate::NewMessageParams,
-    ) -> Result<mh_core::ChatMessage, StoreError> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if active_plan(&tx, &run.session_id)?.is_some() {
-            return Err(StoreError::Conflict(
-                "This chat already has an active plan or workflow.".into(),
-            ));
-        }
-        tx.execute(
-            "INSERT INTO sketchboard_plan_runs(id, session_id, board_id, active, state_json) VALUES (?1, ?2, NULL, 1, ?3)",
-            params![run.id, run.session_id, serde_json::to_string(run)?],
-        )?;
-        let id = format!("msg_{}", uuid::Uuid::new_v4().simple());
-        let created_at = crate::now_millis();
-        let seq = crate::messages::insert_message_record(
-            &tx,
-            &id,
-            &message,
-            &serde_json::to_string(&message.recipients)?,
-            &serde_json::to_string(&message.metadata)?,
-            created_at,
-        )?;
-        tx.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![created_at, run.session_id],
-        )?;
-        tx.commit()?;
-        Ok(mh_core::ChatMessage {
-            seq,
-            id,
-            created_at,
-            session_id: message.session_id,
-            chain_id: message.chain_id,
-            parent_msg_id: message.parent_msg_id,
-            sender_kind: message.sender_kind,
-            sender_id: message.sender_id,
-            recipients: message.recipients,
-            kind: message.kind,
-            content: message.content,
-            turn_id: message.turn_id,
-            metadata: message.metadata,
-        })
     }
 
     pub fn update_plan(

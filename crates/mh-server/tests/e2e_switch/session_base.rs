@@ -331,3 +331,108 @@ async fn ssh_base_update_refreshes_the_linked_checkout_and_local_overlay() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn approved_base_update_waits_for_an_owned_checkout() {
+    let (base, engine, _server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("approved-base");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("README.md"), "Initial project").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Approved update", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let opened: Value = http
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title": "Approved base update", "orchestrator_member": "codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = opened["session"]["id"].as_str().unwrap();
+    let baseline = engine.store.get_session(id).unwrap().base_commit_sha;
+    std::fs::write(root.join("from-base.txt"), "Approved change").unwrap();
+    recovery_fixture_git(&root, &["add", "from-base.txt"]).await;
+    recovery_fixture_git(&root, &["commit", "-m", "Add an approved change"]).await;
+    let head = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+
+    http.post(format!("{base}/api/sessions/{id}/messages"))
+        .json(&json!({"content": r#"[MOCK:MCP tool="session_update_from_base" args={}]"#}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let proposal = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let Some(message) = engine
+                .store
+                .list_messages(id, None, 12)
+                .unwrap()
+                .into_iter()
+                .find(|message| message.kind == MessageKind::AgentAction)
+            {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let runtime = engine.runtime(id).await.unwrap();
+    let checkout = tokio::time::timeout(FIXTURE_TIMEOUT, runtime.integration_checkout.write())
+        .await
+        .unwrap();
+    let decision: Value = http
+        .post(format!(
+            "{base}/api/sessions/{id}/job-actions/{}/decision",
+            proposal.id
+        ))
+        .json(&json!({"approve": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        decision["metadata"]["proposal"]["decision_label"],
+        "Waiting for the current turn…"
+    );
+    assert_eq!(
+        engine.store.get_session(id).unwrap().base_commit_sha,
+        baseline
+    );
+    drop(checkout);
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let decision = engine.store.get_message(&proposal.id).unwrap();
+            match decision.metadata["proposal"]["decision"].as_str() {
+                Some("applying") => tokio::time::sleep(Duration::from_millis(25)).await,
+                Some("approved") => break,
+                _ => panic!("Update did not complete: {}", decision.metadata),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        engine
+            .store
+            .get_session(id)
+            .unwrap()
+            .base_commit_sha
+            .as_deref(),
+        Some(head.as_str())
+    );
+}

@@ -2378,8 +2378,6 @@ pub async fn answer_question(
 
 #[derive(Deserialize)]
 pub struct PostMessageRequest {
-    #[serde(default)]
-    pub task_mode: mh_core::task::TaskMode,
     pub content: String,
     pub client_message_id: Option<uuid::Uuid>,
     pub client_time_zone: Option<String>,
@@ -2456,7 +2454,6 @@ pub async fn post_message(
                     id: body.client_message_id,
                     time_zone: body.client_time_zone,
                     check_fix: false,
-                    task_mode: body.task_mode,
                     attachments,
                 },
             )
@@ -3502,13 +3499,6 @@ pub async fn open_session_terminal() -> ApiResult<Value> {
 pub struct PromoteRequest {
     pub mode: PromoteMode,
     pub expected_target_sha: Option<String>,
-    pub acknowledge_workflow: Option<WorkflowPromotionReceipt>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct WorkflowPromotionReceipt {
-    id: String,
-    head: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3573,23 +3563,6 @@ async fn promote_session_changes(
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "Standalone sessions do not have a parent repository branch to promote into.",
-        ));
-    }
-    if let Some(review) = state
-        .switch
-        .workflow_promotion_state(&sess)
-        .await
-        .map_err(map_switch_err)?
-        && review["issues"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
-        && !body.acknowledge_workflow.as_ref().is_some_and(|receipt| {
-            review["id"] == receipt.id && review["head"].as_str() == receipt.head.as_deref()
-        })
-    {
-        return Err(err_resp(
-            StatusCode::CONFLICT,
-            "Review the unfinished workflow steps before promoting independently.",
         ));
     }
     let repo_root = state

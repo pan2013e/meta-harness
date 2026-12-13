@@ -21,9 +21,7 @@ pub mod routes;
 mod scheduled_job_runner;
 mod scheduled_jobs;
 mod session_versions;
-mod task_guidance;
 mod turn_recovery;
-mod workflows;
 pub use scheduled_job_runner::start_scheduler as start_scheduled_jobs;
 mod service_latency;
 mod settings;
@@ -635,22 +633,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/messages/{message_id}/resume",
             post(routes::resume_turn),
-        )
-        .route(
-            "/api/sessions/{session_id}/workflow",
-            get(workflows::options).post(workflows::start),
-        )
-        .route(
-            "/api/sessions/{session_id}/workflow-promotion",
-            get(workflows::promotion_status),
-        )
-        .route(
-            "/api/sessions/{session_id}/task-guidance",
-            get(task_guidance::list).post(task_guidance::save),
-        )
-        .route(
-            "/api/sessions/{session_id}/task-guidance/{id}/{revision}",
-            delete(task_guidance::remove),
         )
         .route(
             "/api/sessions/{session_id}/turn-recovery/{message_id}",

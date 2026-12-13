@@ -598,16 +598,60 @@ impl SwitchEngine {
             return Err(SwitchError::NotFound("Job proposal".into()));
         }
         proposal.decision = "applying".into();
-        self.store
+        let base_update = approved && matches!(proposal.work, JobAction::UpdateFromBase { .. });
+        if base_update {
+            proposal.decision_label = Some("Waiting for the current turn…".into());
+        }
+        let applying = self
+            .store
             .update_agent_action(session_id, id, "pending", json!({"proposal": proposal}))?
             .ok_or_else(|| {
                 mh_store::StoreError::Conflict("This request has already been decided.".into())
             })?;
+        if base_update {
+            let _ = self.events_tx.send(WsEvent::ChatMessageCompleted {
+                message: applying.clone(),
+            });
+            let engine = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = engine.apply_base_proposal(proposal).await {
+                    tracing::warn!(%error, "Could not record approved base update");
+                }
+            });
+            return Ok(applying);
+        }
         let result = if approved {
             self.apply_job_action(&proposal).await
         } else {
             Ok(())
         };
+        self.finish_job_action(proposal, approved, result)
+    }
+
+    async fn apply_base_proposal(
+        self: &std::sync::Arc<Self>,
+        proposal: Proposal,
+    ) -> Result<(), SwitchError> {
+        // Waiting does not hold lifecycle or checkout locks. Each retry verifies the
+        // session and the exact reviewed base revision under the normal update locks.
+        let result = loop {
+            match self.apply_job_action(&proposal).await {
+                Err(SwitchError::BaseCheckoutBusy(_)) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                result => break result,
+            }
+        };
+        self.finish_job_action(proposal, true, result)?;
+        Ok(())
+    }
+
+    fn finish_job_action(
+        &self,
+        mut proposal: Proposal,
+        approved: bool,
+        result: Result<(), SwitchError>,
+    ) -> Result<ChatMessage, SwitchError> {
         if let Err(error) = result {
             proposal.decision = "failed".into();
             proposal.decision_label = Some(format!("Could not apply the request. {error}"));
@@ -629,7 +673,12 @@ impl SwitchEngine {
         proposal.decided_at = Some(chrono::Utc::now().timestamp_millis());
         let message = self
             .store
-            .update_agent_action(session_id, id, "applying", json!({"proposal": proposal}))?
+            .update_agent_action(
+                &proposal.session_id,
+                &proposal.id,
+                "applying",
+                json!({"proposal": proposal}),
+            )?
             .ok_or_else(|| invalid("Could not record the decision."))?;
         let _ = self.events_tx.send(WsEvent::ChatMessageCompleted {
             message: message.clone(),

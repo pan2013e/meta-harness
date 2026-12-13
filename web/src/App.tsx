@@ -12,6 +12,7 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
 import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
+import { Inbox } from "./components/common/Inbox";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const QuickOpen = lazy(() => import("./components/modals/QuickOpen").then(({ QuickOpen }) => ({ default: QuickOpen })));
@@ -321,6 +322,7 @@ function AppContent() {
         </div>
       </div>
 
+      <Inbox />
       <Suspense fallback={null}>
         {interruptedGit && <InterruptedGitDialog session={interruptedGit.id} archived={interruptedGit.archived} onClose={() => setInterruptedGit(null)} />}
         {importOpen && <ImportSessionModal onClose={() => useAppStore.getState().setImportModalOpen(false)} />}

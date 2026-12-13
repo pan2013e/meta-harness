@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Removed
+
+- Restore the pre-2.18 composer and its direct Context usage control. Remove the task-mode selector, saved task guidance, and composer workflows. Existing guidance and workflow records stay in the database.
+
+### Changed
+
+- Move Inbox to Usage and settings on desktop and Workspace actions on mobile. The menus show when requests are waiting.
+
+### Fixed
+
+- Apply approved base updates once active turns release their checkouts.
+
 ## 2.18.7
 
 ### Added

@@ -145,8 +145,8 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
     <div className={updates ? "settings-inset text-xs" : "space-y-2 text-xs"}>
       {updates && <h4 className="text-sm font-medium">{updates.displayName}</h4>}
       {updates && version === null && <p className="text-xs text-neg">Version check failed</p>}
-      <div className="flex flex-wrap items-start gap-2">
-        {header && <div className="min-w-40 flex-1">{header}</div>}
+      <div className={header ? "grid min-w-0 items-start gap-2 sm:grid-cols-[minmax(0,1fr)_auto]" : "flex flex-wrap items-start gap-2"}>
+        {header && <div className="min-w-0">{header}</div>}
         <div className="flex flex-wrap items-center gap-2">
         {offersSignIn && (
           <div className="relative" onBlur={(event) => {
@@ -158,7 +158,7 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
               event.currentTarget.querySelector("button")?.focus();
             }
           }}>
-            <Button variant={signedIn ? "secondary" : "primary"} size="sm"
+            <Button variant={signedIn ? "secondary" : "primary"} size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               loading={working === "sign_in" || (running && operation.kind === "sign_in")} disabled={running || working !== null}
               aria-expanded={offersDeviceCode ? signInMenu : undefined}
               onClick={() => signInMenu ? setSignInMenu(false) : void switchAccount()}>
@@ -175,7 +175,7 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
           </div>
         )}
         {signedIn && offersSignOut && (
-          <Button variant="ghost" size="sm" loading={working === "sign_out" || (running && operation.kind === "sign_out")}
+          <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" loading={working === "sign_out" || (running && operation.kind === "sign_out")}
             disabled={working !== null || running} onClick={() => void signOut()}>Sign out</Button>
         )}
         {!imageManaged && hasSavedProfile && (

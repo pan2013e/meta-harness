@@ -84,21 +84,22 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
     finally { setBusy(false); }
   };
 
+  const newJob = (primary = false) => <Button variant={primary ? "primary" : "secondary"}
+    icon={Plus} disabled={busy} onClick={() => {
+      setError("");
+      setEditor({ settings: initialJobSettings() });
+    }}>New job</Button>;
+
   return (
-    <section className="space-y-6 text-sm">
-      <div className="settings-card flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          <h3 className="settings-heading">Scheduled jobs</h3>
-          <p className="text-xs text-ink-muted">Run an instruction on a schedule. Jobs run {remote ? "in the background" : "while Meta-Harness is open"}.</p>
-        </div>
-        <Button variant="primary" icon={Plus} disabled={busy} onClick={() => {
-          setError(""); setEditor({ settings: initialJobSettings() });
-        }}>New job</Button>
-      </div>
+    <section className="space-y-4 text-sm">
+      {!!jobs?.length && <header className="flex items-center justify-between gap-2">
+        <p className="text-xs text-ink-muted">Jobs run {remote ? "in the background" : "while Meta-Harness is open"}.</p>
+        {newJob()}
+      </header>}
       {error && !editor && <p role="alert" className="text-neg">{error}</p>}
       {!jobs ? <div className="settings-card"><LoadingRows label="Loading scheduled jobs" /></div>
         : jobs.length === 0 ? <EmptyState icon={CalendarClock} title="No scheduled jobs yet"
-          hint="Ask an agent to schedule something, or create a job." /> : (
+          hint="Ask an agent to schedule something, or create a job." action={newJob(true)} /> : (
           <div className="space-y-3">
             {jobs.map(job => {
               const last = job.last_run;
@@ -107,10 +108,10 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
               const followUp = job.settings.target.kind === "follow_up" ? job.settings.target : undefined;
               const status = last ? runLabels[last.status] : null;
               return (
-                <article key={job.id} className="space-y-3 rounded-lg border border-line bg-panel p-3 sm:p-4">
+                <article key={job.id} className="space-y-3 rounded-card border border-line bg-panel p-3 sm:p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <h3 className="text-sm font-medium">{job.settings.title}</h3>
+                      <h3 className="text-sm font-medium [overflow-wrap:anywhere]">{job.settings.title}</h3>
                       <p className="text-xs text-ink-soft">{runAt
                         ? <>Runs once · <time dateTime={runAt}>{formatJobTime(runAt, undefined, false)}</time></>
                         : <>{job.preview?.description ?? "Custom schedule"} · {jobZoneLabel(zone)}</>}</p>

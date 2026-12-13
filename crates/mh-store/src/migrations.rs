@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 55;
+pub const LATEST_SCHEMA_VERSION: i64 = 56;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1048,6 +1048,17 @@ pub(crate) fn apply_migrations_through(
             "BEGIN;
              UPDATE sketchboard_plan_runs SET active = 0 WHERE active = 1 AND board_id IS NULL;
              INSERT INTO schema_migrations(version) VALUES (55);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 56 && latest_version >= 56 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE default_session_hops (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                value INTEGER NOT NULL CHECK (value BETWEEN 2 AND 32)
+             );
+             INSERT INTO schema_migrations(version) VALUES (56);
              COMMIT;",
         )?;
     }

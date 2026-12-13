@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type PackageStatus } from "../../api/client";
+import { Button } from "../common/Button";
 import { Search } from "lucide-react";
 import { LoadingRows } from "../common/LoadingRows";
 import { HelpBubble } from "../common/HelpBubble";
@@ -39,28 +40,28 @@ export function PackagesSettings() {
     finally { setPending(null); setRefresh((n) => n + 1); }
   };
 
-  return <section className="settings-card space-y-3 text-sm">
+  return <section className="settings-card flex min-h-0 flex-1 flex-col gap-3 text-sm">
     <div className="flex items-center gap-1">
-      <h2 className="settings-heading">Container tools</h2>
+      <h3 className="settings-heading">Container tools</h3>
       <HelpBubble topic="Container tools">Installed commands are available to shells and agents and survive container updates.</HelpBubble>
     </div>
     {(error || status?.error) && <p role="alert">{error || status?.error}</p>}
-    {error && <button className="settings-button" onClick={() => { setError(""); setRefresh((n) => n + 1); }}>Refresh</button>}
+    {error && <Button onClick={() => { setError(""); setRefresh((n) => n + 1); }}>Refresh</Button>}
     <label className="flex items-center gap-2 rounded-lg border border-line bg-inset px-3 focus-within:border-brand">
       <Search size={15} aria-hidden="true" className="text-ink-muted" />
       <input type="search" aria-label="Search packages" placeholder="Search by package or command" value={search}
         onChange={e => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent py-2 outline-none" />
     </label>
     {!status && !error && <LoadingRows label="Loading packages" />}
-    {status && <div role="region" tabIndex={0} aria-label="Installable packages" className="package-list">
+    {status && <div role="region" tabIndex={0} aria-label="Installable packages" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
     {packages?.map((pkg) => {
       const installing = (pending ?? status.installing) === pkg.name;
       return <div key={pkg.name} className="flex items-center justify-between gap-2 border-b border-line py-2 last:border-0">
         <span>{pkg.name}{pkg.executable !== pkg.name && <code className="ml-2 text-xs text-ink-muted">{pkg.executable}</code>}</span>
-        <button className="settings-button" disabled={Boolean(pending || status.installing || pkg.installed)}
+        <Button disabled={Boolean(pending || status.installing || pkg.installed)}
           aria-label={`${pkg.installed ? "Installed" : "Install"} ${pkg.name}`} onClick={() => void install(pkg.name)}>
           {installing ? "Installing…" : pkg.installed ? "Installed" : "Install"}
-        </button>
+        </Button>
       </div>;
     })}
     {packages?.length === 0 && <p role="status" className="py-3 text-ink-muted">{term ? "No matching packages." : "No packages are configured for this container."}</p>}

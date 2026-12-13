@@ -347,3 +347,40 @@ mod retired_settings_tests {
         );
     }
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct SessionDefaults {
+    pub max_hops: u32,
+}
+
+pub async fn session_defaults(State(state): State<AppState>) -> ApiResult<SessionDefaults> {
+    let configured = state
+        .switch
+        .config
+        .read()
+        .await
+        .switch
+        .max_agent_hops_per_user_turn;
+    let max_hops = state
+        .switch
+        .store
+        .default_session_hops()
+        .map_err(store_error)?
+        .unwrap_or(configured);
+    Ok(Json(SessionDefaults { max_hops }))
+}
+
+pub async fn save_session_defaults(
+    State(state): State<AppState>,
+    Json(defaults): Json<SessionDefaults>,
+) -> ApiResult<SessionDefaults> {
+    if !(2..=32).contains(&defaults.max_hops) {
+        return Err(invalid("Choose an agent hop limit between 2 and 32."));
+    }
+    state
+        .switch
+        .store
+        .set_default_session_hops(defaults.max_hops)
+        .map_err(store_error)?;
+    Ok(Json(defaults))
+}

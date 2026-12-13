@@ -206,7 +206,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard";
   const showMobileTabs = tabsOverflow || tabs.length > 1;
   const sketchboardLabel = whiteboardCardCount > 0 ? `Sketchboard ${whiteboardCardCount}` : "Sketchboard";
-  const inboxWaiting = useAppStore(state => state.inboxWaiting);
+  const inboxUnread = useAppStore(state => state.inboxUnread);
 
   return <>
     {versionTarget && <Suspense fallback={null}>
@@ -378,7 +378,7 @@ export function WorkspaceTabs({ children, navigation }: {
           )}
           <Button variant="plain"
               type="button"
-              aria-label="Workspace actions" aria-description={inboxWaiting ? `${inboxWaiting} waiting in Inbox` : undefined}
+              aria-label="Workspace actions" aria-description={inboxUnread ? `${inboxUnread} unread in Inbox` : undefined}
               aria-expanded={mobileActionsOpen}
               className={`relative ${actionClass} ${mobileActionsOpen ? "bg-hover text-ink" : ""}`}
               onClick={() => {
@@ -387,8 +387,8 @@ export function WorkspaceTabs({ children, navigation }: {
               }}
             >
               <MoreHorizontal className="h-4 w-4" />
-              {(inboxWaiting > 0 || showDiff || availableUpdate) && (
-                <span aria-hidden="true" className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${inboxWaiting > 0 || !showDiff ? "bg-brand" : "bg-pos"}`} />
+              {(inboxUnread > 0 || showDiff || availableUpdate) && (
+                <span aria-hidden="true" className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${inboxUnread > 0 || !showDiff ? "bg-brand" : "bg-pos"}`} />
               )}
           </Button>
           {mobileActionsOpen && (

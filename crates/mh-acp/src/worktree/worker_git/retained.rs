@@ -560,13 +560,12 @@ fn finish_preserved_stage(stage: &Path) -> Result<(), AcpError> {
     Ok(())
 }
 
-pub(in crate::worktree) fn remove_exported_stage(
+pub(in crate::worktree) fn remove_retained_stage(
     stage: &Path,
     checkout: &VerifiedCheckout,
 ) -> Result<(), AcpError> {
     IndexLock::release_interrupted(checkout.git_dir(), stage)?;
-    // An unreadable identity or journal has been saved as a raw recovery bundle.
-    // Leave any unverified .keep file in place.
+    // Leave any pack pins whose ownership cannot be verified.
     if let Ok(identity) = identity_at(stage, Some(checkout)) {
         handoff::retire_handoff_ref(stage, &identity)?;
         if let Err(error) = release_journal_keep(stage) {
@@ -584,6 +583,42 @@ mod tests {
         CleanupIntent, cleanup_session_checkouts, create_session_integration_worktree, git_value,
         init_git_repo, isolate_worker_git_branch, verify_managed_checkout,
     };
+
+    #[tokio::test]
+    async fn deleting_a_chat_discards_the_retained_git_stage_without_a_bundle() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let project = root.join("project");
+        let data = root.join("data");
+        std::fs::create_dir(&project).unwrap();
+        init_git_repo(&project).await.unwrap();
+        let checkout = create_session_integration_worktree(&project, "delete-stage")
+            .await
+            .unwrap();
+        let current = verify_managed_checkout(&project, &checkout.path)
+            .await
+            .unwrap();
+        let stage = WorkerGitStage::prepare(&current, &data, "turn_delete", None)
+            .await
+            .unwrap();
+        std::fs::write(checkout.path.join("private.txt"), "staged content").unwrap();
+        text(view_command(
+            &stage.identity,
+            &stage.root.join("private"),
+            &["add", "private.txt"],
+        ))
+        .await
+        .unwrap();
+        std::fs::write(checkout.path.join("private.txt"), "different live content").unwrap();
+        assert!(!pending_stages(&current, &data).unwrap().is_empty());
+
+        cleanup_session_checkouts(&project, "delete-stage", &data, CleanupIntent::DeleteChat)
+            .await
+            .unwrap();
+        assert!(!stage.root.exists());
+        assert!(!checkout.path.exists());
+        assert!(!data.join("workspace-recovery").exists());
+    }
 
     #[tokio::test]
     async fn preserves_an_off_branch_worker_and_restores_the_managed_checkout() {

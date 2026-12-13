@@ -93,11 +93,12 @@ test("places the persona action and shows the current hop limit", async ({ page,
   await settings.getByRole("button", { name: "Session", exact: true }).click();
   if (!hasTouch) await expect(settings.getByRole("button", { name: "Session", exact: true })).toHaveAttribute("aria-current", "page");
   await settings.getByRole("button", { name: /^Advanced(?: \d+ changed)?$/ }).first().click();
-  const slider = settings.getByRole("slider", { name: "Agent hop limit" });
-  await expect(slider).toHaveAttribute("aria-valuetext", "12 hops");
-  await slider.press("ArrowRight");
-  await expect(slider).toHaveAttribute("aria-valuetext", "13 hops");
-  await expect(settings.getByText("· 13 hops", { exact: true })).toBeVisible();
+  const stepper = settings.getByRole("spinbutton", { name: "Agent hop limit", exact: true });
+  await expect(stepper).toHaveAttribute("aria-valuetext", "12 hops");
+  await stepper.press("ArrowUp");
+  await expect(stepper).toHaveAttribute("aria-valuetext", "13 hops");
+  await settings.getByRole("button", { name: "Use app default (12)" }).click();
+  await expect(stepper).toHaveValue("12");
 });
 
 test("names the inherited model and shows a readable permission heading", async ({ page, workspace, hasTouch, request }) => {

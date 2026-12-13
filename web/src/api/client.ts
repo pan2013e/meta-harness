@@ -697,6 +697,10 @@ export const api = {
     apiFetch<{ probes: AdapterProbeStatus[] }>("/api/adapters/probe"),
   exportSettings: () => apiFetch<SettingsFile>("/api/settings"),
   notificationPreferences: () => apiFetch<NotificationPreferences>("/api/settings/notifications"),
+  sessionDefaults: (signal?: AbortSignal) => apiFetch<{ max_hops: number }>("/api/settings/session-defaults", { signal }),
+  saveSessionDefaults: (max_hops: number) => apiFetch<{ max_hops: number }>("/api/settings/session-defaults", {
+    method: "PUT", body: JSON.stringify({ max_hops }),
+  }),
   backgroundTasks: (signal?: AbortSignal) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { signal }),
   saveBackgroundTasks: (settings: BackgroundTaskSettings) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { method: "PUT", body: JSON.stringify(settings) }),
   saveNotificationPreferences: (prefs: NotificationPreferences) =>

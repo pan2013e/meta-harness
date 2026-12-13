@@ -161,10 +161,25 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
     return () => window.removeEventListener("keydown", onEscape);
   }, [drawer, onClose, contextMenu, projDropdownOpen]);
 
-  const confirmDelete = async ({ id, title }: Session) => {
+  const confirmDelete = async ({ id, title, isolation_mode }: Session) => {
+    let cleanup = "";
+    if (isolation_mode === "worktree_per_member") {
+      cleanup = " Agent checkouts, build caches and ignored files are deleted. Uncommitted checkout edits are kept on a recovery branch.";
+      try {
+        const stages = await api.interruptedGit(id);
+        if (stages.length) {
+          const members = [...new Set(stages.flatMap(stage => stage.member ? [`@${stage.member}`] : []))];
+          cleanup += members.length
+            ? ` Unsaved Git work from an interrupted turn (${members.join(", ")}) will be discarded.`
+            : " Unsaved Git work from an interrupted turn will be discarded.";
+        }
+      } catch {
+        cleanup += " Any unsaved Git work from interrupted turns will be discarded.";
+      }
+    }
     const approved = await confirm({
       title: "Delete session?",
-      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses. Any named versions in this session will be lost. Chats created from those versions are independent.`,
+      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses. Any named versions in this session will be lost. Chats created from those versions are independent.${cleanup}`,
       confirmLabel: "Delete session",
       tone: "danger",
     });
@@ -634,7 +649,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
               : { label: "Archive", icon: Archive, tone: "muted", action: () => runSessionAction(archiveSession(contextTarget.id, true)) },
             {
               label: "Delete", icon: Trash2, tone: "danger",
-              action: () => void confirmDelete(contextTarget),
+              action: () => { onNavigate?.(); void confirmDelete(contextTarget); },
             },
           ]}
         />

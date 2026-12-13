@@ -3368,9 +3368,10 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("option", { name: "Interrupt the addressed agent" }));
     await waitFor(() => expect(guidance.getAttribute("data-value")).toBe("interrupt"));
     expect(patch).toHaveBeenCalledWith(testSession.id, { guidance_mode: "interrupt" });
-    const slider = screen.getByRole("slider", { name: "Agent hop limit" });
-    fireEvent.change(slider, { target: { value: "9" } });
-    expect(slider.getAttribute("aria-valuetext")).toBe("9 hops");
+    const stepper = screen.getByRole("spinbutton", { name: "Agent hop limit" });
+    fireEvent.change(stepper, { target: { value: "9" } });
+    fireEvent.blur(stepper);
+    expect(stepper.getAttribute("aria-valuetext")).toBe("9 hops");
     fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     await waitFor(() => expect(patch).toHaveBeenLastCalledWith(testSession.id, { max_hops: 9 }));
     expect(close).toHaveBeenCalledOnce();
@@ -3796,11 +3797,11 @@ it("persists Monaco editor font size and auto-save in Appearance settings", () =
   }
   useAppStore.setState({ settingsSection: "appearance", editorAutoSave: false });
   render(<SettingsDialog onClose={() => {}} />);
-  expect(screen.getByText("13px")).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Editor font size" }).value).toBe("13");
   fireEvent.click(screen.getByRole("button", { name: "Increase editor font size" }));
   expect(useAppStore.getState().editorFontSize).toBe(14);
   expect(window.localStorage.getItem("mh_editor_font_size")).toBe("14");
-  expect(screen.getByText("14px")).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Editor font size" }).value).toBe("14");
   fireEvent.click(screen.getByRole("button", { name: "Reset to 13px" }));
   expect(useAppStore.getState().editorFontSize).toBe(13);
 

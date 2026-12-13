@@ -236,54 +236,9 @@ samp,
     @apply flex h-11 shrink-0 items-center border-b border-line bg-panel;
   }
 
-  .session-hop-range {
-    appearance: none;
-    height: 1.5rem;
-    background: transparent;
-    --range-track: linear-gradient(to right, var(--mh-brand) var(--range-progress), var(--mh-line-strong) var(--range-progress));
-  }
-
-  .session-hop-range::-webkit-slider-runnable-track {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--range-track);
-  }
-
-  .session-hop-range::-moz-range-track {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--range-track);
-  }
-
-  .session-hop-range::-webkit-slider-thumb {
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    margin-top: -5px;
-    border: 2px solid var(--mh-brand);
-    border-radius: 50%;
-    background: var(--mh-panel);
-  }
-
-  .session-hop-range::-moz-range-thumb {
-    box-sizing: border-box;
-    width: 14px;
-    height: 14px;
-    border: 2px solid var(--mh-brand);
-    border-radius: 50%;
-    background: var(--mh-panel);
-  }
-
-  .session-hop-range:focus-visible {
-    outline: 2px solid var(--mh-brand-ink);
-    outline-offset: 2px;
-    border-radius: var(--corner-detail);
-  }
-
-  @media (forced-colors: active) {
-    .session-hop-range { appearance: auto; }
-    .session-hop-range::-webkit-slider-thumb { appearance: auto; }
-  }
+  .number-stepper-input { appearance: textfield; }
+  .number-stepper-input::-webkit-inner-spin-button,
+  .number-stepper-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 
   .mh-input,
   .settings-input {
@@ -521,9 +476,6 @@ details[open] > summary .details-chevron {
 }
 
 @media (pointer: coarse) and (max-width: 639px) {
-  .settings-detail p.text-sm,
-  .settings-detail label.text-sm,
-  .settings-detail .setting-label { font-size: var(--text-base); }
   .composer-permission, .composer-meter button, .composer-send-actions > button {
     width: 44px; height: 44px;
   }
@@ -652,7 +604,6 @@ body { margin: 0; }
 .terminal-prediction { position: absolute; z-index: 3; pointer-events: none; white-space: pre; color: var(--mh-ink-soft); background: var(--mh-inset); border-right: 1px solid var(--mh-ink); }
 .workspace-menu-action { display: flex; flex-shrink: 0; align-items: center; gap: .65rem; width: 100%; padding: .6rem .7rem; border-radius: var(--corner-control); font-size: .875rem; }
 .workspace-menu-action:hover, .workspace-menu-action:focus-visible { background: var(--mh-hover); }
-.package-list { max-height: min(43dvh, 24rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 @media (pointer: coarse) {
   /* Give the status area an opaque surface in Home Screen and browser modes. */

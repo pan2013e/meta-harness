@@ -4,13 +4,13 @@ import { Badge } from "./Badge";
 import { Button } from "./Button";
 
 export function InboxMenuItem({ onOpen }: { onOpen: () => void }) {
-  const waiting = useAppStore(state => state.inboxWaiting);
+  const unread = useAppStore(state => state.inboxUnread);
   return (
     <Button variant="ghost" icon={Inbox} className="w-full justify-start pointer-coarse:min-h-11"
-      aria-label={waiting ? `Inbox, ${waiting} waiting` : "Inbox"}
+      aria-label={unread ? `Inbox, ${unread} unread` : "Inbox"}
       onClick={() => { onOpen(); useAppStore.getState().setInboxOpen(true); }}>
       Inbox
-      {waiting > 0 && <span className="ml-auto"><Badge tone="brand">{waiting}</Badge></span>}
+      {unread > 0 && <span className="ml-auto"><Badge tone="brand">{unread}</Badge></span>}
     </Button>
   );
 }

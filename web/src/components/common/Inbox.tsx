@@ -174,7 +174,8 @@ export function Inbox() {
   const unavailable = new Set(snapshot?.unavailable_projects.map(project => project.id) ?? []);
   const available = (chat: InboxChat) => verified && wsStatus === "connected" && !unavailable.has(chat.project_id ?? "");
   const count = chats.waiting.reduce((total, chat) => total + chat.requests.length, 0);
-  useEffect(() => { useAppStore.setState({ inboxWaiting: count }); }, [count]);
+  const unread = chats.waiting.reduce((total, chat) => total + chat.requests.filter(request => !request.read).length, 0);
+  useEffect(() => { useAppStore.setState({ inboxUnread: unread }); }, [unread]);
   const queue = chats.waiting.filter(available).flatMap(chat => chat.requests.map(request => ({ chat, request })))
     .sort((a, b) => a.request.created_at - b.request.created_at);
   const nextIndex = queue.findIndex(({ request }) => request.id === selected) + 1;
@@ -202,6 +203,7 @@ export function Inbox() {
       }
       if (request) setSelected(request.id);
       close();
+      if (reviewed && wsStatus === "connected") void refresh();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
         setError("This request was resolved in another window. Choose the next request.");

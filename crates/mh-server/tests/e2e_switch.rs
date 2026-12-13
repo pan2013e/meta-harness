@@ -8580,7 +8580,7 @@ async fn storage_reports_migration_backups_and_cache_cleanup_keeps_them() {
 }
 
 #[tokio::test]
-async fn session_recovery_is_counted_and_only_discarded_by_bundle_id() {
+async fn session_deletion_discards_only_ignored_bundles_and_cleanup_removes_ignored_orphans() {
     let (base, _, server, tmp, paths) = start_test_server_with_paths().await;
     let client = reqwest::Client::new();
     let repo = tmp.path().join("recovery-project");
@@ -8611,6 +8611,17 @@ async fn session_recovery_is_counted_and_only_discarded_by_bundle_id() {
         std::path::Path::new(session["session"]["integration_wt_path"].as_str().unwrap());
     let data = b"private recovery payload";
     std::fs::write(checkout.join("output.ignored"), data).unwrap();
+    let recovery = paths.data_dir.join("workspace-recovery");
+    let bundle = |name: &str| {
+        let path = recovery.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("recovery.json"), "{}").unwrap();
+        std::fs::write(path.join("0"), data).unwrap();
+        path
+    };
+    let deleted_chat = bundle(&format!("{id}-ignored-abcdef"));
+    let orphan = bundle("s_orphan-ignored-abcdef");
+    let known_edits = bundle(&format!("{id}-upper-abcdef"));
     let removed = successful_ssh_json(
         client
             .delete(format!("{base}/api/sessions/{id}"))
@@ -8622,28 +8633,43 @@ async fn session_recovery_is_counted_and_only_discarded_by_bundle_id() {
     assert_eq!(removed["deleted"], true);
     assert!(!checkout.exists());
 
-    let before = successful_ssh_json(
+    assert!(!deleted_chat.exists());
+    assert!(orphan.exists());
+    assert!(known_edits.exists());
+
+    let archived = successful_ssh_json(
         client
-            .get(format!("{base}/api/storage"))
+            .post(format!("{base}/api/projects/{project_id}/sessions"))
+            .json(&json!({"title": "Archived recovery fixture", "orchestrator_member": "codex"}))
             .send()
             .await
             .unwrap(),
     )
     .await;
-    let bundles = before["storage"]["workspace_recovery_bundles"]
-        .as_array()
-        .unwrap();
-    assert_eq!(bundles.len(), 1);
-    let bundle_id = bundles[0]["id"].as_str().unwrap();
-    let bundle_path = paths.data_dir.join("workspace-recovery").join(bundle_id);
-    assert_eq!(std::fs::read(bundle_path.join("0")).unwrap(), data);
-    let bytes = bundles[0]["bytes"].as_u64().unwrap();
-    assert!(bytes > data.len() as u64);
-    assert_eq!(before["storage"]["workspace_recovery_bytes"], bytes);
-    assert_eq!(
-        before["storage"]["total_bytes"].as_u64().unwrap(),
-        before["storage"]["database_bytes"].as_u64().unwrap() + bytes
-    );
+    let archived_id = archived["session"]["id"].as_str().unwrap();
+    let archived_bundle = bundle(&format!("{archived_id}-ignored-abcdef"));
+    successful_ssh_json(
+        client
+            .patch(format!("{base}/api/sessions/{archived_id}"))
+            .json(&json!({"archived": true}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let bulk = successful_ssh_json(
+        client
+            .post(format!("{base}/api/storage/cleanup"))
+            .json(&json!({"action": "delete_archived"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bulk["result"]["removed_sessions"], 1);
+    assert!(!archived_bundle.exists());
+    assert!(orphan.exists());
+    assert!(known_edits.exists());
 
     let cleaned = successful_ssh_json(
         client
@@ -8654,10 +8680,15 @@ async fn session_recovery_is_counted_and_only_discarded_by_bundle_id() {
             .unwrap(),
     )
     .await;
-    assert_eq!(cleaned["storage"]["workspace_recovery_bytes"], bytes);
-    assert_eq!(cleaned["result"]["cache_freed_bytes"], 0);
-    assert_eq!(std::fs::read(bundle_path.join("0")).unwrap(), data);
-
+    let bundles = cleaned["storage"]["workspace_recovery_bundles"]
+        .as_array()
+        .unwrap();
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(std::fs::read(known_edits.join("0")).unwrap(), data);
+    assert!(!orphan.exists());
+    assert!(cleaned["result"]["cache_freed_bytes"].as_u64().unwrap() >= data.len() as u64);
+    let bundle_id = bundles[0]["id"].as_str().unwrap();
+    let bundle_path = known_edits;
     let unrelated = bundle_path.with_file_name("unrecognized-ignored-abcdef");
     std::fs::create_dir(&unrelated).unwrap();
     let denied = client

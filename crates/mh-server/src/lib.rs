@@ -264,6 +264,10 @@ pub fn build_router(state: AppState) -> Router {
             get(settings::notification_preferences).put(settings::save_notification_preferences),
         )
         .route(
+            "/api/settings/session-defaults",
+            get(settings::session_defaults).put(settings::save_session_defaults),
+        )
+        .route(
             "/api/settings/background-tasks",
             get(settings::background_tasks).put(settings::save_background_tasks),
         )

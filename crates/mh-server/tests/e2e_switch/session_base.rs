@@ -436,3 +436,98 @@ async fn approved_base_update_waits_for_an_owned_checkout() {
         Some(head.as_str())
     );
 }
+
+#[tokio::test]
+async fn ssh_chat_deletion_keeps_only_dirty_inactive_overlays() {
+    use mh_acp::worktree::{CleanupIntent, cleanup_session_checkouts, integration_worktree_path};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let parent = dunce::canonicalize(fixture.path()).unwrap();
+    let remote = parent.join("remote");
+    let local = parent.join("local");
+    let data = parent.join("data");
+    std::fs::create_dir(&remote).unwrap();
+    std::fs::create_dir(&local).unwrap();
+    std::fs::write(
+        remote.join(".gitignore"),
+        "build.cache
+",
+    )
+    .unwrap();
+    std::fs::write(
+        remote.join("README.md"),
+        "Tracked file
+",
+    )
+    .unwrap();
+    std::fs::write(parent.join(".ssh-fixture"), "").unwrap();
+    init_git_repo(&remote).await.unwrap();
+    let target = format!(
+        "fixture-{}",
+        hex::encode(parent.to_string_lossy().as_bytes())
+    );
+    let remote_path = dunce::simplified(&remote)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let ssh_path = if cfg!(windows) {
+        format!("/{}{}", &remote_path[..1], &remote_path[2..])
+    } else {
+        remote_path
+    };
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_mh-test-fixture"));
+    mh_acp::ssh_worktrees::register(&local, &target, &ssh_path, binary, &data).unwrap();
+
+    for (id, dirty) in [("s_clean", false), ("s_dirty", true)] {
+        let remote_checkout = integration_worktree_path(&remote, id);
+        std::fs::create_dir_all(remote_checkout.parent().unwrap()).unwrap();
+        recovery_fixture_git(
+            &remote,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &format!("mh/{id}/integration"),
+                dunce::simplified(&remote_checkout).to_str().unwrap(),
+            ],
+        )
+        .await;
+        std::fs::write(remote_checkout.join("build.cache"), "remote ignored output").unwrap();
+        let local_checkout = integration_worktree_path(&local, id);
+        let overlay = local_checkout
+            .parent()
+            .unwrap()
+            .join(".vfs-upper/_integration");
+        std::fs::create_dir_all(overlay.join("files")).unwrap();
+        std::fs::write(overlay.join("mounted-worktree"), "").unwrap();
+        let state = if dirty {
+            json!({"records": {"README.md": "Whiteout"}, "dirty": ["README.md"]})
+        } else {
+            json!({"records": {}, "dirty": []})
+        };
+        std::fs::write(overlay.join("state.json"), state.to_string()).unwrap();
+
+        let warnings = cleanup_session_checkouts(&local, id, &data, CleanupIntent::DeleteChat)
+            .await
+            .unwrap();
+        assert!(!remote_checkout.exists());
+        if dirty {
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].contains("Kept unsynced edits"));
+            let bundle = std::fs::read_dir(data.join("workspace-recovery"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&std::fs::read(bundle.join("state.json")).unwrap())
+                    .unwrap()["dirty"],
+                json!(["README.md"])
+            );
+        } else {
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert!(!data.join("workspace-recovery").exists());
+        }
+    }
+    mh_acp::ssh_worktrees::unregister(&local);
+}

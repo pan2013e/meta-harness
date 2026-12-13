@@ -8,10 +8,13 @@
 
 ### Changed
 
-- Move Inbox to Usage and settings on desktop and Workspace actions on mobile. The menus show when requests are waiting.
+- Move Inbox to Usage and settings on desktop and Workspace actions on mobile. The menus show when requests are unread.
+
+- Discard ignored recovery files when deleting a chat and reclaim legacy ignored bundles during cache cleanup.
 
 ### Fixed
 
+- Unify Settings headers, numeric controls, notifications, and harness account layouts across desktop and mobile.
 - Apply approved base updates once active turns release their checkouts.
 
 ## 2.18.7

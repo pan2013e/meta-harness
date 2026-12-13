@@ -990,7 +990,7 @@ pub async fn delete_project(
                         ));
                     }
                 };
-                let session_warnings = remove_session(&state, &session)
+                let session_warnings = remove_session(&state, &session, CleanupIntent::Delete)
                     .await
                     .map_err(|error| with_prior_recovery(error, &warnings))?;
                 warnings.extend(
@@ -1802,7 +1802,7 @@ pub async fn delete_session(
             .store
             .get_session(&session_id)
             .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
-        let warnings = remove_session(&state, &session).await?;
+        let warnings = remove_session(&state, &session, CleanupIntent::DeleteChat).await?;
         Ok(Json(
             json!({ "deleted": true, "harness_warnings": warnings }),
         ))
@@ -1814,6 +1814,7 @@ pub async fn delete_session(
 async fn remove_session(
     state: &AppState,
     session: &Session,
+    cleanup_intent: CleanupIntent<'_>,
 ) -> Result<Vec<String>, (StatusCode, Json<Value>)> {
     let session_id = &session.id;
     let children = state
@@ -1847,7 +1848,7 @@ async fn remove_session(
             &root,
             session_id,
             &state.switch.app_paths.data_dir,
-            CleanupIntent::Delete,
+            cleanup_intent,
         )
         .await
         .map_err(SwitchError::from)?;
@@ -1905,6 +1906,22 @@ async fn remove_session(
             state.switch.supervisor.reopen_session(&child.id).await;
         }
         return Err(with_prior_recovery(map_switch_err(error), &warnings));
+    }
+    if matches!(cleanup_intent, CleanupIntent::DeleteChat) && session.side_chat_parent_id.is_none()
+    {
+        let data = state.switch.app_paths.data_dir.clone();
+        let id = session_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::storage_recovery::discard_ignored(&data, |owner| owner == id)
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                warnings.push(format!("Could not discard saved ignored files: {error}"))
+            }
+            Err(error) => warnings.push(format!("Recovery cleanup was interrupted: {error}")),
+        }
     }
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
@@ -4200,6 +4217,14 @@ fn scan_storage(
         }
     });
     let workspace_recovery_bundles = inventory.bundles;
+    let orphan_ignored_bytes = workspace_recovery_bundles
+        .iter()
+        .filter(|bundle| {
+            crate::storage_recovery::ignored_session(&bundle.id)
+                .is_some_and(|id| !sessions.contains_key(id))
+        })
+        .fold(0u64, |total, bundle| total.saturating_add(bundle.bytes));
+    cache_and_orphans_bytes = cache_and_orphans_bytes.saturating_add(orphan_ignored_bytes);
     let workspace_recovery_bytes = workspace_recovery_bundles
         .iter()
         .fold(0u64, |total, bundle| total.saturating_add(bundle.bytes));
@@ -4209,7 +4234,7 @@ fn scan_storage(
         .saturating_add(archived_bytes)
         .saturating_add(cache_and_orphans_bytes)
         .saturating_add(recovered_quick_bytes)
-        .saturating_add(workspace_recovery_bytes);
+        .saturating_add(workspace_recovery_bytes.saturating_sub(orphan_ignored_bytes));
     let blob_cache_bytes = if scan == StorageScan::Archived {
         0
     } else {
@@ -4443,6 +4468,21 @@ pub async fn cleanup_storage_handler(
                 }
             }
         }
+        let data = state.switch.app_paths.data_dir.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::storage_recovery::discard_ignored(&data, |owner| !sessions.contains_key(owner))
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                harness_warnings
+                    .insert(format!("Could not discard orphaned ignored files: {error}"));
+            }
+            Err(error) => {
+                harness_warnings.insert(format!("Recovery cleanup was interrupted: {error}"));
+            }
+        }
         clear_storage_caches(&state.switch.app_paths.data_dir)
             .await
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -4473,7 +4513,7 @@ pub async fn cleanup_storage_handler(
             if session.archived_at.is_some() {
                 recovery_sessions.insert(session.id.clone());
                 let prior = harness_warnings.iter().cloned().collect::<Vec<_>>();
-                let warnings = remove_session(&state, &session)
+                let warnings = remove_session(&state, &session, CleanupIntent::DeleteChat)
                     .await
                     .map_err(|error| with_prior_recovery(error, &prior))?;
                 removed_sessions += 1;

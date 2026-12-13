@@ -80,6 +80,48 @@ fn size(path: &Path) -> io::Result<u64> {
     Ok(bytes)
 }
 
+pub(crate) fn ignored_session(id: &str) -> Option<&str> {
+    if !valid_bundle_id(id) {
+        return None;
+    }
+    let (prefix, _) = id.rsplit_once('-')?;
+    let session = prefix.strip_suffix("-ignored")?;
+    session
+        .strip_prefix("s_")
+        .filter(|id| !id.is_empty())
+        .map(|_| session)
+}
+
+pub(crate) fn discard_ignored(
+    data: &Path,
+    should_discard: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let root = recovery_root(data)?;
+    let entries = match scoped_file::read_dir_names(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut first_error = None;
+    for name in &entries {
+        let Some(id) = name.to_str() else { continue };
+        if !ignored_session(id).is_some_and(&should_discard) {
+            continue;
+        }
+        match open_bundle(&root, id).and_then(|path| {
+            scoped_file::remove_marked_directory(&path, OsStr::new("recovery.json"))
+        }) {
+            Ok(()) => {}
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 pub(crate) async fn discard(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,

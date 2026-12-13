@@ -200,7 +200,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   projectPickerMode: "open" | "clone" | "ssh";
   settingsOpen: boolean;
   inboxOpen: boolean;
-  inboxWaiting: number;
+  inboxUnread: number;
   settingsSection: SettingsSection;
   memoryModalOpen: boolean;
   importModalOpen: boolean;
@@ -573,7 +573,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     projectPickerMode: "open",
     settingsOpen: false,
     inboxOpen: false,
-    inboxWaiting: 0,
+    inboxUnread: 0,
     settingsSection: "harnesses",
     memoryModalOpen: false,
     importModalOpen: false,

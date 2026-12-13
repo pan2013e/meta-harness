@@ -1,3 +1,4 @@
+import { NumberStepper } from "../common/NumberStepper";
 import { technicalInput } from "../common/textInput";
 import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
@@ -160,11 +161,17 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
               <span className="capitalize">{day}</span>
             </label>)}
           </div>}
-          {!custom && descriptor.frequency === "monthly" && <Select ariaLabel="Day of the month"
-            value={String(descriptor.day_of_month ?? 1)} options={[
-              ...Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
-              { value: "last", label: "Last day" },
-            ]} onChange={value => easy({ day_of_month: value === "last" ? value : Number(value) })} />}
+          {!custom && descriptor.frequency === "monthly" && <div className="flex flex-wrap items-center gap-3">
+            <div className="space-y-1">
+              <label htmlFor="scheduled-month-day" className="text-sm font-medium">Day of the month</label>
+              <NumberStepper id="scheduled-month-day" label="Day of the month" value={typeof descriptor.day_of_month === "number" ? descriptor.day_of_month : 1}
+                min={1} max={28} disabled={descriptor.day_of_month === "last"} onChange={day_of_month => easy({ day_of_month })} />
+            </div>
+            <label className="flex min-h-11 items-center gap-2">
+              <Checkbox checked={descriptor.day_of_month === "last"} onChange={checked => easy({ day_of_month: checked ? "last" : 1 })} />
+              Last day of the month
+            </label>
+          </div>}
           {once && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="grid min-w-0 gap-2">Date
               <input type="date" required className="mh-input min-w-0 pointer-coarse:min-h-11" value={date}

@@ -1,3 +1,5 @@
+import { NumberStepper } from "../common/NumberStepper";
+import { DEFAULT_HOPS } from "./HopLimitSettings";
 import { DraftSessionSettings } from "./DraftSessionSettings";
 import { Tooltip } from "../common/Tooltip";
 import { Button } from "../common/Button";
@@ -94,6 +96,24 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [mobileDetail, setMobileDetail] = useState(false);
+  const [appHopDefault, setAppHopDefault] = useState<number>();
+  const [savingHopDefault, setSavingHopDefault] = useState(false);
+  useEffect(() => {
+    if (section !== "session") return;
+    const request = new AbortController();
+    void api.sessionDefaults(request.signal).then(result => {
+      if (!request.signal.aborted) setAppHopDefault(result.max_hops);
+    }).catch(() => undefined);
+    return () => request.abort();
+  }, [section]);
+  const saveHopDefault = async (value: number) => {
+    setSavingHopDefault(true);
+    try {
+      const result = await api.saveSessionDefaults(value);
+      setAppHopDefault(result.max_hops);
+    } catch (error) { reportInAppError(error); }
+    finally { setSavingHopDefault(false); }
+  };
   useEffect(() => {
     const activate = () => {
       const field = window.location.hash.slice(1);
@@ -113,7 +133,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
-  const [confirmRecovery, setConfirmRecovery] = useState<string | null>(null);
   const [discardingRecovery, setDiscardingRecovery] = useState(false);
   const [cleanupAction, setCleanupAction] = useState<"clear_caches" | "delete_archived" | "dependencies" | null>(null);
   const [showUninstalled, setShowUninstalled] = useState(false);
@@ -301,7 +320,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     setDiscardingRecovery(true);
     try {
       await api.discardWorkspaceRecovery(id);
-      setConfirmRecovery(null);
       await loadStorage();
       notifyInApp("Discarded the selected recovery bundle.", "success");
     } catch (cause) {
@@ -397,9 +415,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
           <SettingsNavigation navRef={sectionNav} remote={remote} section={section} mobileDetail={mobileDetail}
             onSelect={(id) => { setShowLicenses(false); setSection(id); setMobileDetail(true); }} />
 
-          <div ref={page} className={`settings-detail ${mobileDetail ? "block" : "hidden sm:block"} flex-1 min-w-0 overflow-y-auto bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
+          <div ref={page} className={`settings-detail ${mobileDetail ? "flex" : "hidden sm:flex"} flex-1 min-w-0 min-h-0 flex-col ${section === "packages" ? "overflow-hidden" : "overflow-y-auto"} bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
-              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 border-b border-line pb-3 ${
+              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 shrink-0 border-b border-line pb-3 ${
                 section === "session" && activeSession ? "" : "hidden sm:block"
               }`}>
               <div className="flex items-center gap-1">
@@ -628,32 +646,27 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               {formatBytes(storageSummary.workspace_recovery_bytes ?? 0)}
                             </div>
                             <p className="mt-1 text-xs text-ink-muted">
-                              Review the files at the saved path before discarding a bundle. Cache cleanup keeps them.
+                              Cache cleanup removes ignored-file bundles from deleted chats. Bundles that may contain edits stay available until you discard them.
                             </p>
                           </div>
                           {storageSummary.workspace_recovery_bundles.map((bundle) => (
                             <div key={bundle.id} className="space-y-2 border-t border-line pt-2">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="truncate text-xs font-medium">{bundle.id} · {formatBytes(bundle.bytes)}</div>
+                                  <div className="text-xs font-medium [overflow-wrap:anywhere]">{bundle.id} · {formatBytes(bundle.bytes)}</div>
+                                  {/-(?:git|upper)-[^-]+$/.test(bundle.id) && <p className="text-xs text-ink-muted">May contain unsaved edits</p>}
                                   <div className="select-text break-all font-mono text-xs text-ink-muted">{bundle.path}</div>
                                 </div>
-                                {confirmRecovery !== bundle.id && (
-                                  <Button variant="plain" type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
-                                    className="settings-button h-7 text-neg">
-                                    Discard
-                                  </Button>
-                                )}
+                                <Button variant="ghost" size="sm" disabled={discardingRecovery} onClick={() => {
+                                  void confirm({
+                                    title: "Discard recovery bundle?",
+                                    body: `Permanently remove ${formatBytes(bundle.bytes)} of saved recovery files.` +
+                                      (/-(?:git|upper)-[^-]+$/.test(bundle.id) ? " These files may contain unique Git edits." : ""),
+                                    confirmLabel: "Discard bundle",
+                                    tone: "danger",
+                                  }).then(approved => { if (approved) void discardRecovery(bundle.id); });
+                                }}>Discard</Button>
                               </div>
-                              {confirmRecovery === bundle.id && (
-                                <div className="flex flex-wrap items-center gap-2 text-xs">
-                                  <span>Permanently discard this recovery bundle?</span>
-                                  <Button variant="plain" type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(null)}
-                                    className="settings-button h-7">Cancel</Button>
-                                  <Button variant="plain" type="button" disabled={discardingRecovery} onClick={() => void discardRecovery(bundle.id)}
-                                    className="inline-flex h-7 items-center rounded-md bg-neg-soft px-2.5 text-xs font-medium text-neg hover:bg-neg/20">Discard bundle</Button>
-                                </div>
-                              )}
                             </div>
                           ))}
                         </div>
@@ -696,7 +709,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </Button>
                     {confirmArchivedDelete && (
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neg/30 bg-neg-soft p-3">
-                        <p>Permanently delete the archived sessions and their linked conversations in supported harnesses?</p>
+                        <p>Permanently delete the archived sessions and linked conversations in supported harnesses?
+                          Agent checkouts, build caches and ignored files are deleted. Uncommitted checkout edits are kept on a recovery branch.
+                          Any unsaved Git work from interrupted turns will be discarded.</p>
                         <div className="flex gap-2">
                           <Button variant="plain" type="button" onClick={() => setConfirmArchivedDelete(false)} className="settings-button">Cancel</Button>
                           <Button variant="plain"
@@ -821,53 +836,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     )}
                   </div>
                   <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <label htmlFor="editor-font-size" className="text-xs font-medium text-ink">
-                        Editor font size
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <Button variant="plain"
-                          type="button"
-                          aria-label="Decrease editor font size"
-                          disabled={editorFontSize <= 10}
-                          onClick={() => setEditorFontSize(editorFontSize - 1)}
-                          className="settings-button h-7 w-7 justify-center px-0 font-mono"
-                        >
-                          −
-                        </Button>
-                        <input
-                          id="editor-font-size"
-                          type="range"
-                          aria-label="Editor font size"
-                          aria-valuetext={`${editorFontSize}px`}
-                          min={10}
-                          max={24}
-                          step={1}
-                          value={editorFontSize}
-                          onChange={(event) => setEditorFontSize(event.currentTarget.valueAsNumber)}
-                          className="w-32 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink sm:w-40"
-                        />
-                        <Button variant="plain"
-                          type="button"
-                          aria-label="Increase editor font size"
-                          disabled={editorFontSize >= 24}
-                          onClick={() => setEditorFontSize(editorFontSize + 1)}
-                          className="settings-button h-7 w-7 justify-center px-0 font-mono"
-                        >
-                          +
-                        </Button>
-                        <span className="w-11 text-right font-mono text-xs text-ink-soft">
-                          {editorFontSize}px
-                        </span>
-                      </div>
-                    </div>
-                    <p className="text-xs text-ink-muted">
-                      Applies immediately to the Monaco file editor and diff viewer.
-                    </p>
-                    <SettingRow htmlFor="code-ligatures" label="Code ligatures"
-                      description="Join symbols such as => and != into single glyphs in code, diffs and the editor. The terminal always shows plain characters.">
-                      <Switch id="code-ligatures" checked={codeLigatures}
-                        className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onChange={setCodeLigatures} />
+                    <SettingRow label="Editor font size" htmlFor="editor-font-size"
+                      description="Applies to the file editor and diff viewer.">
+                      <NumberStepper id="editor-font-size" label="Editor font size" unit="px"
+                        min={10} max={24} value={editorFontSize} onChange={setEditorFontSize} />
                     </SettingRow>
                     <pre
                       role="region"
@@ -878,20 +850,17 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     >
                       <code>{`const workbench = { radius: "6px", fontSize: ${editorFontSize} };\nconst ready = (size) => size !== 0 && size >= 10;`}</code>
                     </pre>
-                    <div className="flex items-center justify-between gap-4 border-t border-line/70 pt-3">
-                      <div className="space-y-0.5">
-                        <label htmlFor="editor-auto-save" className="text-xs font-medium text-ink">
-                          Auto-save edited files
-                        </label>
-                        <p className="text-xs text-ink-muted">
-                          Automatically save changes after a short pause while editing files.
-                        </p>
-                      </div>
-                      <Switch
-                        id="editor-auto-save"
-                        checked={editorAutoSave}
-                        onChange={setEditorAutoSave}
-                      />
+                    <div className="border-t border-line pt-3">
+                      <SettingRow htmlFor="code-ligatures" label="Code ligatures"
+                        description="Join symbols such as => and != into single glyphs in code, diffs and the editor.">
+                        <Switch id="code-ligatures" checked={codeLigatures} onChange={setCodeLigatures} />
+                      </SettingRow>
+                    </div>
+                    <div className="border-t border-line pt-3">
+                      <SettingRow htmlFor="editor-auto-save" label="Auto-save edited files"
+                        description="Save changes after a short pause while editing files.">
+                        <Switch id="editor-auto-save" checked={editorAutoSave} onChange={setEditorAutoSave} />
+                      </SettingRow>
                     </div>
                   </div>
                 </div>
@@ -952,25 +921,23 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           offersSignOut={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "")}
                           offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
                           header={
-                            <div className="flex items-start gap-3">
-                              <HarnessAvatar
-                                handle={probe.adapter_id}
-                                accentColor={probe.accent_color}
-                                size="sm"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <h3 className="text-sm font-semibold">{probe.display_name}</h3>
-                                  {quota?.plan_label && (
-                                    <Badge>{quota.plan_label}</Badge>
-                                  )}
-                                </div>
-                                <p className="mt-0.5 wrap-break-word text-xs text-ink-muted">{probe.profile_email ?? probe.auth_hint}</p>
-                                {!remote && adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
+                            <div className="min-w-0 space-y-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <HarnessAvatar handle={probe.adapter_id} accentColor={probe.accent_color} size="sm" />
+                                <Tooltip asChild text={probe.display_name}>
+                                  <h3 tabIndex={0} className="min-w-0 truncate text-sm font-semibold">{probe.display_name}</h3>
+                                </Tooltip>
+                                <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
+                                  {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
+                                </Badge>
                               </div>
-                              <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
-                                {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
-                              </Badge>
+                              <div className="flex min-w-0 items-center gap-2 text-xs text-ink-muted">
+                                {quota?.plan_label && <Badge>{quota.plan_label}</Badge>}
+                                {probe.profile_email ? <Tooltip asChild text={probe.profile_email}>
+                                  <span tabIndex={0} className="min-w-0 select-text truncate">{probe.profile_email}</span>
+                                </Tooltip> : <p className="min-w-0 [overflow-wrap:anywhere]">{probe.auth_hint}</p>}
+                              </div>
+                              {!remote && adapter?.profile_dir && <p className="text-xs text-ink-muted">Separate profile in use</p>}
                             </div>
                           }
                         />
@@ -1056,7 +1023,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 size="sm"
                               />
                               <div className="min-w-0">
-                                <div className="font-semibold text-ink">
+                                <div className="truncate text-sm font-semibold text-ink">
                                   {probe.display_name}
                                 </div>
                                 <p className="text-xs text-ink-muted mt-0.5">
@@ -1065,7 +1032,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               </div>
                             </div>
                             <span className="rounded-sm bg-elevated px-2 py-0.5 text-xs text-ink-muted shrink-0">
-                              Not Installed
+                              Not installed
                             </span>
                             </div>
                             {adapters[probe.adapter_id]?.config_file_editable && <HarnessConfigEditor adapterId={probe.adapter_id} />}
@@ -1085,11 +1052,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "session" && (
               <div className="space-y-5 text-xs">
                 {!activeSession ? (
-                  <DraftSessionSettings />
+                  <DraftSessionSettings appDefault={appHopDefault ?? DEFAULT_HOPS} />
                 ) : (
                   <>
                     <SessionBehaviorSettings key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
-                      onHopsChange={setHops} />
+                      appDefault={appHopDefault ?? DEFAULT_HOPS} onHopsChange={setHops} />
                     {readyAdapters.length > 0 && <section className="space-y-2.5">
                       <h3 className="settings-heading">
                         Session members
@@ -1230,7 +1197,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     </section>}
 
                     <SessionBehaviorSettings advanced key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
-                      onHopsChange={setHops} />
+                      appDefault={appHopDefault ?? DEFAULT_HOPS} onHopsChange={setHops} />
                       {permissionRules.length > 0 && (
                         <AdvancedSettings label="Approved commands">
                           {permissionRules.map((r) => (
@@ -1255,6 +1222,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       )}
                   </>
                 )}
+                {appHopDefault !== undefined && <section className="settings-card space-y-3">
+                  <h3 className="settings-heading">Defaults for new chats</h3>
+                  <SettingRow label="Default agent hop limit" htmlFor="default-session-hops"
+                    description="Applies when you start a chat or reset its hop limit.">
+                    <NumberStepper id="default-session-hops" label="Default agent hop limit" value={appHopDefault}
+                      min={Math.min(2, appHopDefault)} max={Math.max(32, appHopDefault)}
+                      disabled={savingHopDefault} onChange={value => void saveHopDefault(value)} />
+                  </SettingRow>
+                </section>}
+
               </div>
             )}
           </div>

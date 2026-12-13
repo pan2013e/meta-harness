@@ -68,6 +68,9 @@ test("previews a tracked edit, reverses it without losing a later integration, a
     const check = (await snapshot()).last_check_status;
     return [check?.status, check?.commit_sha];
   }).toEqual(["passed", reversal]);
+  // The check result can arrive before the broker releases the member checkout.
+  const undoReversal = `/api/sessions/${id}/versions/${reversal}/undo`;
+  await expect.poll(async () => (await request.get(undoReversal)).status()).toBe(200);
   await history.getByRole("button", { name: "Undo reversal" }).click();
   await preview.getByRole("button", { name: "Confirm reversal" }).click();
   await expect(history).toBeVisible();

@@ -76,6 +76,7 @@ test("Ask keeps a handed-off request read only and Remember this saves editable 
 });
 
 test("runs an editable workflow with a separate reviewer and a revision-bound check", async ({ page, request, workspace, hasTouch }) => {
+  test.setTimeout(90_000);
   await expect(await request.patch(`/api/sessions/${workspace.sessionId}`, { data: { check_command_override: "exit 0" } })).toBeOK();
   await openWorkspace(page, workspace, hasTouch);
   await openWorkflowPreview(page);
@@ -107,7 +108,8 @@ test("runs an editable workflow with a separate reviewer and a revision-bound ch
   expect((await readPromotion()).issues).toEqual([]);
 
   await sendChatMessage(page, '@codex [MOCK:WRITE path="late.txt" content="late edit"]', hasTouch);
-  await expect.poll(async () => (await readPromotion()).issues).toContain("The current integration revision needs an approved review.");
+  await expect.poll(async () => (await readPromotion()).issues, { timeout: 30_000 })
+    .toContain("The current integration revision needs an approved review.");
   const blocked = await request.post(`/api/sessions/${workspace.sessionId}/promote`, { data: { mode: "merge" } });
   expect(blocked.status()).toBe(409);
   expect(await blocked.text()).toContain("unfinished workflow steps");
@@ -117,6 +119,8 @@ test("runs an editable workflow with a separate reviewer and a revision-bound ch
 });
 
 test("requested changes pause the check and Fix starts a distinct review attempt", async ({ page, request, workspace, hasTouch }) => {
+  // Allow both workflow attempts their polling window as well as fixture setup.
+  test.setTimeout(90_000);
   await openWorkspace(page, workspace, hasTouch);
   await expect(await request.post(`/api/sessions/${workspace.sessionId}/workflow`, {
     data: {

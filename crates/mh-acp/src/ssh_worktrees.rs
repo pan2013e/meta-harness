@@ -905,7 +905,7 @@ fn checkout_fingerprint(path: &str) -> String {
   cd {path}
   admin=$({git} rev-parse --absolute-git-dir)
   scratch=$(mktemp -d "$admin/mh-fingerprint-XXXXXXXX")
-  trap 'rm -f -- "$scratch/stream" "$scratch/digest" "$scratch/paths"; rmdir -- "$scratch"' EXIT
+  trap 'rm -f -- "$scratch/status" "$scratch/digest" "$scratch/paths"; rmdir -- "$scratch"' EXIT
   if command -v sha256sum >/dev/null 2>&1; then
     hash_stream() {{ sha256sum; }}
   elif command -v shasum >/dev/null 2>&1; then
@@ -917,16 +917,18 @@ fn checkout_fingerprint(path: &str) -> String {
     exit 125
   fi
   digest() {{
-    mkfifo "$scratch/stream"
-    hash_stream < "$scratch/stream" > "$scratch/digest" &
-    reader=$!
-    status=0
-    "$@" > "$scratch/stream" || status=$?
-    wait "$reader"
+    # A POSIX pipeline streams the checkout without a separate FIFO reader.
+    # Keep the producer's status because POSIX sh reports only the last stage.
+    (
+      status=0
+      "$@" || status=$?
+      printf '%s\n' "$status" > "$scratch/status"
+    ) | hash_stream > "$scratch/digest"
+    read -r status < "$scratch/status"
     test "$status" -eq 0 || exit "$status"
     read -r hash rest < "$scratch/digest"
     printf '%s\n' "$hash"
-    rm -f -- "$scratch/stream" "$scratch/digest"
+    rm -f -- "$scratch/status" "$scratch/digest"
   }}
   staged=$(digest {git} ls-files --stage -z)
   unstaged=$(digest {git} diff --no-ext-diff --no-textconv --no-renames --binary --full-index --ignore-submodules=none --)

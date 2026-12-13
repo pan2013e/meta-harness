@@ -552,7 +552,11 @@ async fn ssh_chat_deletion_keeps_only_dirty_inactive_overlays() {
 
         let warnings = cleanup_session_checkouts(&local, id, &data, CleanupIntent::DeleteChat)
             .await
-            .unwrap();
+            .unwrap_or_else(|error| {
+                let commands =
+                    std::fs::read_to_string(parent.join("ssh-control.log")).unwrap_or_default();
+                panic!("Deleting {id} failed: {error}\nMock host commands:\n{commands}");
+            });
         assert!(!remote_checkout.exists());
         if dirty {
             assert_eq!(warnings.len(), 1);

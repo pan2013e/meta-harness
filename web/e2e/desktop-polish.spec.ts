@@ -145,7 +145,8 @@ test("keeps quota resets and profile controls readable", async ({ page, workspac
   await expect(menu.getByText("92% left")).toBeVisible();
   await expect(menu.getByText("Resets soon")).toBeVisible();
   await expect(menu.getByText("Google Account")).toHaveCount(0);
-  await expect(menu.getByRole("button", { name: "Settings", exact: true })).not.toBeFocused();
+  const inbox = menu.getByRole("button", { name: "Inbox", exact: true });
+  await expect(inbox).not.toBeFocused();
   const remaining = await menu.getByText("92% left").boundingBox();
   const reset = await menu.getByText("Resets soon").boundingBox();
   expect(reset?.y).toBeGreaterThan(remaining?.y ?? -1);
@@ -155,8 +156,11 @@ test("keeps quota resets and profile controls readable", async ({ page, workspac
   await expect(menu).toBeHidden();
   await expect(usage).toBeFocused();
   await usage.press("Enter");
-  await expect(menu.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
-  await menu.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(inbox).toBeFocused();
+  await page.keyboard.press("Tab");
+  const settingsButton = menu.getByRole("button", { name: "Settings", exact: true });
+  await expect(settingsButton).toBeFocused();
+  await settingsButton.press("Enter");
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Harnesses & models", exact: true }).click();
   const profile = settings.locator("section").filter({ has: page.getByRole("heading", { name: "Codex", exact: true }) }).first();

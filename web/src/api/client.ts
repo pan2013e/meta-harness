@@ -697,6 +697,10 @@ export const api = {
     apiFetch<{ probes: AdapterProbeStatus[] }>("/api/adapters/probe"),
   exportSettings: () => apiFetch<SettingsFile>("/api/settings"),
   notificationPreferences: () => apiFetch<NotificationPreferences>("/api/settings/notifications"),
+  sessionDefaults: (signal?: AbortSignal) => apiFetch<{ max_hops: number }>("/api/settings/session-defaults", { signal }),
+  saveSessionDefaults: (max_hops: number) => apiFetch<{ max_hops: number }>("/api/settings/session-defaults", {
+    method: "PUT", body: JSON.stringify({ max_hops }),
+  }),
   backgroundTasks: (signal?: AbortSignal) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { signal }),
   saveBackgroundTasks: (settings: BackgroundTaskSettings) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { method: "PUT", body: JSON.stringify(settings) }),
   saveNotificationPreferences: (prefs: NotificationPreferences) =>
@@ -1028,21 +1032,6 @@ export const api = {
         beforeSeq ? `?before_seq=${beforeSeq}` : ""
       }`
     ),
-  workflowOptions: (session: string, signal?: AbortSignal) =>
-    apiFetch<{ check_command: string | null }>(`/api/sessions/${encodeURIComponent(session)}/workflow`, { signal }),
-  startWorkflow: (session: string, input: import("../types/api").StartWorkflow) =>
-    apiFetch<import("../types/api").SketchboardPlanRun>(`/api/sessions/${encodeURIComponent(session)}/workflow`,
-      { method: "POST", body: JSON.stringify(input) }),
-  workflowPromotion: (session: string, signal?: AbortSignal) =>
-    apiFetch<import("../types/api").WorkflowPromotion | null>(`/api/sessions/${encodeURIComponent(session)}/workflow-promotion`, { signal }),
-  taskGuidance: (session: string, signal?: AbortSignal) =>
-    apiFetch<{ guidance: import("../types/api").TaskGuidance[]; effective: string[] }>(
-      `/api/sessions/${encodeURIComponent(session)}/task-guidance`, { signal }),
-  saveTaskGuidance: (session: string, { id, revision, ...input }: Omit<import("../types/api").TaskGuidance, "id" | "revision"> & { id?: string; revision?: number }) =>
-    apiFetch<{ guidance: import("../types/api").TaskGuidance }>(
-      `/api/sessions/${encodeURIComponent(session)}/task-guidance`, { method: "POST", body: JSON.stringify({ id, revision, input }) }),
-  deleteTaskGuidance: (session: string, id: string, revision: number) =>
-    apiFetch<{ removed: boolean }>(`/api/sessions/${encodeURIComponent(session)}/task-guidance/${encodeURIComponent(id)}/${revision}`, { method: "DELETE" }),
   postMessage: (
     sessionId: string,
     content: string,
@@ -1051,7 +1040,6 @@ export const api = {
     const path = `/api/sessions/${encodeURIComponent(sessionId)}/messages`;
     const body = JSON.stringify({
           content,
-          ...(opts?.task_mode ? { task_mode: opts.task_mode } : {}),
           client_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           ...(opts?.model ? { model: opts.model } : {}),
           ...(opts?.effort ? { effort: opts.effort } : {}),
@@ -1123,14 +1111,14 @@ export const api = {
     ),
   getSessionDiffSummary: (sessionId: string) =>
     apiFetch<{ diff: SessionDiffSummary | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff?summary=true`),
-  promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string, workflow?: Pick<import("../types/api").WorkflowPromotion, "id" | "head">) =>
+  promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string) =>
     apiFetch<{
       result: { mode: PromoteMode; target_branch: string; summary: string; new_head_sha?: string | null };
       /** Set when the target branch moved but the session could not be updated. */
       warning?: string;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/promote`, {
       method: "POST",
-      body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha, acknowledge_workflow: workflow }),
+      body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha }),
     }),
 
   listTrajectories: (sessionId: string, signal?: AbortSignal) =>

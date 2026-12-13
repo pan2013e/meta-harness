@@ -1,4 +1,3 @@
-import { Tooltip } from "../common/Tooltip";
 import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { Switch } from "../common/FormControls";
@@ -242,7 +241,7 @@ export function SkillsSettings() {
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
       <header className="flex items-center justify-between gap-3 border-b border-line pb-3">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="text-base font-semibold leading-tight tracking-tight text-ink">Skills</h2>
+          <h2 id={headingId} className="hidden text-base font-semibold leading-tight text-ink sm:block">Skills</h2>
           <HelpBubble topic="Skills">
             Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
           </HelpBubble>
@@ -272,9 +271,9 @@ export function SkillsSettings() {
               className="settings-card space-y-2"
             >
               <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="w-full min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-semibold text-sm text-ink">{skill.name}</h3>
+                    <h3 className="text-sm font-semibold text-ink [overflow-wrap:anywhere]">{skill.name}</h3>
                     <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-xs font-semibold text-skill [overflow-wrap:anywhere]">
                       /{skill.id}
                     </span>
@@ -287,20 +286,20 @@ export function SkillsSettings() {
                       </span>
                     )}
                   </div>
-                  <p className="select-text text-ink-soft leading-relaxed">{skill.description}</p>
+                  <p className="whitespace-pre-line select-text text-sm leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{skill.description}</p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
                     <span>
                       {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
                     </span>
                     {skill.origin && skill.origin !== "embedded" && (
-                      <Tooltip asChild text={skill.origin}><span className="min-w-0 max-w-full truncate select-text font-mono" >
+                      <span className="min-w-0 max-w-full select-text font-mono text-xs text-ink-muted [overflow-wrap:anywhere]">
                         {skill.origin}
-                      </span></Tooltip>
+                      </span>
                     )}
                   </div>
                 </div>
 
-                <label className="flex shrink-0 items-center gap-2 text-xs text-ink-soft">
+                <label className="flex shrink-0 items-center gap-2 self-end text-xs text-ink-soft sm:self-auto">
                   Enabled
                   <Switch checked={skill.enabled} ariaLabel={`Enabled · ${skill.name}`} disabled={busy}
                     className="min-h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
@@ -406,7 +405,7 @@ export function SkillsSettings() {
                       />
                       {canDelete && (
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate select-text font-mono text-2xs text-ink-muted">
+                          <span className="min-w-0 select-text font-mono text-xs text-ink-muted [overflow-wrap:anywhere]">
                             {detail.skill.skill_dir}/{detail.file_path}
                           </span>
                           <Button variant="primary" size="sm"

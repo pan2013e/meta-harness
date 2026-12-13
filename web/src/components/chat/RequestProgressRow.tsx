@@ -1,14 +1,12 @@
-import { lazy, memo, Suspense } from "react";
+import { memo } from "react";
 import { ChevronRight, GitBranch, ListChecks } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, SketchboardPlanRun } from "../../types/api";
 import type { ProgressEntry, RequestProgress } from "./requestProgress";
 import { settledPlanTasks } from "../whiteboard/planProgress";
-import { workflowTitles } from "./workflowTemplates";
 import { Button } from "../common/Button";
 
-const WorkflowControls = lazy(() => import("./WorkflowControls").then(module => ({ default: module.WorkflowControls })));
 
 const rowClass = "mx-auto my-1 max-w-[48rem] px-4 sm:px-6";
 const panelClass = "group/progress rounded-lg border border-line bg-elevated/60 text-xs";
@@ -81,13 +79,13 @@ export function ChatPlanProgress({ plan, replies, onJump }: {
   plan: SketchboardPlanRun; replies: Map<string, { message: ChatMessage }>; onJump: Jump;
 }) {
   const titles = new Map(plan.tasks.map(task => [task.card_id, task.title]));
-  return <section className={`${rowClass} w-full shrink-0`} aria-label={plan.workflow ? "Workflow progress" : "Sketchboard plan progress"}>
+  return <section className={`${rowClass} w-full shrink-0`} aria-label="Sketchboard plan progress">
     <details className={panelClass}>
       <summary className={summaryClass}>
         <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/progress:rotate-90" />
         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
           <ListChecks aria-hidden="true" className="size-3.5 text-brand-ink" />
-          <span className="font-medium">{plan.workflow ? workflowTitles[plan.workflow.template] : "Sketchboard plan"}</span>
+          <span className="font-medium">Sketchboard plan</span>
           <span className="text-ink-muted">{settledPlanTasks(plan)} of {plan.tasks.length} settled</span>
           <span className="capitalize text-ink-soft">{plan.status}</span>
         </span>
@@ -109,9 +107,9 @@ export function ChatPlanProgress({ plan, replies, onJump }: {
             </li>;
           })}
         </ul>
-        {plan.workflow ? <Suspense fallback={null}><WorkflowControls plan={plan} /></Suspense> : <Button type="button" variant="ghost" size="sm" onClick={() => {
+        <Button type="button" variant="ghost" size="sm" onClick={() => {
           void useAppStore.getState().openWhiteboard({ boardId: plan.board_id }).catch(reportInAppError);
-        }}>Open Sketchboard</Button>}
+        }}>Open Sketchboard</Button>
       </div>
     </details>
   </section>;

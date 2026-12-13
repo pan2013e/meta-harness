@@ -1,3 +1,4 @@
+import type { AgentActionProposal } from "./AgentActionCard";
 import { useEffect, useId, useState } from "react";
 import { GitMerge, X } from "lucide-react";
 import { api } from "../../api/client";
@@ -22,6 +23,13 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
   const commitsId = useId();
   const phase = useAppStore(state => state.sessionBaseProgress[sessionId]);
   const behind = useAppStore(state => state.sessionBaseBehind[sessionId]);
+
+  const waitingInChat = useAppStore(state => state.messages.some(message => {
+    if (message.session_id !== sessionId || message.kind !== "agent_action" || message.metadata.forked_history) return false;
+    const proposal = message.metadata.proposal as AgentActionProposal | undefined;
+    return proposal?.work?.kind === "update_from_base" && proposal.decision === "waiting";
+  }));
+  const approvedWaiting = waitingInChat || base?.approved_update_waiting === true;
 
   useEffect(() => {
     let controller: AbortController | undefined;
@@ -49,10 +57,10 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("mh-base-changed", refresh);
     };
-  }, [baseline, behind, sessionId]);
+  }, [baseline, behind, sessionId, waitingInChat]);
 
   const update = async () => {
-    if (!base || updating) return;
+    if (!base || updating || approvedWaiting) return;
     const approved = await confirm({
       title: `Update this session from ${base.base_branch}?`,
       body: base.can_fast_forward
@@ -91,9 +99,9 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
       <p className="min-w-40 flex-1"><strong>{base?.base_branch}</strong> has {base?.behind} new {base?.behind === 1 ? "commit" : "commits"} since this session's last base update.</p>
       <Button size="sm" variant="ghost" aria-expanded={showCommits} aria-controls={commitsId}
         onClick={() => setShowCommits(value => !value)}>View commits</Button>
-      <Tooltip text={reason ?? "Review and update this session"}>
-        <Button size="sm" variant="primary" icon={GitMerge} loading={updating} disabled={!!reason}
-          onClick={() => void update()}>Update session</Button>
+      <Tooltip text={approvedWaiting ? "Cancel the approved update in its chat card." : reason ?? "Review and update this session"}>
+        <Button size="sm" variant="primary" icon={GitMerge} loading={updating} disabled={approvedWaiting || !!reason}
+          onClick={() => void update()}>{approvedWaiting ? "Update approved · waiting" : "Update session"}</Button>
       </Tooltip>
       {!updating && <IconButton icon={X} label="Dismiss base update" onClick={() => setDismissed(base?.base_head_sha)} />}
     </div>

@@ -107,10 +107,10 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
               const followUp = job.settings.target.kind === "follow_up" ? job.settings.target : undefined;
               const status = last ? runLabels[last.status] : null;
               return (
-                <article key={job.id} className="space-y-3 rounded-lg border border-line bg-panel p-3 sm:p-4">
+                <article key={job.id} className="space-y-3 rounded-card border border-line bg-panel p-3 sm:p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <h3 className="text-sm font-medium">{job.settings.title}</h3>
+                      <h3 className="text-sm font-medium [overflow-wrap:anywhere]">{job.settings.title}</h3>
                       <p className="text-xs text-ink-soft">{runAt
                         ? <>Runs once · <time dateTime={runAt}>{formatJobTime(runAt, undefined, false)}</time></>
                         : <>{job.preview?.description ?? "Custom schedule"} · {jobZoneLabel(zone)}</>}</p>

@@ -60,7 +60,7 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 
 - **Archive** closes the session's shells, checkpoints dirty worktree edits, removes on-disk checkouts to save space, and keeps chat history and Git branches (`mh/<session_id>/*`) intact under the collapsible **Archived (N)** list.
 - Open an archived title to read its transcript. Choose **Restore session** below the transcript, or **Restore** in the sidebar, to restore the integration worktree and continue the conversation.
-- **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed.
+- **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed. Managed checkout edits can be recovered on Git branches. Deletion clears ignored files and any ignored-file bundles for that chat. The confirmation also identifies interrupted Git work that will be discarded.
 
 If you detached a checkout or switched it to another branch, read the recovery notice before continuing. Meta-Harness keeps recovered work separate from the session branch. It stops cleanup when it cannot verify that the work is safe to remove. Finish any interrupted merge or resolve the reported problem, then retry.
 
@@ -97,9 +97,9 @@ Choose **Upload trajectory file…** to import a Codex, Claude Code, or Antigrav
 
 ### Find requests in the Inbox
 
-Open **Inbox** from the workspace header to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
+In **Usage and settings** on desktop or **Workspace actions** on mobile, open **Inbox** to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
 
-The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
+A dot on the menu button marks unread requests, and the Inbox menu item shows their count. The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
 
 When a chat has updates, open its recap above the messages. **Since you were away** is also in the chat actions menu for browsing older changes. The recap links pending decisions, recorded check failures, Git activity and agent reports to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
 
@@ -148,20 +148,6 @@ Writable agents in container-hosted local Git worktrees commit into a private Gi
 When multiple agents take part in a request, open its **Parallel work** row for assignments, observed agent states, and links to replies and recorded outcomes. Check and integration failures stay visible alongside the agents’ replies. A Sketchboard plan shows its actual task count, assignees, and dependencies in the chat.
 
 Use **Quiet** in the chat header on desktop, or in **Workspace actions** on mobile. Quiet folds adjacent routine updates in place and keeps tool steps available to expand. Questions, approvals, decisions, failures, final replies, and Stop remain accessible. The setting starts off and is saved in this browser.
-
-### Setting a task mode
-
-Select **Ask**, **Review**, or **Plan** in the composer to give that request read-only access. Choose **Build** in the same picker to allow edits under the chat's current permissions. Each chat keeps its own selection, which follows dispatches, handoffs, and resumes. Read-only tasks can still collaborate on the Sketchboard. In shared-folder chats, **Build** uses the shared project folder.
-
-### Saving task guidance
-
-Choose **Remember this** on a message to open editable guidance. Supply a topic and choose **This project** or **This chat**. Quick Sessions default to chat guidance. Open **Guidance** from the composer’s **More composer actions** menu to edit or remove saved entries and see which scope applies. Current task instructions take precedence over matching chat advice, and chat advice takes precedence over project advice. Requirements are carried across both scopes. Changes apply to future requests.
-
-### Running a workflow
-
-Open **Workflow** from **More composer actions** in the composer of an isolated Git group chat. Choose **Implement → Review → Test** or **Investigate → Explain**, then edit the task, step instructions and assignees. **Test** uses the check command in the preview. **Run workflow** saves those choices. Inspect progress and controls in the chat.
-
-Implementation reviews use a distinct member. Personas on the same adapter share quota. A request for changes pauses the workflow. Choose **Fix and re-review** to send the findings back through implementation and review. The check and approval must match the current clean integration revision. Review & Promote shows unfinished workflow steps before you independently confirm promotion.
 
 ### Project instructions
 
@@ -214,7 +200,7 @@ Private worker commits use the agent’s identity by default. In **Settings → 
 
 A failed Git handoff shows **What survived** with the commit Git could verify, staged, unstaged, and untracked file counts, and a recovery ref when available. Select **Interrupted Git work** in the report to inspect the retained state. Meta-Harness can checkpoint files left by the same agent’s failed turn when the checkout still matches. If the chat shows a skipped checkpoint, use **Checkpoint these changes** and confirm to save the current offer to the managed branch.
 
-Use the chat’s **Interrupted Git work** action to inspect private commits from a cancelled or failed turn. The list is available during an active turn. Recovery actions become available after the chat is idle. An integration checkout that still matches the saved base and index can apply the retained work. **Save as branch** shows the branch name for confirmation and keeps the recovered commit for review. **Discard** removes the retained Git stage after confirmation. The live worktree files remain available. When a container executor switches to another local branch from a clean managed checkout, Meta-Harness can save its commits, staged changes, and uncommitted edits under `mh-recovered/` and restore the managed checkout. The turn completes with a warning and follows the usual integration policy for commits on the managed branch. The warning offers **Bring changes into session** or **Leave them out** for the separate recovered work. Both keep the recovery branch available for review. An older failed turn can offer **Restore session branch and resume**. Detached HEAD, unfinished operations, and checkouts with pre-existing edits may need manual recovery. Off-branch stages show their commits in **Interrupted Git work** and are exportable through the same recovery bundle. Archiving keeps pending stages with their original checkouts. Deleting a chat exports retained Git objects, index data and provenance into **Storage & Data → Advanced → Recovered workspaces**.
+Use the chat’s **Interrupted Git work** action to inspect private commits from a cancelled or failed turn. The list is available during an active turn. Recovery actions become available after the chat is idle. An integration checkout that still matches the saved base and index can apply the retained work. **Save as branch** shows the branch name for confirmation and keeps the recovered commit for review. **Discard** removes the retained Git stage after confirmation. The live worktree files remain available. When a container executor switches to another local branch from a clean managed checkout, Meta-Harness can save its commits, staged changes, and uncommitted edits under `mh-recovered/` and restore the managed checkout. The turn completes with a warning and follows the usual integration policy for commits on the managed branch. The warning offers **Bring changes into session** or **Leave them out** for the separate recovered work. Both keep the recovery branch available for review. An older failed turn can offer **Restore session branch and resume**. Detached HEAD, unfinished operations, and checkouts with pre-existing edits may need manual recovery. Off-branch stages show their commits in **Interrupted Git work** and are exportable through the same recovery bundle. Archiving keeps pending stages with their original checkouts. Deleting a chat discards pending private stages. Use **Interrupted Git work** to review or save work before deleting the chat.
 
 To recover a deleted turn from the host, open the saved `recovery.json` for the commit ID and object format. In a repository using that format, run `git index-pack --stdin --strict < /path/to/objects.pack` from a shell that supports input redirection. Then use `git branch recovered-turn <head>` with the recorded commit ID. The bundle’s index is saved separately. If the private stage could not be read by Git, the bundle keeps its raw stage files for manual inspection.
 
@@ -325,7 +311,7 @@ Open **Usage and settings → Settings** in the bottom-left sidebar. The menu al
 
 Settings groups controls under **Workspace**, **Integrations**, and **Application**. On a narrow screen, choose a section from the list and use **Back** to return. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
 
-- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–32`, default 12, or **Unlimited hops** for long-running chains that never pause for confirmation; use **Stop** to end them), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
+- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** with the stepper (`2–32`, default 12, or **Unlimited hops** for long-running chains that never pause for confirmation; use **Stop** to end them), set the hop limit for new chats under **Defaults for new chats**, prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**
   - Inspect CLI availability and live subscription usage windows. **Settings → About → Updates → Check all CLIs and ACP wrappers** shows installed and published versions for the vendor CLI and, for Codex and Claude Code, its ACP wrapper. A check reads the selected package manifest without installing it. Missing metadata appears as unavailable. Native installations offer **Upgrade CLI** and **Update ACP wrapper** where supported. Updating a wrapper that supplies the Codex CLI also updates that CLI. Wait for active turns to finish. Custom launchers without a supported update path stay read-only. Docker updates its bundled programs when the host replaces the image, and keeps signed-out harnesses out of group chat and routing while preserving their member settings and history for when they sign in again.
   - Set adapter-level **Default model** and **Default reasoning effort**. If the live list is unavailable, use the built-in choices or choose **Retry**. In a self-hosted container, workers have an app-managed home for tools and use the selected profile for sign-in. Keep project, profile, and app data paths outside the shared system temp directories.
@@ -368,7 +354,7 @@ Open **Memory** to browse completed jobs, accepted facts, and suggested facts. A
 
 ### Update a session from its base branch
 
-When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes.
+When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes. When you approve an agent’s update proposal during a turn, the request waits for the checkout and then applies the reviewed commit. You can cancel while it waits. A restart during that wait reopens the proposal for approval.
 
 Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
 
@@ -434,7 +420,7 @@ Each active Git session checks out one integration copy of the tracked files. An
 
 **Build outputs** shows Git-ignored artifacts in common build directories of local native worktrees. Clean one worktree from the breakdown or use **Clean build outputs** for all listed worktrees. Cleanup waits for workspace access and stops idle agent services after confirmation. It keeps tracked files, ordinary untracked files, and other ignored directories.
 
-**Private session recovery bundles** lists copies preserved from ignored files or a virtual worktree overlay. Review the saved path and its `recovery.json` before choosing **Discard** for a bundle. Cache cleanup keeps the bundles and reports both the space it reclaimed and the cache space still in use.
+**Private session recovery bundles** lists saved copies and their sizes. Review the saved path and its `recovery.json` before choosing **Discard**. **Clear Caches & Orphans** removes ignored-file bundles from deleted chats. Older overlay and interrupted Git bundles stay available because they may contain unique edits.
 
 Chat loads changed-file and line totals first. Opening diff review requests up to 256 KiB of patch text along with the complete totals. A partial diff notice means there are additional changes to inspect in the integration checkout.
 

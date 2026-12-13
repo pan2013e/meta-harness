@@ -42,7 +42,7 @@ pub use retained::{
     InterruptedGitStage, has_interrupted_stage, interrupted_branch_name, interrupted_stages,
     recover_interrupted_branch, save_interrupted_branch,
 };
-pub(super) use retained::{pending_stages, preserve_stage, remove_exported_stage};
+pub(super) use retained::{pending_stages, preserve_stage, remove_retained_stage};
 
 use snapshot::{
     index_pack, indexed_roots, materialize_snapshot, operation_roots, pack_accepted_objects,

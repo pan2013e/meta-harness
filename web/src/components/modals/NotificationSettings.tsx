@@ -52,7 +52,7 @@ export function NotificationSettings() {
         <Switch ariaLabel={desktop ? "Desktop notifications" : "Browser notifications"} checked={on}
           disabled={saving || (!desktop && (permission === "denied" || permission === "unavailable"))} onChange={value => void toggle(value)} />
       </div>
-      <fieldset disabled={!on || saving} className="divide-y divide-line disabled:opacity-50">
+      <fieldset disabled={!on || saving} className="min-w-0 divide-y divide-line border-l border-line pl-3 disabled:opacity-50">
         {options.map(([key, label, description]) => <div key={key} className="py-2.5">
           <SettingRow label={label} htmlFor={"notif-" + key} description={description} descriptionId={"desc-" + key}>
             <Switch id={"notif-" + key} ariaDescribedBy={"desc-" + key} checked={prefs[key]} disabled={!on || saving}

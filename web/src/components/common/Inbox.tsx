@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Inbox as InboxIcon, X } from "lucide-react";
+import { X } from "lucide-react";
 import { api, ApiError, type InboxChat, type InboxRequest, type InboxSnapshot } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { Button } from "./Button";
@@ -53,7 +53,8 @@ function location(chat: InboxChat) {
 
 export function Inbox() {
   const wsStatus = useAppStore(state => state.wsStatus);
-  const [open, setOpen] = useState(false);
+  const open = useAppStore(state => state.inboxOpen);
+  const setOpen = useAppStore(state => state.setInboxOpen);
   const [startup, setStartup] = useState(() => {
     try { return localStorage.getItem(STARTUP_KEY) === "true"; }
     catch { return false; }
@@ -74,7 +75,7 @@ export function Inbox() {
   const rescheduleAfterClose = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (startup && !window.location.search && !window.location.hash) { openRef.current = true; setOpen(true); }
+    if (startup && !window.location.search && !window.location.hash) setOpen(true);
     // Initial browser preference applies once. Direct session and notification links take priority.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -158,6 +159,11 @@ export function Inbox() {
     if (open && listRef.current) listRef.current.scrollTop = scroll.current;
   }, [open]);
 
+  useEffect(() => {
+    openRef.current = open;
+    if (open && wsStatus === "connected") void refresh();
+  }, [open, refresh, wsStatus]);
+
   const close = () => {
     scroll.current = listRef.current?.scrollTop ?? scroll.current;
     setOpen(false);
@@ -168,6 +174,8 @@ export function Inbox() {
   const unavailable = new Set(snapshot?.unavailable_projects.map(project => project.id) ?? []);
   const available = (chat: InboxChat) => verified && wsStatus === "connected" && !unavailable.has(chat.project_id ?? "");
   const count = chats.waiting.reduce((total, chat) => total + chat.requests.length, 0);
+  const unread = chats.waiting.reduce((total, chat) => total + chat.requests.filter(request => !request.read).length, 0);
+  useEffect(() => { useAppStore.setState({ inboxUnread: unread }); }, [unread]);
   const queue = chats.waiting.filter(available).flatMap(chat => chat.requests.map(request => ({ chat, request })))
     .sort((a, b) => a.request.created_at - b.request.created_at);
   const nextIndex = queue.findIndex(({ request }) => request.id === selected) + 1;
@@ -195,6 +203,7 @@ export function Inbox() {
       }
       if (request) setSelected(request.id);
       close();
+      if (reviewed && wsStatus === "connected") void refresh();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
         setError("This request was resolved in another window. Choose the next request.");
@@ -234,15 +243,6 @@ export function Inbox() {
   }
 
   return <>
-    <Button variant="ghost" size="sm" icon={InboxIcon} aria-label={count ? `Inbox, ${count} waiting` : "Inbox"}
-      className="shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
-        openRef.current = true;
-        setOpen(true);
-        if (wsStatus === "connected") void refresh();
-      }}>
-      <span className="hidden sm:inline">Inbox</span>
-      {count > 0 && <span className="rounded-full bg-brand-soft px-1.5 text-2xs font-medium tabular-nums text-brand-ink">{count}</span>}
-    </Button>
     {open && <ModalDialog label="Inbox" onClose={close} presentation="mobile-full-height"
       className="flex max-w-[44rem] flex-col border border-line bg-panel pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">

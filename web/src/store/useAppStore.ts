@@ -152,6 +152,8 @@ export function applyThemeToDom(theme: ThemeId, darkTheme: DarkThemeId = "obsidi
   const resolved = effectiveTheme(theme, darkTheme);
   document.documentElement.setAttribute("data-theme", resolved);
   document.documentElement.className = resolved === "daylight" ? "light" : "dark";
+  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+    ?.setAttribute("content", resolved === "daylight" ? "default" : "black-translucent");
   const panel = getComputedStyle(document.documentElement).getPropertyValue("--mh-panel").trim();
   if (panel) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", panel);
   try {
@@ -199,6 +201,8 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   folderModalOpen: boolean;
   projectPickerMode: "open" | "clone" | "ssh";
   settingsOpen: boolean;
+  inboxOpen: boolean;
+  inboxUnread: number;
   settingsSection: SettingsSection;
   memoryModalOpen: boolean;
   importModalOpen: boolean;
@@ -257,6 +261,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
   setFolderModalOpen: (open: boolean, mode?: "open" | "clone" | "ssh") => void;
+  setInboxOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   setImportModalOpen: (open: boolean) => void;
   setSettingsSection: (section: SettingsSection) => void;
@@ -569,6 +574,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
     folderModalOpen: false,
     projectPickerMode: "open",
     settingsOpen: false,
+    inboxOpen: false,
+    inboxUnread: 0,
     settingsSection: "harnesses",
     memoryModalOpen: false,
     importModalOpen: false,
@@ -673,6 +680,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
     setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
+    setInboxOpen: (open) => set({ inboxOpen: open }),
     setSettingsOpen: (open) => set({ settingsOpen: open }),
     setImportModalOpen: (open) => set({ importModalOpen: open }),
     setSettingsSection: (section) => set({ settingsSection: section }),

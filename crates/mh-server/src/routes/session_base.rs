@@ -52,6 +52,9 @@ fn base_error(error: SwitchError) -> (StatusCode, Json<serde_json::Value>) {
         SwitchError::Store(StoreError::Conflict(message)) => {
             err_resp(StatusCode::CONFLICT, message)
         }
+        error @ SwitchError::BaseCheckoutBusy(_) => {
+            err_resp(StatusCode::CONFLICT, error.to_string())
+        }
         error => map_switch_err(error),
     }
 }

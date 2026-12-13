@@ -135,7 +135,6 @@ impl SwitchEngine {
         let resume_git = context.private_git();
         let turn_id = match context {
             TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
-            TurnContext::WorkflowTask(task) => task.turn_id.clone(),
             _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
         };
         let use_user_git_identity = session

@@ -414,9 +414,9 @@ Verify every touched surface in all applicable states:
    node scripts/capture-ui-screenshots.mjs --build --theme all --browser webkit --safe-area-top 47 --out ui-review
    ```
    - `390×844` mobile captures are on by default; **never pass `--no-mobile`** for UI changes.
-   - `--safe-area-top <px>` **(to add)** injects a simulated top safe-area inset (e.g. `47` px for iPhone standalone mode) on the `390×844` captures so status-bar/header crops are reproducible.
+   - `--safe-area-top <px>` (`0–100` px, e.g. `47` for iPhone standalone mode) simulates the top safe-area inset on `390×844` captures so status-bar/header crops are reproducible.
    - Capture every touched screen (plus long-text and empty states) at **`1280×800` desktop** and **`390×844` WebKit iPhone** (`--browser webkit` or Playwright `ios-webkit` project).
-   - For header/top-bar or sheet changes, inspect a **120px-tall top crop** of the workspace alongside the Settings sheet in all four themes to verify one continuous opaque `--mh-panel` surface with zero seam or blur.
+   - For header/top-bar or sheet changes, add `--header-comparison` (with `--safe-area-top 47`) to capture the **top 120px** of the iPhone workspace and Settings sheet side by side in all four themes and verify one continuous opaque `--mh-panel` surface with zero seam or blur.
 4. **Compare against the previous gallery:** Open the captured PNGs and compare side by side against the previous reviewed gallery under `docs/media/screenshots/` (or the prior release tag in Git history). Every handoff maps each user comment to before/after crops of the affected screens. Do not mark a checklist item complete without visually inspecting the rendered images.
 5. **Release gallery validation** (before tagging a release):
    ```bash
@@ -431,7 +431,7 @@ Every rule in this document responds to a regression verified in Git history (`g
 
 | Introduced in | Regression / Incident | Root cause | Guardrail in this doc |
 | --- | --- | --- | --- |
-| `a312668` | iOS Home Screen status-bar seam and top-bar blur/haze | Pending: recorded by the 2.19.0 item 10 fix | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
+| `a312668` | iOS Home Screen status-bar seam and top-bar blur/haze | `apple-mobile-web-app-status-bar-style="black"` kept the Home Screen status bar outside the document, so `.app-frame::before` could not paint it, and the Settings sheet applied a different tint. Fixed in 2.19.0: `black-translucent` for dark themes and `default` for Daylight, with the app frame painting `--mh-panel` under the inset. | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
 | `a312668` | Half-empty `Packages > Container tools` sheet | `.package-list { max-height: min(43dvh, 24rem); }` artificially capped the list instead of flexing to fill the sheet | [§6 Lists and scroll areas](#6-lists-scroll-areas-and-sketchboard-scaling) |
 | `4fa01d2` | Double `"Skills"` and `"Personas"` titles on mobile | `SettingsDialog` added a `sm:hidden` section title (`settingsSectionLabel(section)`) in the mobile top bar while `SkillsSettings` and `GlobalPersonas` kept rendering unconditional `<h2>` headers | [§2 Single page title rule](#single-page-title-rule) |
 | `a5a0424`, `4fa01d2`, `80da528` | Mixed text sizes in `Code editor` and `Mobile push` | `Code editor` (`a5a0424`) and `MobileJobPushSettings` (`4fa01d2`) used raw `<label>` rows; `80da528` added `.settings-detail .setting-label { font-size: var(--text-base); }`, inflating `SettingRow` labels on mobile to match card headings while sibling raw labels stayed smaller | [§1 Type scale](#type-scale-and-fonts), [§3 Settings page anatomy](#3-settings-page-anatomy) |

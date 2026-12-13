@@ -1,0 +1,1740 @@
+{
+  "generatedAt": "2026-12-13T17:35:51.968Z",
+  "browser": "Chromium and WebKit",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/desktop-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-sidebar-collapsed-inbox.png",
+      "title": "Sidebar collapsed inbox",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-sidebar-drawer-inbox.png",
+      "title": "Sidebar drawer inbox",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "844×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/iphone-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/desktop-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/iphone-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/desktop-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/desktop-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "obsidian/iphone-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "obsidian/iphone-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/desktop-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-sidebar-collapsed-inbox.png",
+      "title": "Sidebar collapsed inbox",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-sidebar-drawer-inbox.png",
+      "title": "Sidebar drawer inbox",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "844×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/iphone-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/desktop-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/iphone-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/desktop-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/desktop-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "tokyo-night/iphone-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "tokyo-night/iphone-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/desktop-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-sidebar-collapsed-inbox.png",
+      "title": "Sidebar collapsed inbox",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-sidebar-drawer-inbox.png",
+      "title": "Sidebar drawer inbox",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "844×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/iphone-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/desktop-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/iphone-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/desktop-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/desktop-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "catppuccin/iphone-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "catppuccin/iphone-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/desktop-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-sidebar-collapsed-inbox.png",
+      "title": "Sidebar collapsed inbox",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-sidebar-drawer-inbox.png",
+      "title": "Sidebar drawer inbox",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "844×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/iphone-base-update-pending.png",
+      "title": "Base update pending",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-composer.png",
+      "title": "Composer",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-context-usage.png",
+      "title": "Context usage",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-inbox-menu.png",
+      "title": "Inbox menu",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-inbox.png",
+      "title": "Inbox",
+      "category": "Chat and Inbox",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/desktop-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/iphone-antigravity.png",
+      "title": "Antigravity",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-app-hop-default.png",
+      "title": "App hop default",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-appearance.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-custom-harness.png",
+      "title": "Custom harness",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-draft-hop-limit.png",
+      "title": "Draft hop limit",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-harnesses-models.png",
+      "title": "Harnesses models",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-jobs-populated.png",
+      "title": "Jobs populated",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-jobs.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-monthly-job.png",
+      "title": "Monthly job",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-notifications.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-packages.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-personas-populated.png",
+      "title": "Personas populated",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-personas.png",
+      "title": "Personas",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-session-hop-limit.png",
+      "title": "Session hop limit",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-session.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-skills.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/desktop-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/desktop-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Synthetic offline fixture. Desktop Chromium."
+    },
+    {
+      "file": "daylight/iphone-delete-archived.png",
+      "title": "Delete archived",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-delete-interrupted.png",
+      "title": "Delete interrupted",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-delete.png",
+      "title": "Delete",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-discard-bundle.png",
+      "title": "Discard bundle",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    },
+    {
+      "file": "daylight/iphone-storage-bundles.png",
+      "title": "Storage bundles",
+      "category": "Storage",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset."
+    }
+  ]
+}

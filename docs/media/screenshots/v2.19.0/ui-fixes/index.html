@@ -1,0 +1,3987 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta-Harness UI Review Gallery</title>
+  <style>
+    :root { color-scheme: dark; --bg: #090b10; --panel: #0e1219; --elev: #151b26; --line: rgba(148,163,184,0.18); --ink: #f1f5f9; --muted: #94a3b8; --brand: #6366f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); padding: 24px; }
+    header { max-width: 1440px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .filter-pill { border: 1px solid var(--line); background: var(--elev); color: var(--muted); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    .filter-pill.active { border-color: var(--brand); color: var(--ink); background: rgba(99,102,241,0.18); font-weight: 600; }
+    .grid { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 18px; }
+    .card[hidden] { display: none; }
+    .card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
+    .thumb-btn { border: 0; padding: 0; background: #05070b; cursor: zoom-in; display: block; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; }
+    .thumb-btn img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .meta { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .meta-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .meta h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .meta p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+    .badge { border: 1px solid var(--line); background: var(--elev); padding: 2px 6px; border-radius: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .path { font-size: 11px; color: #a5b4fc; margin-top: auto; }
+    dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); max-width: 95vw; max-height: 94vh; padding: 12px; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.82); }
+    .lb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .lb-actions { display: flex; gap: 8px; }
+    .lb-actions button { border: 1px solid var(--line); background: var(--elev); color: var(--ink); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    #lb-img { max-width: 100%; max-height: 82vh; display: block; margin: 0 auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Meta-Harness UI Review Gallery</h1>
+      <div class="sub">Generated 2026-12-13T17:35:51.968Z · Browser: Chromium and WebKit · 216 screenshots</div>
+    </div>
+    <div class="filters" aria-label="Filter by category">
+    <button type="button" class="filter-pill active" data-cat="All" onclick="setCategory(this)">All</button>
+    <button type="button" class="filter-pill " data-cat="Chat and Inbox" onclick="setCategory(this)">Chat and Inbox</button>
+    <button type="button" class="filter-pill " data-cat="Settings" onclick="setCategory(this)">Settings</button>
+    <button type="button" class="filter-pill " data-cat="Storage" onclick="setCategory(this)">Storage</button></div>
+  </header>
+  <main class="grid">
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(0)">
+        <img src="obsidian/desktop-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(1)">
+        <img src="obsidian/desktop-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(2)">
+        <img src="obsidian/desktop-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(3)">
+        <img src="obsidian/desktop-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(4)">
+        <img src="obsidian/desktop-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(5)">
+        <img src="obsidian/desktop-sidebar-collapsed-inbox.png" alt="Sidebar collapsed inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar collapsed inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-sidebar-collapsed-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(6)">
+        <img src="obsidian/desktop-sidebar-drawer-inbox.png" alt="Sidebar drawer inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar drawer inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">844×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-sidebar-drawer-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(7)">
+        <img src="obsidian/iphone-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(8)">
+        <img src="obsidian/iphone-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(9)">
+        <img src="obsidian/iphone-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(10)">
+        <img src="obsidian/iphone-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(11)">
+        <img src="obsidian/iphone-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(12)">
+        <img src="obsidian/desktop-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(13)">
+        <img src="obsidian/desktop-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(14)">
+        <img src="obsidian/desktop-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(15)">
+        <img src="obsidian/desktop-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(16)">
+        <img src="obsidian/desktop-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(17)">
+        <img src="obsidian/desktop-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(18)">
+        <img src="obsidian/desktop-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(19)">
+        <img src="obsidian/desktop-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(20)">
+        <img src="obsidian/desktop-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(21)">
+        <img src="obsidian/desktop-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(22)">
+        <img src="obsidian/desktop-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(23)">
+        <img src="obsidian/desktop-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(24)">
+        <img src="obsidian/desktop-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(25)">
+        <img src="obsidian/desktop-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(26)">
+        <img src="obsidian/desktop-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(27)">
+        <img src="obsidian/desktop-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(28)">
+        <img src="obsidian/iphone-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(29)">
+        <img src="obsidian/iphone-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(30)">
+        <img src="obsidian/iphone-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(31)">
+        <img src="obsidian/iphone-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(32)">
+        <img src="obsidian/iphone-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(33)">
+        <img src="obsidian/iphone-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(34)">
+        <img src="obsidian/iphone-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(35)">
+        <img src="obsidian/iphone-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(36)">
+        <img src="obsidian/iphone-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(37)">
+        <img src="obsidian/iphone-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(38)">
+        <img src="obsidian/iphone-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(39)">
+        <img src="obsidian/iphone-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(40)">
+        <img src="obsidian/iphone-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(41)">
+        <img src="obsidian/iphone-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(42)">
+        <img src="obsidian/iphone-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(43)">
+        <img src="obsidian/iphone-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(44)">
+        <img src="obsidian/desktop-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(45)">
+        <img src="obsidian/desktop-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(46)">
+        <img src="obsidian/desktop-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(47)">
+        <img src="obsidian/desktop-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(48)">
+        <img src="obsidian/desktop-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">obsidian/desktop-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(49)">
+        <img src="obsidian/iphone-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(50)">
+        <img src="obsidian/iphone-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(51)">
+        <img src="obsidian/iphone-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(52)">
+        <img src="obsidian/iphone-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(53)">
+        <img src="obsidian/iphone-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">obsidian/iphone-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(54)">
+        <img src="tokyo-night/desktop-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(55)">
+        <img src="tokyo-night/desktop-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(56)">
+        <img src="tokyo-night/desktop-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(57)">
+        <img src="tokyo-night/desktop-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(58)">
+        <img src="tokyo-night/desktop-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(59)">
+        <img src="tokyo-night/desktop-sidebar-collapsed-inbox.png" alt="Sidebar collapsed inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar collapsed inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-sidebar-collapsed-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(60)">
+        <img src="tokyo-night/desktop-sidebar-drawer-inbox.png" alt="Sidebar drawer inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar drawer inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">844×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-sidebar-drawer-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(61)">
+        <img src="tokyo-night/iphone-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(62)">
+        <img src="tokyo-night/iphone-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(63)">
+        <img src="tokyo-night/iphone-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(64)">
+        <img src="tokyo-night/iphone-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(65)">
+        <img src="tokyo-night/iphone-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(66)">
+        <img src="tokyo-night/desktop-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(67)">
+        <img src="tokyo-night/desktop-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(68)">
+        <img src="tokyo-night/desktop-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(69)">
+        <img src="tokyo-night/desktop-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(70)">
+        <img src="tokyo-night/desktop-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(71)">
+        <img src="tokyo-night/desktop-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(72)">
+        <img src="tokyo-night/desktop-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(73)">
+        <img src="tokyo-night/desktop-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(74)">
+        <img src="tokyo-night/desktop-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(75)">
+        <img src="tokyo-night/desktop-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(76)">
+        <img src="tokyo-night/desktop-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(77)">
+        <img src="tokyo-night/desktop-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(78)">
+        <img src="tokyo-night/desktop-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(79)">
+        <img src="tokyo-night/desktop-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(80)">
+        <img src="tokyo-night/desktop-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(81)">
+        <img src="tokyo-night/desktop-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(82)">
+        <img src="tokyo-night/iphone-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(83)">
+        <img src="tokyo-night/iphone-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(84)">
+        <img src="tokyo-night/iphone-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(85)">
+        <img src="tokyo-night/iphone-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(86)">
+        <img src="tokyo-night/iphone-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(87)">
+        <img src="tokyo-night/iphone-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(88)">
+        <img src="tokyo-night/iphone-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(89)">
+        <img src="tokyo-night/iphone-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(90)">
+        <img src="tokyo-night/iphone-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(91)">
+        <img src="tokyo-night/iphone-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(92)">
+        <img src="tokyo-night/iphone-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(93)">
+        <img src="tokyo-night/iphone-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(94)">
+        <img src="tokyo-night/iphone-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(95)">
+        <img src="tokyo-night/iphone-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(96)">
+        <img src="tokyo-night/iphone-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(97)">
+        <img src="tokyo-night/iphone-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(98)">
+        <img src="tokyo-night/desktop-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(99)">
+        <img src="tokyo-night/desktop-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(100)">
+        <img src="tokyo-night/desktop-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(101)">
+        <img src="tokyo-night/desktop-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(102)">
+        <img src="tokyo-night/desktop-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">tokyo-night/desktop-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(103)">
+        <img src="tokyo-night/iphone-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(104)">
+        <img src="tokyo-night/iphone-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(105)">
+        <img src="tokyo-night/iphone-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(106)">
+        <img src="tokyo-night/iphone-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(107)">
+        <img src="tokyo-night/iphone-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">tokyo-night/iphone-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(108)">
+        <img src="catppuccin/desktop-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(109)">
+        <img src="catppuccin/desktop-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(110)">
+        <img src="catppuccin/desktop-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(111)">
+        <img src="catppuccin/desktop-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(112)">
+        <img src="catppuccin/desktop-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(113)">
+        <img src="catppuccin/desktop-sidebar-collapsed-inbox.png" alt="Sidebar collapsed inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar collapsed inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-sidebar-collapsed-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(114)">
+        <img src="catppuccin/desktop-sidebar-drawer-inbox.png" alt="Sidebar drawer inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar drawer inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">844×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-sidebar-drawer-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(115)">
+        <img src="catppuccin/iphone-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(116)">
+        <img src="catppuccin/iphone-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(117)">
+        <img src="catppuccin/iphone-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(118)">
+        <img src="catppuccin/iphone-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(119)">
+        <img src="catppuccin/iphone-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(120)">
+        <img src="catppuccin/desktop-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(121)">
+        <img src="catppuccin/desktop-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(122)">
+        <img src="catppuccin/desktop-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(123)">
+        <img src="catppuccin/desktop-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(124)">
+        <img src="catppuccin/desktop-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(125)">
+        <img src="catppuccin/desktop-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(126)">
+        <img src="catppuccin/desktop-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(127)">
+        <img src="catppuccin/desktop-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(128)">
+        <img src="catppuccin/desktop-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(129)">
+        <img src="catppuccin/desktop-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(130)">
+        <img src="catppuccin/desktop-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(131)">
+        <img src="catppuccin/desktop-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(132)">
+        <img src="catppuccin/desktop-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(133)">
+        <img src="catppuccin/desktop-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(134)">
+        <img src="catppuccin/desktop-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(135)">
+        <img src="catppuccin/desktop-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(136)">
+        <img src="catppuccin/iphone-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(137)">
+        <img src="catppuccin/iphone-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(138)">
+        <img src="catppuccin/iphone-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(139)">
+        <img src="catppuccin/iphone-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(140)">
+        <img src="catppuccin/iphone-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(141)">
+        <img src="catppuccin/iphone-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(142)">
+        <img src="catppuccin/iphone-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(143)">
+        <img src="catppuccin/iphone-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(144)">
+        <img src="catppuccin/iphone-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(145)">
+        <img src="catppuccin/iphone-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(146)">
+        <img src="catppuccin/iphone-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(147)">
+        <img src="catppuccin/iphone-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(148)">
+        <img src="catppuccin/iphone-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(149)">
+        <img src="catppuccin/iphone-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(150)">
+        <img src="catppuccin/iphone-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(151)">
+        <img src="catppuccin/iphone-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(152)">
+        <img src="catppuccin/desktop-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(153)">
+        <img src="catppuccin/desktop-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(154)">
+        <img src="catppuccin/desktop-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(155)">
+        <img src="catppuccin/desktop-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(156)">
+        <img src="catppuccin/desktop-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">catppuccin/desktop-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(157)">
+        <img src="catppuccin/iphone-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(158)">
+        <img src="catppuccin/iphone-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(159)">
+        <img src="catppuccin/iphone-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(160)">
+        <img src="catppuccin/iphone-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(161)">
+        <img src="catppuccin/iphone-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">catppuccin/iphone-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(162)">
+        <img src="daylight/desktop-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(163)">
+        <img src="daylight/desktop-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(164)">
+        <img src="daylight/desktop-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(165)">
+        <img src="daylight/desktop-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(166)">
+        <img src="daylight/desktop-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(167)">
+        <img src="daylight/desktop-sidebar-collapsed-inbox.png" alt="Sidebar collapsed inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar collapsed inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-sidebar-collapsed-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(168)">
+        <img src="daylight/desktop-sidebar-drawer-inbox.png" alt="Sidebar drawer inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sidebar drawer inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">844×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-sidebar-drawer-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(169)">
+        <img src="daylight/iphone-base-update-pending.png" alt="Base update pending" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Base update pending</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-base-update-pending.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(170)">
+        <img src="daylight/iphone-composer.png" alt="Composer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Composer</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-composer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(171)">
+        <img src="daylight/iphone-context-usage.png" alt="Context usage" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Context usage</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-context-usage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(172)">
+        <img src="daylight/iphone-inbox-menu.png" alt="Inbox menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox menu</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-inbox-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat and Inbox">
+      <button type="button" class="thumb-btn" onclick="openLightbox(173)">
+        <img src="daylight/iphone-inbox.png" alt="Inbox" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Inbox</h2>
+          <div class="badges">
+            <span class="badge">Chat and Inbox</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-inbox.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(174)">
+        <img src="daylight/desktop-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(175)">
+        <img src="daylight/desktop-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(176)">
+        <img src="daylight/desktop-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(177)">
+        <img src="daylight/desktop-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(178)">
+        <img src="daylight/desktop-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(179)">
+        <img src="daylight/desktop-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(180)">
+        <img src="daylight/desktop-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(181)">
+        <img src="daylight/desktop-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(182)">
+        <img src="daylight/desktop-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(183)">
+        <img src="daylight/desktop-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(184)">
+        <img src="daylight/desktop-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(185)">
+        <img src="daylight/desktop-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(186)">
+        <img src="daylight/desktop-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(187)">
+        <img src="daylight/desktop-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(188)">
+        <img src="daylight/desktop-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(189)">
+        <img src="daylight/desktop-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(190)">
+        <img src="daylight/iphone-antigravity.png" alt="Antigravity" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Antigravity</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-antigravity.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(191)">
+        <img src="daylight/iphone-app-hop-default.png" alt="App hop default" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>App hop default</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-app-hop-default.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(192)">
+        <img src="daylight/iphone-appearance.png" alt="Appearance" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Appearance</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(193)">
+        <img src="daylight/iphone-custom-harness.png" alt="Custom harness" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Custom harness</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-custom-harness.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(194)">
+        <img src="daylight/iphone-draft-hop-limit.png" alt="Draft hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Draft hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-draft-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(195)">
+        <img src="daylight/iphone-harnesses-models.png" alt="Harnesses models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Harnesses models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-harnesses-models.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(196)">
+        <img src="daylight/iphone-jobs-populated.png" alt="Jobs populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-jobs-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(197)">
+        <img src="daylight/iphone-jobs.png" alt="Jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(198)">
+        <img src="daylight/iphone-monthly-job.png" alt="Monthly job" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Monthly job</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-monthly-job.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(199)">
+        <img src="daylight/iphone-notifications.png" alt="Notifications" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Notifications</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-notifications.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(200)">
+        <img src="daylight/iphone-packages.png" alt="Packages" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Packages</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-packages.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(201)">
+        <img src="daylight/iphone-personas-populated.png" alt="Personas populated" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas populated</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-personas-populated.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(202)">
+        <img src="daylight/iphone-personas.png" alt="Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(203)">
+        <img src="daylight/iphone-session-hop-limit.png" alt="Session hop limit" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session hop limit</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-session-hop-limit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(204)">
+        <img src="daylight/iphone-session.png" alt="Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Session</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(205)">
+        <img src="daylight/iphone-skills.png" alt="Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(206)">
+        <img src="daylight/desktop-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(207)">
+        <img src="daylight/desktop-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(208)">
+        <img src="daylight/desktop-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(209)">
+        <img src="daylight/desktop-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(210)">
+        <img src="daylight/desktop-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1280×800</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. Desktop Chromium.</p>
+        <div class="path mono">daylight/desktop-storage-bundles.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(211)">
+        <img src="daylight/iphone-delete-archived.png" alt="Delete archived" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete archived</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-delete-archived.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(212)">
+        <img src="daylight/iphone-delete-interrupted.png" alt="Delete interrupted" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete interrupted</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-delete-interrupted.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(213)">
+        <img src="daylight/iphone-delete.png" alt="Delete" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Delete</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-delete.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(214)">
+        <img src="daylight/iphone-discard-bundle.png" alt="Discard bundle" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Discard bundle</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-discard-bundle.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Storage">
+      <button type="button" class="thumb-btn" onclick="openLightbox(215)">
+        <img src="daylight/iphone-storage-bundles.png" alt="Storage bundles" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Storage bundles</h2>
+          <div class="badges">
+            <span class="badge">Storage</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Synthetic offline fixture. iPhone WebKit with a simulated 59px top inset.</p>
+        <div class="path mono">daylight/iphone-storage-bundles.png</div>
+      </div>
+    </article></main>
+  <dialog id="lightbox">
+    <div class="lb-head">
+      <strong id="lb-title"></strong>
+      <div class="lb-actions">
+        <button type="button" onclick="step(-1)">← Prev</button>
+        <button type="button" onclick="step(1)">Next →</button>
+        <button type="button" onclick="document.getElementById('lightbox').close()">Close</button>
+      </div>
+    </div>
+    <img id="lb-img" alt="" />
+  </dialog>
+  <script>
+    const items = [{"file":"obsidian/desktop-base-update-pending.png","title":"Base update pending (obsidian · 1280×800)","category":"Chat and Inbox"},{"file":"obsidian/desktop-composer.png","title":"Composer (obsidian · 1280×800)","category":"Chat and Inbox"},{"file":"obsidian/desktop-context-usage.png","title":"Context usage (obsidian · 1280×800)","category":"Chat and Inbox"},{"file":"obsidian/desktop-inbox-menu.png","title":"Inbox menu (obsidian · 1280×800)","category":"Chat and Inbox"},{"file":"obsidian/desktop-inbox.png","title":"Inbox (obsidian · 1280×800)","category":"Chat and Inbox"},{"file":"obsidian/desktop-sidebar-collapsed-inbox.png","title":"Sidebar collapsed inbox (obsidian · 1280×800)","category":"Chat and Inbox"},{"file":"obsidian/desktop-sidebar-drawer-inbox.png","title":"Sidebar drawer inbox (obsidian · 844×800)","category":"Chat and Inbox"},{"file":"obsidian/iphone-base-update-pending.png","title":"Base update pending (obsidian · 390×844)","category":"Chat and Inbox"},{"file":"obsidian/iphone-composer.png","title":"Composer (obsidian · 390×844)","category":"Chat and Inbox"},{"file":"obsidian/iphone-context-usage.png","title":"Context usage (obsidian · 390×844)","category":"Chat and Inbox"},{"file":"obsidian/iphone-inbox-menu.png","title":"Inbox menu (obsidian · 390×844)","category":"Chat and Inbox"},{"file":"obsidian/iphone-inbox.png","title":"Inbox (obsidian · 390×844)","category":"Chat and Inbox"},{"file":"obsidian/desktop-antigravity.png","title":"Antigravity (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-app-hop-default.png","title":"App hop default (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-appearance.png","title":"Appearance (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-custom-harness.png","title":"Custom harness (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-draft-hop-limit.png","title":"Draft hop limit (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-harnesses-models.png","title":"Harnesses models (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-jobs-populated.png","title":"Jobs populated (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-jobs.png","title":"Jobs (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-monthly-job.png","title":"Monthly job (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-notifications.png","title":"Notifications (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-packages.png","title":"Packages (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-personas-populated.png","title":"Personas populated (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-personas.png","title":"Personas (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-session-hop-limit.png","title":"Session hop limit (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-session.png","title":"Session (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/desktop-skills.png","title":"Skills (obsidian · 1280×800)","category":"Settings"},{"file":"obsidian/iphone-antigravity.png","title":"Antigravity (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-app-hop-default.png","title":"App hop default (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-appearance.png","title":"Appearance (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-custom-harness.png","title":"Custom harness (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-draft-hop-limit.png","title":"Draft hop limit (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-harnesses-models.png","title":"Harnesses models (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-jobs-populated.png","title":"Jobs populated (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-jobs.png","title":"Jobs (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-monthly-job.png","title":"Monthly job (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-notifications.png","title":"Notifications (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-packages.png","title":"Packages (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-personas-populated.png","title":"Personas populated (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-personas.png","title":"Personas (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-session-hop-limit.png","title":"Session hop limit (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-session.png","title":"Session (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/iphone-skills.png","title":"Skills (obsidian · 390×844)","category":"Settings"},{"file":"obsidian/desktop-delete-archived.png","title":"Delete archived (obsidian · 1280×800)","category":"Storage"},{"file":"obsidian/desktop-delete-interrupted.png","title":"Delete interrupted (obsidian · 1280×800)","category":"Storage"},{"file":"obsidian/desktop-delete.png","title":"Delete (obsidian · 1280×800)","category":"Storage"},{"file":"obsidian/desktop-discard-bundle.png","title":"Discard bundle (obsidian · 1280×800)","category":"Storage"},{"file":"obsidian/desktop-storage-bundles.png","title":"Storage bundles (obsidian · 1280×800)","category":"Storage"},{"file":"obsidian/iphone-delete-archived.png","title":"Delete archived (obsidian · 390×844)","category":"Storage"},{"file":"obsidian/iphone-delete-interrupted.png","title":"Delete interrupted (obsidian · 390×844)","category":"Storage"},{"file":"obsidian/iphone-delete.png","title":"Delete (obsidian · 390×844)","category":"Storage"},{"file":"obsidian/iphone-discard-bundle.png","title":"Discard bundle (obsidian · 390×844)","category":"Storage"},{"file":"obsidian/iphone-storage-bundles.png","title":"Storage bundles (obsidian · 390×844)","category":"Storage"},{"file":"tokyo-night/desktop-base-update-pending.png","title":"Base update pending (tokyo-night · 1280×800)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-composer.png","title":"Composer (tokyo-night · 1280×800)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-context-usage.png","title":"Context usage (tokyo-night · 1280×800)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-inbox-menu.png","title":"Inbox menu (tokyo-night · 1280×800)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-inbox.png","title":"Inbox (tokyo-night · 1280×800)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-sidebar-collapsed-inbox.png","title":"Sidebar collapsed inbox (tokyo-night · 1280×800)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-sidebar-drawer-inbox.png","title":"Sidebar drawer inbox (tokyo-night · 844×800)","category":"Chat and Inbox"},{"file":"tokyo-night/iphone-base-update-pending.png","title":"Base update pending (tokyo-night · 390×844)","category":"Chat and Inbox"},{"file":"tokyo-night/iphone-composer.png","title":"Composer (tokyo-night · 390×844)","category":"Chat and Inbox"},{"file":"tokyo-night/iphone-context-usage.png","title":"Context usage (tokyo-night · 390×844)","category":"Chat and Inbox"},{"file":"tokyo-night/iphone-inbox-menu.png","title":"Inbox menu (tokyo-night · 390×844)","category":"Chat and Inbox"},{"file":"tokyo-night/iphone-inbox.png","title":"Inbox (tokyo-night · 390×844)","category":"Chat and Inbox"},{"file":"tokyo-night/desktop-antigravity.png","title":"Antigravity (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-app-hop-default.png","title":"App hop default (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-appearance.png","title":"Appearance (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-custom-harness.png","title":"Custom harness (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-draft-hop-limit.png","title":"Draft hop limit (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-harnesses-models.png","title":"Harnesses models (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-jobs-populated.png","title":"Jobs populated (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-jobs.png","title":"Jobs (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-monthly-job.png","title":"Monthly job (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-notifications.png","title":"Notifications (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-packages.png","title":"Packages (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-personas-populated.png","title":"Personas populated (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-personas.png","title":"Personas (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-session-hop-limit.png","title":"Session hop limit (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-session.png","title":"Session (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/desktop-skills.png","title":"Skills (tokyo-night · 1280×800)","category":"Settings"},{"file":"tokyo-night/iphone-antigravity.png","title":"Antigravity (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-app-hop-default.png","title":"App hop default (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-appearance.png","title":"Appearance (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-custom-harness.png","title":"Custom harness (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-draft-hop-limit.png","title":"Draft hop limit (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-harnesses-models.png","title":"Harnesses models (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-jobs-populated.png","title":"Jobs populated (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-jobs.png","title":"Jobs (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-monthly-job.png","title":"Monthly job (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-notifications.png","title":"Notifications (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-packages.png","title":"Packages (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-personas-populated.png","title":"Personas populated (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-personas.png","title":"Personas (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-session-hop-limit.png","title":"Session hop limit (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-session.png","title":"Session (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/iphone-skills.png","title":"Skills (tokyo-night · 390×844)","category":"Settings"},{"file":"tokyo-night/desktop-delete-archived.png","title":"Delete archived (tokyo-night · 1280×800)","category":"Storage"},{"file":"tokyo-night/desktop-delete-interrupted.png","title":"Delete interrupted (tokyo-night · 1280×800)","category":"Storage"},{"file":"tokyo-night/desktop-delete.png","title":"Delete (tokyo-night · 1280×800)","category":"Storage"},{"file":"tokyo-night/desktop-discard-bundle.png","title":"Discard bundle (tokyo-night · 1280×800)","category":"Storage"},{"file":"tokyo-night/desktop-storage-bundles.png","title":"Storage bundles (tokyo-night · 1280×800)","category":"Storage"},{"file":"tokyo-night/iphone-delete-archived.png","title":"Delete archived (tokyo-night · 390×844)","category":"Storage"},{"file":"tokyo-night/iphone-delete-interrupted.png","title":"Delete interrupted (tokyo-night · 390×844)","category":"Storage"},{"file":"tokyo-night/iphone-delete.png","title":"Delete (tokyo-night · 390×844)","category":"Storage"},{"file":"tokyo-night/iphone-discard-bundle.png","title":"Discard bundle (tokyo-night · 390×844)","category":"Storage"},{"file":"tokyo-night/iphone-storage-bundles.png","title":"Storage bundles (tokyo-night · 390×844)","category":"Storage"},{"file":"catppuccin/desktop-base-update-pending.png","title":"Base update pending (catppuccin · 1280×800)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-composer.png","title":"Composer (catppuccin · 1280×800)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-context-usage.png","title":"Context usage (catppuccin · 1280×800)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-inbox-menu.png","title":"Inbox menu (catppuccin · 1280×800)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-inbox.png","title":"Inbox (catppuccin · 1280×800)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-sidebar-collapsed-inbox.png","title":"Sidebar collapsed inbox (catppuccin · 1280×800)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-sidebar-drawer-inbox.png","title":"Sidebar drawer inbox (catppuccin · 844×800)","category":"Chat and Inbox"},{"file":"catppuccin/iphone-base-update-pending.png","title":"Base update pending (catppuccin · 390×844)","category":"Chat and Inbox"},{"file":"catppuccin/iphone-composer.png","title":"Composer (catppuccin · 390×844)","category":"Chat and Inbox"},{"file":"catppuccin/iphone-context-usage.png","title":"Context usage (catppuccin · 390×844)","category":"Chat and Inbox"},{"file":"catppuccin/iphone-inbox-menu.png","title":"Inbox menu (catppuccin · 390×844)","category":"Chat and Inbox"},{"file":"catppuccin/iphone-inbox.png","title":"Inbox (catppuccin · 390×844)","category":"Chat and Inbox"},{"file":"catppuccin/desktop-antigravity.png","title":"Antigravity (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-app-hop-default.png","title":"App hop default (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-appearance.png","title":"Appearance (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-custom-harness.png","title":"Custom harness (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-draft-hop-limit.png","title":"Draft hop limit (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-harnesses-models.png","title":"Harnesses models (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-jobs-populated.png","title":"Jobs populated (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-jobs.png","title":"Jobs (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-monthly-job.png","title":"Monthly job (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-notifications.png","title":"Notifications (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-packages.png","title":"Packages (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-personas-populated.png","title":"Personas populated (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-personas.png","title":"Personas (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-session-hop-limit.png","title":"Session hop limit (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-session.png","title":"Session (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/desktop-skills.png","title":"Skills (catppuccin · 1280×800)","category":"Settings"},{"file":"catppuccin/iphone-antigravity.png","title":"Antigravity (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-app-hop-default.png","title":"App hop default (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-appearance.png","title":"Appearance (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-custom-harness.png","title":"Custom harness (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-draft-hop-limit.png","title":"Draft hop limit (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-harnesses-models.png","title":"Harnesses models (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-jobs-populated.png","title":"Jobs populated (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-jobs.png","title":"Jobs (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-monthly-job.png","title":"Monthly job (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-notifications.png","title":"Notifications (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-packages.png","title":"Packages (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-personas-populated.png","title":"Personas populated (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-personas.png","title":"Personas (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-session-hop-limit.png","title":"Session hop limit (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-session.png","title":"Session (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/iphone-skills.png","title":"Skills (catppuccin · 390×844)","category":"Settings"},{"file":"catppuccin/desktop-delete-archived.png","title":"Delete archived (catppuccin · 1280×800)","category":"Storage"},{"file":"catppuccin/desktop-delete-interrupted.png","title":"Delete interrupted (catppuccin · 1280×800)","category":"Storage"},{"file":"catppuccin/desktop-delete.png","title":"Delete (catppuccin · 1280×800)","category":"Storage"},{"file":"catppuccin/desktop-discard-bundle.png","title":"Discard bundle (catppuccin · 1280×800)","category":"Storage"},{"file":"catppuccin/desktop-storage-bundles.png","title":"Storage bundles (catppuccin · 1280×800)","category":"Storage"},{"file":"catppuccin/iphone-delete-archived.png","title":"Delete archived (catppuccin · 390×844)","category":"Storage"},{"file":"catppuccin/iphone-delete-interrupted.png","title":"Delete interrupted (catppuccin · 390×844)","category":"Storage"},{"file":"catppuccin/iphone-delete.png","title":"Delete (catppuccin · 390×844)","category":"Storage"},{"file":"catppuccin/iphone-discard-bundle.png","title":"Discard bundle (catppuccin · 390×844)","category":"Storage"},{"file":"catppuccin/iphone-storage-bundles.png","title":"Storage bundles (catppuccin · 390×844)","category":"Storage"},{"file":"daylight/desktop-base-update-pending.png","title":"Base update pending (daylight · 1280×800)","category":"Chat and Inbox"},{"file":"daylight/desktop-composer.png","title":"Composer (daylight · 1280×800)","category":"Chat and Inbox"},{"file":"daylight/desktop-context-usage.png","title":"Context usage (daylight · 1280×800)","category":"Chat and Inbox"},{"file":"daylight/desktop-inbox-menu.png","title":"Inbox menu (daylight · 1280×800)","category":"Chat and Inbox"},{"file":"daylight/desktop-inbox.png","title":"Inbox (daylight · 1280×800)","category":"Chat and Inbox"},{"file":"daylight/desktop-sidebar-collapsed-inbox.png","title":"Sidebar collapsed inbox (daylight · 1280×800)","category":"Chat and Inbox"},{"file":"daylight/desktop-sidebar-drawer-inbox.png","title":"Sidebar drawer inbox (daylight · 844×800)","category":"Chat and Inbox"},{"file":"daylight/iphone-base-update-pending.png","title":"Base update pending (daylight · 390×844)","category":"Chat and Inbox"},{"file":"daylight/iphone-composer.png","title":"Composer (daylight · 390×844)","category":"Chat and Inbox"},{"file":"daylight/iphone-context-usage.png","title":"Context usage (daylight · 390×844)","category":"Chat and Inbox"},{"file":"daylight/iphone-inbox-menu.png","title":"Inbox menu (daylight · 390×844)","category":"Chat and Inbox"},{"file":"daylight/iphone-inbox.png","title":"Inbox (daylight · 390×844)","category":"Chat and Inbox"},{"file":"daylight/desktop-antigravity.png","title":"Antigravity (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-app-hop-default.png","title":"App hop default (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-appearance.png","title":"Appearance (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-custom-harness.png","title":"Custom harness (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-draft-hop-limit.png","title":"Draft hop limit (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-harnesses-models.png","title":"Harnesses models (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-jobs-populated.png","title":"Jobs populated (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-jobs.png","title":"Jobs (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-monthly-job.png","title":"Monthly job (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-notifications.png","title":"Notifications (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-packages.png","title":"Packages (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-personas-populated.png","title":"Personas populated (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-personas.png","title":"Personas (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-session-hop-limit.png","title":"Session hop limit (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-session.png","title":"Session (daylight · 1280×800)","category":"Settings"},{"file":"daylight/desktop-skills.png","title":"Skills (daylight · 1280×800)","category":"Settings"},{"file":"daylight/iphone-antigravity.png","title":"Antigravity (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-app-hop-default.png","title":"App hop default (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-appearance.png","title":"Appearance (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-custom-harness.png","title":"Custom harness (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-draft-hop-limit.png","title":"Draft hop limit (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-harnesses-models.png","title":"Harnesses models (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-jobs-populated.png","title":"Jobs populated (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-jobs.png","title":"Jobs (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-monthly-job.png","title":"Monthly job (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-notifications.png","title":"Notifications (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-packages.png","title":"Packages (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-personas-populated.png","title":"Personas populated (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-personas.png","title":"Personas (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-session-hop-limit.png","title":"Session hop limit (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-session.png","title":"Session (daylight · 390×844)","category":"Settings"},{"file":"daylight/iphone-skills.png","title":"Skills (daylight · 390×844)","category":"Settings"},{"file":"daylight/desktop-delete-archived.png","title":"Delete archived (daylight · 1280×800)","category":"Storage"},{"file":"daylight/desktop-delete-interrupted.png","title":"Delete interrupted (daylight · 1280×800)","category":"Storage"},{"file":"daylight/desktop-delete.png","title":"Delete (daylight · 1280×800)","category":"Storage"},{"file":"daylight/desktop-discard-bundle.png","title":"Discard bundle (daylight · 1280×800)","category":"Storage"},{"file":"daylight/desktop-storage-bundles.png","title":"Storage bundles (daylight · 1280×800)","category":"Storage"},{"file":"daylight/iphone-delete-archived.png","title":"Delete archived (daylight · 390×844)","category":"Storage"},{"file":"daylight/iphone-delete-interrupted.png","title":"Delete interrupted (daylight · 390×844)","category":"Storage"},{"file":"daylight/iphone-delete.png","title":"Delete (daylight · 390×844)","category":"Storage"},{"file":"daylight/iphone-discard-bundle.png","title":"Discard bundle (daylight · 390×844)","category":"Storage"},{"file":"daylight/iphone-storage-bundles.png","title":"Storage bundles (daylight · 390×844)","category":"Storage"}];
+    let current = 0;
+    let activeCategory = "All";
+    function setCategory(button) {
+      activeCategory = button.dataset.cat;
+      document.querySelectorAll(".filter-pill").forEach((pill) => pill.classList.toggle("active", pill === button));
+      document.querySelectorAll(".card").forEach((card) => {
+        card.hidden = activeCategory !== "All" && card.dataset.category !== activeCategory;
+      });
+    }
+    function render() {
+      const item = items[current];
+      document.getElementById("lb-title").textContent = item.title;
+      const img = document.getElementById("lb-img");
+      img.src = item.file;
+      img.alt = item.title;
+    }
+    function openLightbox(idx) {
+      current = idx;
+      render();
+      document.getElementById("lightbox").showModal();
+    }
+    function step(delta) {
+      const visibleIndices = items.map((item, idx) => (activeCategory === "All" || item.category === activeCategory ? idx : -1)).filter((idx) => idx >= 0);
+      if (!visibleIndices.length) return;
+      const pos = visibleIndices.indexOf(current);
+      current = pos < 0 ? visibleIndices[0] : visibleIndices[(pos + delta + visibleIndices.length) % visibleIndices.length];
+      render();
+    }
+    document.addEventListener("keydown", (e) => {
+      const lb = document.getElementById("lightbox");
+      if (!lb.open) return;
+      if (e.key === "ArrowLeft") step(-1);
+      if (e.key === "ArrowRight") step(1);
+    });
+  </script>
+</body>
+</html>

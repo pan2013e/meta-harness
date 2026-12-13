@@ -852,7 +852,7 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       await page.getByText(/Context usage · @/).waitFor();
       await take(page, mobile ? "80-mobile-context.png" : "79-context.png", "Context usage", "Chat", viewport,
         "Review the context total for a session member.");
-      await page.mouse.click(12, 100);
+      await page.getByRole("button", { name: /Context usage for/ }).press("Enter");
       await page.getByText(/Context usage · @/).waitFor({ state: "hidden" });
       await page.getByRole("link", { name: "Open the guide" }).click();
       await page.getByText(/Outside managed checkout/).waitFor();

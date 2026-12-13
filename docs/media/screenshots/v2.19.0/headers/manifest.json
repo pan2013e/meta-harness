@@ -1,0 +1,140 @@
+{
+  "generatedAt": "2026-12-13T17:35:43.140Z",
+  "browser": "webkit",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/workspace-top.png",
+      "title": "Workspace top",
+      "category": "iPhone header",
+      "theme": "obsidian",
+      "viewport": "390×120",
+      "description": "Workspace and simulated top inset."
+    },
+    {
+      "file": "obsidian/sidebar-top.png",
+      "title": "Sidebar top",
+      "category": "iPhone header",
+      "theme": "obsidian",
+      "viewport": "390×120",
+      "description": "Sidebar drawer and top inset."
+    },
+    {
+      "file": "obsidian/settings-top.png",
+      "title": "Settings top",
+      "category": "iPhone header",
+      "theme": "obsidian",
+      "viewport": "390×120",
+      "description": "Settings sheet and simulated top inset."
+    },
+    {
+      "file": "obsidian/header-comparison.png",
+      "title": "Workspace and Settings",
+      "category": "iPhone header",
+      "theme": "obsidian",
+      "viewport": "780×120",
+      "description": "Workspace on the left and Settings on the right."
+    },
+    {
+      "file": "tokyo-night/workspace-top.png",
+      "title": "Workspace top",
+      "category": "iPhone header",
+      "theme": "tokyo-night",
+      "viewport": "390×120",
+      "description": "Workspace and simulated top inset."
+    },
+    {
+      "file": "tokyo-night/sidebar-top.png",
+      "title": "Sidebar top",
+      "category": "iPhone header",
+      "theme": "tokyo-night",
+      "viewport": "390×120",
+      "description": "Sidebar drawer and top inset."
+    },
+    {
+      "file": "tokyo-night/settings-top.png",
+      "title": "Settings top",
+      "category": "iPhone header",
+      "theme": "tokyo-night",
+      "viewport": "390×120",
+      "description": "Settings sheet and simulated top inset."
+    },
+    {
+      "file": "tokyo-night/header-comparison.png",
+      "title": "Workspace and Settings",
+      "category": "iPhone header",
+      "theme": "tokyo-night",
+      "viewport": "780×120",
+      "description": "Workspace on the left and Settings on the right."
+    },
+    {
+      "file": "catppuccin/workspace-top.png",
+      "title": "Workspace top",
+      "category": "iPhone header",
+      "theme": "catppuccin",
+      "viewport": "390×120",
+      "description": "Workspace and simulated top inset."
+    },
+    {
+      "file": "catppuccin/sidebar-top.png",
+      "title": "Sidebar top",
+      "category": "iPhone header",
+      "theme": "catppuccin",
+      "viewport": "390×120",
+      "description": "Sidebar drawer and top inset."
+    },
+    {
+      "file": "catppuccin/settings-top.png",
+      "title": "Settings top",
+      "category": "iPhone header",
+      "theme": "catppuccin",
+      "viewport": "390×120",
+      "description": "Settings sheet and simulated top inset."
+    },
+    {
+      "file": "catppuccin/header-comparison.png",
+      "title": "Workspace and Settings",
+      "category": "iPhone header",
+      "theme": "catppuccin",
+      "viewport": "780×120",
+      "description": "Workspace on the left and Settings on the right."
+    },
+    {
+      "file": "daylight/workspace-top.png",
+      "title": "Workspace top",
+      "category": "iPhone header",
+      "theme": "daylight",
+      "viewport": "390×120",
+      "description": "Workspace and simulated top inset."
+    },
+    {
+      "file": "daylight/sidebar-top.png",
+      "title": "Sidebar top",
+      "category": "iPhone header",
+      "theme": "daylight",
+      "viewport": "390×120",
+      "description": "Sidebar drawer and top inset."
+    },
+    {
+      "file": "daylight/settings-top.png",
+      "title": "Settings top",
+      "category": "iPhone header",
+      "theme": "daylight",
+      "viewport": "390×120",
+      "description": "Settings sheet and simulated top inset."
+    },
+    {
+      "file": "daylight/header-comparison.png",
+      "title": "Workspace and Settings",
+      "category": "iPhone header",
+      "theme": "daylight",
+      "viewport": "780×120",
+      "description": "Workspace on the left and Settings on the right."
+    }
+  ]
+}

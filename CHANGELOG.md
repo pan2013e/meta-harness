@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.19.0
+
 ### Removed
 
 - Restore the pre-2.18 composer and its direct Context usage control. Remove the task-mode selector, saved task guidance, and composer workflows. Existing guidance and workflow records stay in the database.
@@ -9,14 +11,13 @@
 ### Changed
 
 - Move Inbox to Usage and settings on desktop and Workspace actions on mobile. The menus show when requests are unread.
-
 - Discard ignored recovery files when deleting a chat and reclaim legacy ignored bundles during cache cleanup.
 
 ### Fixed
 
 - Unify Settings headers, numeric controls, notifications, and harness account layouts across desktop and mobile.
 - Keep the workspace header and iOS Home Screen safe area on one opaque surface.
-- Apply approved base updates once active turns release their checkouts.
+- Apply approved base updates once active turns release their checkouts. Show the blocker and let the owner cancel the update while it waits.
 
 ## 2.18.7
 

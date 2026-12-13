@@ -191,7 +191,7 @@ When a card has a master toggle (e.g., `NotificationSettings`, `MobileJobPushSet
 
 ### Reference layout for list pages
 
-The **2.18.7 Jobs** page (`web/src/components/modals/JobsSettings.tsx`, reference capture `docs/media/screenshots/v2.18.7/workbench/*/28-settings-jobs.png`) is the canonical layout for Settings list pages (`Jobs`, `Personas`):
+The **2.18.7 Jobs** page (`web/src/components/modals/JobsSettings.tsx`, [reference capture at v2.18.7](https://github.com/pan2013e/meta-harness/blob/v2.18.7/docs/media/screenshots/v2.18.7/workbench/obsidian/28-settings-jobs.png)) is the canonical layout for Settings list pages (`Jobs`, `Personas`):
 
 1. **Top `settings-card` header:** `flex flex-wrap items-start justify-between gap-3` containing an `h3.settings-heading` that differs from the page title (`"Scheduled jobs"`, `"Global personas"`), an optional `HelpBubble` next to the `h3` (never a lone `?` row on mobile), a one-sentence description (`text-xs text-ink-muted`), and the **primary** create button (`Button variant="primary" icon={Plus}`) right-aligned (`New job`, `New persona`).
 2. **Loading state:** `<div className="settings-card"><LoadingRows label="Loading …" /></div>`.

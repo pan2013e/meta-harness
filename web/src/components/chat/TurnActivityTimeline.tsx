@@ -29,6 +29,7 @@ export function TurnActivityTimeline({
   actor,
   legacySkills,
   compact = false,
+  quiet = false,
   liveLabel,
 }: {
   turnId: string;
@@ -39,6 +40,7 @@ export function TurnActivityTimeline({
   actor: string;
   legacySkills?: string[];
   compact?: boolean;
+  quiet?: boolean;
   liveLabel?: string;
 }) {
   const expansionKey = turnId;
@@ -83,7 +85,7 @@ export function TurnActivityTimeline({
     entries.reduce((sum, e) => sum + (e.type === "tool" ? e.edits.length : e.type === "event" && e.event.event_kind === "diff" ? 1 : 0), 0);
 
   const preview = useMemo(() => {
-    if (!streaming || compact || expanded) return null;
+    if (!streaming || compact || quiet || expanded) return null;
     if (latestActivity) {
       const tool = latestActivity.kind === "tool_call" || latestActivity.kind === "terminal";
       const toolLabel = tool ? switchToolLabel({ title: latestActivity.text }, actor) : undefined;
@@ -91,7 +93,7 @@ export function TurnActivityTimeline({
     }
     const note = fallbackNotes.at(-1)?.trim();
     return note ? { label: "Progress note", text: Array.from(note).slice(0, 160).join(""), tool: false } : null;
-  }, [streaming, compact, expanded, latestActivity, fallbackNotes, actor]);
+  }, [streaming, compact, quiet, expanded, latestActivity, fallbackNotes, actor]);
 
   const summaryLabel = compact ? "Turn steps" : streaming
     ? liveLabel ?? (waitingForApproval ? "Waiting for approval" : "Working")

@@ -8,6 +8,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { X } from "lucide-react";
+import { settledPlanTasks } from "./planProgress";
 import { LoadingRows } from "../common/LoadingRows";
 
 export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange, onPreviewCards, selectedCard, openRequest }: {
@@ -109,7 +110,7 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
         <div className="space-y-1 py-1 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-sm bg-skill-soft px-2 py-1 text-skill">
-              {active ? `Plan ${plan.tasks.filter(task => task.status === "done" || task.status === "skipped").length}/${plan.tasks.length}` : `Plan ${plan.status}`}
+              {active ? `Plan ${settledPlanTasks(plan)}/${plan.tasks.length}` : `Plan ${plan.status}`}
             </span>
             <Button size="sm" variant="ghost" aria-expanded={showRun} onClick={() => setShowRun(value => !value)}>{showRun ? "Hide" : "View"}</Button>
             {active && <button type="button" className="settings-button" disabled={busy}

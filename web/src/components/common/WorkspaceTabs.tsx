@@ -4,7 +4,7 @@ import { Button } from "./Button";
 import { useContextMenu } from "./ContextMenu";
 import { SessionActivityBadge } from "./SessionActivityBadge";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, BookOpen, Brain, Columns2, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
+import { Activity, BookOpen, Brain, Columns2, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, VolumeX, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { PortPreview } from "./PortPreview";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
@@ -71,6 +71,8 @@ export function WorkspaceTabs({ children, navigation }: {
     dockedCollapsed: state.sidebarCollapsed,
     toggleSidebar: state.toggleSidebar,
   })));
+  const quietChat = useAppStore(state => state.quietChat);
+  const setQuietChat = useAppStore(state => state.setQuietChat);
   const active = tabs.find(({ id }) => id === activeId);
 
   const [portRefresh, setPortRefresh] = useState<{ id: string; request: number } | null>(null);
@@ -297,6 +299,12 @@ export function WorkspaceTabs({ children, navigation }: {
               </Button>
             )}
           </>}
+          {recapSessionId && <Button variant="plain" type="button" aria-label="Quiet" aria-pressed={quietChat}
+            tooltip={quietChat ? "Turn off Quiet" : "Turn on Quiet"}
+            className={`${actionClass} ${quietChat ? "bg-brand-soft text-brand-ink" : ""}`}
+            onClick={() => setQuietChat(!quietChat)}>
+            <VolumeX aria-hidden="true" className="h-4 w-4" />
+          </Button>}
           {recapSessionId && <Button variant="plain" type="button"
             aria-label="Chat actions" aria-haspopup="menu" className={actionClass} onClick={event => {
               const anchor = event.currentTarget;
@@ -383,6 +391,11 @@ export function WorkspaceTabs({ children, navigation }: {
               {recapSessionId && <Button variant="plain" type="button"
                 className={mobileActionClass} onClick={() => { setMobileActionsOpen(false); openSessionRecap(recapSessionId); }}>
                 <span className="flex items-center gap-2"><BookOpen aria-hidden="true" className="h-3.5 w-3.5" />Since you were away</span>
+              </Button>}
+              {recapSessionId && <Button variant="plain" type="button" aria-pressed={quietChat}
+                className={mobileActionClass} onClick={() => { setMobileActionsOpen(false); setQuietChat(!quietChat); }}>
+                <span className="flex items-center gap-2"><VolumeX aria-hidden="true" className="h-3.5 w-3.5" />Quiet</span>
+                <span className="text-ink-muted">{quietChat ? "On" : "Off"}</span>
               </Button>}
               {sessionActionsVisible && <>
                 {!sessionLoading && <OrchestratorPicker className="inline-flex w-full justify-between" />}

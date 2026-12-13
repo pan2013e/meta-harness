@@ -1450,6 +1450,9 @@ pub async fn get_session(
     });
     if query.view.as_deref() == Some("chat") {
         detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
+        detail["live_turn_chains"] = json!(state.switch.get_live_turn_chains(&session_id).await);
+        detail["sketchboard_plan"] =
+            json!(state.switch.store.latest_plan(&session_id).ok().flatten());
     } else {
         detail["context"] = json!(state.switch.compute_session_context(&session_id).await.ok());
     }
@@ -1721,6 +1724,7 @@ pub async fn patch_member_config(
         active_model: final_member.active_model.clone(),
         active_effort: final_member.active_effort.clone(),
         turn_id,
+        chain_id: None,
     });
     Ok(Json(json!({ "member": final_member })))
 }

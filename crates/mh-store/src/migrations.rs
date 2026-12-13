@@ -1249,6 +1249,7 @@ mod tests {
             .set_last_git_check(
                 "s",
                 &GitCheckStatus {
+                    chain_id: None,
                     command_sha256: None,
                     commit_sha: "oid".into(),
                     status: GitCheckOutcome::Passed,

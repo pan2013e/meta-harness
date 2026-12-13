@@ -1360,6 +1360,22 @@ impl SwitchEngine {
         guard.clone()
     }
 
+    pub async fn get_live_turn_chains(&self, session_id: &str) -> HashMap<String, String> {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return HashMap::new();
+        };
+        let chains = runtime.active_member_chain.read().await;
+        runtime
+            .member_statuses
+            .read()
+            .await
+            .iter()
+            .filter_map(|(handle, (_, turn))| {
+                Some((turn.as_ref()?.clone(), chains.get(handle)?.clone()))
+            })
+            .collect()
+    }
+
     pub async fn tool_scope_for_member(
         &self,
         session_id: &str,
@@ -4703,7 +4719,12 @@ impl SwitchEngine {
             .write()
             .await
             .insert(handle.to_string(), (status, turn_id.clone()));
-        self.publish_member_status(session_id, handle, status, turn_id);
+        let chain_id = if turn_id.is_some() {
+            rt.active_member_chain.read().await.get(handle).cloned()
+        } else {
+            None
+        };
+        self.publish_member_status(session_id, handle, status, turn_id, chain_id);
     }
 
     fn publish_member_status(
@@ -4712,6 +4733,7 @@ impl SwitchEngine {
         handle: &str,
         status: MemberStatus,
         turn_id: Option<String>,
+        chain_id: Option<String>,
     ) {
         let member = self.store.get_member(session_id, handle).ok();
         let _ = self.events_tx.send(WsEvent::MemberStatusChanged {
@@ -4721,6 +4743,7 @@ impl SwitchEngine {
             active_model: member.as_ref().and_then(|m| m.active_model.clone()),
             active_effort: member.as_ref().and_then(|m| m.active_effort.clone()),
             turn_id,
+            chain_id,
         });
     }
 

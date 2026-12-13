@@ -166,6 +166,7 @@ export interface Session {
 }
 
 export interface GitCheckStatus {
+  chain_id?: string;
   commit_sha: string;
   status: "running" | "passed" | "failed";
   summary: string;
@@ -707,6 +708,7 @@ export type WsEvent =
     }
   | {
       type: "member.status_changed";
+      chain_id?: string;
       session_id: string;
       handle: string;
       status: MemberStatus;

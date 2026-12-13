@@ -82,6 +82,13 @@ function clampEditorFontSize(size: number): number {
   return Math.min(MAX_EDITOR_FONT_SIZE, Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)));
 }
 
+const QUIET_CHAT_KEY = "mh_quiet_chat";
+
+function getInitialQuietChat() {
+  try { return window.localStorage.getItem(QUIET_CHAT_KEY) === "true"; }
+  catch { return false; }
+}
+
 function getInitialMessageSpelling(): boolean {
   try {
     return window.localStorage.getItem("mh_check_message_spelling") === "true";
@@ -167,6 +174,8 @@ function cleanUserPath(raw: string): string {
 }
 
 export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
+  quietChat: boolean;
+  setQuietChat: (quiet: boolean) => void;
   sketchboardPlanRuns: Record<string, import("../types/api").SketchboardPlanRun>;
   sessionBaseBehind: Record<string, number>;
   sessionBaseProgress: Record<string, import("../types/api").BaseUpdatePhase>;
@@ -580,6 +589,11 @@ export const createAppStore = () => create<AppState>((set, get) => {
     sessionBaseBehind: {},
     sessionBaseProgress: {},
     sketchboardPlanRuns: {},
+    quietChat: getInitialQuietChat(),
+    setQuietChat: (quiet) => {
+      try { window.localStorage.setItem(QUIET_CHAT_KEY, String(quiet)); } catch { /* Storage can be disabled. */ }
+      set({ quietChat: quiet });
+    },
 
     turnEvents: {},
     turnQuestions: {},
@@ -1481,10 +1495,12 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
         case "member.status_changed": {
           if (ev.session_id !== activeSid) return;
+          const previous = get().memberStatuses[ev.handle];
+          const chainId = ev.chain_id ?? (ev.turn_id && previous?.turnId === ev.turn_id ? previous.chainId : undefined);
           set((s) => ({
             memberStatuses: {
               ...s.memberStatuses,
-              [ev.handle]: { status: ev.status, turnId: ev.turn_id },
+              [ev.handle]: { status: ev.status, turnId: ev.turn_id, ...(chainId && { chainId }) },
             },
             members: s.members.map((m) =>
               m.handle === ev.handle

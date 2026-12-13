@@ -54,6 +54,7 @@ interface Props {
   onQuote?: (sessionId: string, text: string, author: string) => void;
   legacySkills?: string[];
   showTimeline?: boolean;
+  quiet?: boolean;
   allowResume?: boolean;
   onViewSourceTurn?: (turnId: string) => void;
   onReply?: (handle: string) => void;
@@ -135,7 +136,7 @@ function readTurnOutcome(message: ChatMessage) {
 
 const messageActionClass = "inline-flex size-7 items-center justify-center hover:bg-hover hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
-export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, allowResume = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
+export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, quiet = false, allowResume = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
   const members = useChatStore((state) => state.members);
   const catalogs = useChatStore((state) => state.adapterCatalogs);
@@ -555,6 +556,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               intermediateNotes={intermediateNotes}
               legacySkills={legacySkills}
               compact={!!outcome}
+              quiet={quiet}
               actor={message.sender_kind === "orchestrator" ? "Orchestrator" : `@${message.sender_id}`}
             />
           )}

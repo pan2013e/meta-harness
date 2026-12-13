@@ -4,6 +4,8 @@
 
 ### Added
 
+- Show request-level progress for parallel work, with linked assignments, check results, and replies. Add a device-local Quiet toggle for routine chat updates.
+
 - Pause interactive rate-limited chat work with recovery in Inbox, an opt-in wait, and a revision-bound handoff preview. A session setting enables one automatic handoff after verified read-only activity.
 
 - Extend HTTPS Docker mobile push to chat blockers, failures, review-ready changes, and replies, with per-device quiet hours and authenticated tap-through.

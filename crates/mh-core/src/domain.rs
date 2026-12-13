@@ -193,6 +193,8 @@ pub struct Session {
 pub struct GitCheckStatus {
     pub commit_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_sha256: Option<String>,
     pub status: GitCheckOutcome,
     pub summary: String,
@@ -881,6 +883,8 @@ pub enum WsEvent {
         active_model: Option<String>,
         active_effort: Option<String>,
         turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chain_id: Option<String>,
     },
     #[serde(rename = "trajectory.event")]
     TrajectoryEvent {

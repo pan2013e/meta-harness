@@ -7858,6 +7858,22 @@ async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() 
         std::fs::read_to_string(peer.join("check.txt")).unwrap(),
         "fixed"
     );
+    let passed_notice = engine
+        .store
+        .list_messages(sid, None, 40)
+        .unwrap()
+        .into_iter()
+        .find(|message| message.metadata["kind"] == "post_merge_check_passed")
+        .expect("passing checks have a durable request outcome");
+    assert_eq!(
+        pass.chain_id.as_deref(),
+        Some(passed_notice.chain_id.as_str())
+    );
+    assert_eq!(passed_notice.metadata["commit_sha"], pass.commit_sha);
+    assert_eq!(
+        passed_notice.metadata["command_sha256"],
+        json!(pass.command_sha256)
+    );
     client
         .patch(&session_url)
         .json(&json!({"check_command_override":"exit 8"}))

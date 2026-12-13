@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
+  ChevronRight,
   FolderGit2,
   FolderOpen,
   GitBranch,
@@ -22,6 +23,8 @@ import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 import { connectionNotices } from "./connectionNotices";
 import { SessionRecap } from "./SessionRecap";
+import { ChatPlanProgress, RequestProgressRow } from "./RequestProgressRow";
+import { chatDisplayRows, requestProgress } from "./requestProgress";
 
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
 const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
@@ -160,6 +163,13 @@ export function ChatPane() {
     memberStatuses: state.memberStatuses,
   })));
   const messageJump = useChatStore((state) => state.messageJump);
+  const quietChat = useAppStore((state) => state.quietChat);
+  const plan = useChatStore((state) => state.activeSession ? state.sketchboardPlanRuns[state.activeSession.id] : undefined);
+  const [expandedProgress, setExpandedProgress] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedQuiet, setExpandedQuiet] = useState<ReadonlySet<string>>(() => new Set());
+  const jumpToMessage = useCallback((message: ChatMessage) => {
+    chatStore.setState({ messageJump: { sessionId: message.session_id, messageId: message.id, seq: message.seq } });
+  }, [chatStore]);
   const recapMembers = useChatStore((state) => state.members);
   const pendingReply = messages.find(message => message.metadata.streaming === true);
   const recapThrough = pendingReply ? pendingReply.seq - 1 : messages.at(-1)?.seq ?? 0;
@@ -214,7 +224,7 @@ export function ChatPane() {
     const replies = new Map<string, ChatMessage[]>();
     const legacySkills = new Map<string, string[]>();
     const pendingIds = new Set(pendingPermissions.map((prompt) => prompt.request_id));
-    const repliesWithTurn = new Map<string, { message: ChatMessage; index: number }>();
+    const repliesWithTurn = new Map<string, { message: ChatMessage }>();
     const questions = new Set<string>();
     const visible: ChatMessage[] = [];
     for (const m of messages) {
@@ -228,7 +238,7 @@ export function ChatPane() {
       if (m.turn_id && m.kind === "user_question") questions.add(m.turn_id);
       if (m.kind === "text" && m.turn_id && m.metadata.via !== "mcp_chat_send_message") {
         if (m.metadata.streaming === true && !m.content.trim()) continue;
-        repliesWithTurn.set(m.turn_id, { message: m, index: visible.length });
+        repliesWithTurn.set(m.turn_id, { message: m });
       }
       if (m.kind === "activity_pill" && typeof m.metadata.skill_id === "string") {
         if (m.turn_id) {
@@ -259,9 +269,18 @@ export function ChatPane() {
   });
   const bottomTurnIds = new Set(liveTurns.map(({ turnId }) => turnId));
 
+  const progress = useMemo(() => requestProgress(messages, memberStatuses, activeSession?.last_check_status,
+    new Set(visibleMessages.map(message => message.id))),
+    [messages, memberStatuses, activeSession?.last_check_status, visibleMessages]);
+  const planAnchor = plan ? visibleMessages.find(message => message.chain_id === plan.id)?.id : undefined;
+  const { rows, anchorByMessage } = useMemo(() => chatDisplayRows(visibleMessages, quietChat,
+    message => progress.has(message.id) || outages.groups.has(message.id) || message.id === planAnchor
+      || (message.kind === "consult_thread" && !repliesByParent.get(message.id)?.length)),
+    [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent]);
+
   const virtualizer = useVirtualizer({
-    count: visibleMessages.length,
-    getItemKey: (index) => visibleMessages[index].id,
+    count: rows.length,
+    getItemKey: (index) => rows[index].id,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 118,
     paddingStart: hasOlderMessages ? 42 : 0,
@@ -283,12 +302,21 @@ export function ChatPane() {
       }
       return () => observer.disconnect();
     }
-    const anchor = outages.anchorByMessage.get(messageJump.messageId) ?? messageJump.messageId;
-    const match = visibleMessages.findIndex((message) => message.id === anchor ||
-      repliesByParent.get(message.id)?.some(({ id }) => id === messageJump.messageId));
+    const target = messages.find(message => message.id === messageJump.messageId);
+    const consultParent = target?.kind === "consult_thread" ? target.parent_msg_id : undefined;
+    const messageId = outages.anchorByMessage.get(messageJump.messageId) ?? consultParent ?? messageJump.messageId;
+    const anchor = anchorByMessage.get(messageId);
+    const match = rows.findIndex(row => row.id === anchor);
     if (match >= 0) {
-      setHighlightedMessage(visibleMessages[match].id);
-      requestAnimationFrame(() => virtualizer.scrollToIndex(match, { align: "center" }));
+      const row = rows[match];
+      if (row.quiet) setExpandedQuiet(previous => new Set([...previous, row.id]));
+      if (consultParent) chatStore.getState().setTurnStepsExpanded(`consult:${consultParent}`, true);
+      setHighlightedMessage(messageId);
+      requestAnimationFrame(() => {
+        virtualizer.scrollToIndex(match, { align: "center" });
+        requestAnimationFrame(() => paneRef.current?.querySelector(`[data-chat-message="${CSS.escape(messageId)}"]`)
+          ?.scrollIntoView({ block: "nearest" }));
+      });
       chatStore.setState({ messageJump: null });
       if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
     } else if (hasOlderMessages && !loadingOlderMessages && !sessionLoading &&
@@ -306,15 +334,15 @@ export function ChatPane() {
       if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
     }
   }, [activeSession, chatStore, hasOlderMessages, jumpVisibility, loadOlderMessages, loadingOlderMessages, messageJump,
-      messages, outages, repliesByParent, sessionLoading, virtualizer, visibleMessages]);
+      messages, outages, sessionLoading, virtualizer, rows, anchorByMessage]);
 
   const viewSourceTurn = useCallback((turnId: string) => {
     const reply = replyByTurn.get(turnId);
     if (reply) {
       chatStore.getState().setTurnStepsExpanded(turnId, true);
-      virtualizer.scrollToIndex(reply.index, { align: "center" });
+      jumpToMessage(reply.message);
     }
-  }, [replyByTurn, virtualizer]);
+  }, [replyByTurn, chatStore, jumpToMessage]);
 
   useEffect(() => {
     virtualizer.scrollToEnd();
@@ -351,6 +379,53 @@ export function ChatPane() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
+
+  function renderMessage(msg: ChatMessage) {
+    if (!activeSession) return null;
+    const outage = outages.groups.get(msg.id);
+    const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
+    const request = progress.get(msg.id);
+    return <div key={msg.id} data-chat-message={msg.id}
+      className={highlightedMessage === msg.id ? "rounded-sm bg-brand-soft/60" : undefined}>
+      {showOutcome && <MessageRow
+        message={msg}
+        quiet={quietChat}
+        showTimeline={!!msg.turn_id && replyByTurn.get(msg.turn_id)?.message.id === msg.id
+          && !bottomTurnIds.has(msg.turn_id)}
+        onViewSourceTurn={msg.turn_id && msg.metadata.via === "mcp_chat_send_message"
+          && replyByTurn.has(msg.turn_id) && !bottomTurnIds.has(msg.turn_id)
+          ? viewSourceTurn : undefined}
+        onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
+        onReply={activeSession.archived_at == null
+          ? (handle) => chatStore.getState().insertComposerText(`@${handle}`, true) : undefined}
+        onForkPoint={activeSession.archived_at == null && !activeSession.side_chat_parent_id && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
+          ? (seq) => void chatStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
+          : undefined}
+        legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
+        consultReplies={
+          repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES
+        }
+      />}
+      {outage && <details className="mx-auto my-1 max-w-[48rem] px-4 text-xs text-ink-muted sm:px-6">
+        <summary className="cursor-pointer py-2">
+          {outage.mergeResolved ? "Merge resolved" : outage.recovered ? `Connection restored for @${msg.sender_id}` : "Connection and recovery details"}
+          {outage.attempts.size > 1 ? ` · ${outage.attempts.size} interrupted attempts` : ""}
+        </summary>
+        {outage.notices.filter(notice => !showOutcome || notice.id !== msg.id).map(notice => (
+          <MessageRow key={notice.id} message={notice} quiet={quietChat} consultReplies={NO_CONSULT_REPLIES} allowResume={!outage.mergeResolved} />
+        ))}
+      </details>}
+      {plan && msg.id === planAnchor && <ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} />}
+      {request && msg.chain_id !== plan?.id && <RequestProgressRow progress={request} onJump={jumpToMessage}
+        expanded={expandedProgress.has(msg.id)} onExpandedChange={expanded => setExpandedProgress(previous => {
+          if (previous.has(msg.id) === expanded) return previous;
+          const next = new Set(previous);
+          if (expanded) next.add(msg.id);
+          else next.delete(msg.id);
+          return next;
+        })} />}
+    </div>;
+  }
 
   return (
     <main ref={paneRef} tabIndex={-1} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
@@ -532,6 +607,8 @@ export function ChatPane() {
               <SessionBaseBanner key={`base:${activeSession.id}`} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
                 busy={Object.values(memberStatuses).some(member => !!member.turnId)} />
             </Suspense>}
+          {plan && !planAnchor && (plan.status === "running" || plan.status === "paused") &&
+            <ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} />}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}
@@ -566,53 +643,25 @@ export function ChatPane() {
                     </button>
                   </div>
                 )}
-                {virtualizer.getVirtualItems().map((vItem) => {
-                  const msg = visibleMessages[vItem.index];
-                  const outage = outages.groups.get(msg.id);
-                  const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
-                  return (
-                    <div
-                      key={msg.id}
-                      data-index={vItem.index}
-                      className={highlightedMessage === msg.id ? "rounded-sm bg-brand-soft/60" : undefined}
-                      ref={virtualizer.measureElement}
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        width: "100%",
-                        transform: `translateY(${vItem.start}px)`,
-                      }}
-                    >
-                      {showOutcome && <MessageRow
-                        message={msg}
-                        showTimeline={!!msg.turn_id && replyByTurn.get(msg.turn_id)?.message.id === msg.id
-                          && !bottomTurnIds.has(msg.turn_id)}
-                        onViewSourceTurn={msg.turn_id && msg.metadata.via === "mcp_chat_send_message"
-                          && replyByTurn.has(msg.turn_id) && !bottomTurnIds.has(msg.turn_id)
-                          ? viewSourceTurn : undefined}
-                        onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
-                        onReply={activeSession.archived_at == null
-                          ? (handle) => chatStore.getState().insertComposerText(`@${handle}`, true) : undefined}
-                        onForkPoint={activeSession.archived_at == null && !activeSession.side_chat_parent_id && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
-                          ? (seq) => void chatStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
-                          : undefined}
-                        legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
-                        consultReplies={
-                          repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES
-                        }
-                      />}
-                      {outage && <details className="mx-auto my-1 max-w-[48rem] px-4 text-xs text-ink-muted sm:px-6">
-                        <summary className="cursor-pointer py-2">
-                          {outage.mergeResolved ? "Merge resolved" : outage.recovered ? `Connection restored for @${msg.sender_id}` : "Connection and recovery details"}
-                          {outage.attempts.size > 1 ? ` · ${outage.attempts.size} interrupted attempts` : ""}
-                        </summary>
-                        {outage.notices.filter(notice => !showOutcome || notice.id !== msg.id).map(notice => (
-                          <MessageRow key={notice.id} message={notice} consultReplies={NO_CONSULT_REPLIES} allowResume={!outage.mergeResolved} />
-                        ))}
-                      </details>}
-                    </div>
-                  );
+                {virtualizer.getVirtualItems().map((item) => {
+                  const row = rows[item.index];
+                  const open = expandedQuiet.has(row.id);
+                  return <div key={row.id} data-index={item.index} ref={virtualizer.measureElement}
+                    style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start}px)` }}>
+                    {row.quiet && <div className="mx-auto max-w-[48rem] px-4 py-1 sm:px-6">
+                      <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover"
+                        onClick={() => setExpandedQuiet(previous => {
+                          const next = new Set(previous);
+                          if (next.has(row.id)) next.delete(row.id);
+                          else next.add(row.id);
+                          return next;
+                        })}>
+                        {open ? <ChevronDown aria-hidden="true" className="size-3.5" /> : <ChevronRight aria-hidden="true" className="size-3.5" />}
+                        {row.messages.length === 1 ? "1 routine update" : `${row.messages.length} routine updates`}
+                      </button>
+                    </div>}
+                    {(!row.quiet || open) && row.messages.map(renderMessage)}
+                  </div>;
                 })}
               </div>
             )}
@@ -671,6 +720,7 @@ export function ChatPane() {
                   intermediateNotes={NO_NOTES}
                   actor={handle === activeSession.orchestrator_member ? "Orchestrator" : `@${handle}`}
                   legacySkills={legacySkillsByTurn.get(turnId)}
+                  quiet={quietChat}
                   liveLabel={`${label} @${handle}`}
                 />
               ))}

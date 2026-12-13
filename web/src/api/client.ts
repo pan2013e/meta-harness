@@ -106,6 +106,8 @@ export interface ChatSnapshot {
   messages?: ChatMessage[];
   permission_rules: PermissionRule[];
   statuses: Record<string, [MemberStatus, string | null]>;
+  live_turn_chains?: Record<string, string>;
+  sketchboard_plan?: import("../types/api").SketchboardPlanRun | null;
   pending_permissions: PendingPermissionView[];
   hop_paused?: { chain_id: string; hops_used: number; max_hops: number; handoff?: [string, number] | null; pending_targets: string[] } | null;
   discovered_options?: Record<string, DiscoveredConfigOption[]>;

@@ -143,6 +143,12 @@ After a failed or stopped turn, use **Resume** on the reply to continue with the
 
 Writable agents in container-hosted local Git worktrees commit into a private Git view during a turn. Meta-Harness publishes verified changes from a successful turn to the session branch. If **Resume** reports that it cannot verify an interrupted turn, keep copies of the checkout, private Git state, and any protected files or index records named in the error. Review those commits in a separate worktree before resetting or deleting the checkout. A detached service can keep running, with any later Git changes remaining in its private view.
 
+### Following parallel work
+
+When multiple agents take part in a request, open its **Parallel work** row for assignments, observed agent states, and links to replies and recorded outcomes. Check and integration failures stay visible alongside the agents’ replies. A Sketchboard plan shows its actual task count, assignees, and dependencies in the chat.
+
+Use **Quiet** in the chat header on desktop, or in **Workspace actions** on mobile. Quiet folds adjacent routine updates in place and keeps tool steps available to expand. Questions, approvals, decisions, failures, final replies, and Stop remain accessible. The setting starts off and is saved in this browser.
+
 ### Project instructions
 
 Set **Read-only**, **Writable paths**, and **Read-only paths** in the global persona editor or a session member’s **Edit workspace access** panel. Enter one workspace-relative glob per line, such as `web/**`. Read-only paths override writable paths. A read-only persona works in the session’s integration checkout without creating an executor checkout.

@@ -27,7 +27,7 @@ export interface SessionSlice {
   workspaceLoadError: { message: string; retry: () => Promise<void> } | null;
   members: SessionMember[];
   memberOptions: Record<string, DiscoveredConfigOption[]>;
-  memberStatuses: Record<string, { status: MemberStatus; turnId: string | null }>;
+  memberStatuses: Record<string, { status: MemberStatus; turnId: string | null; chainId?: string }>;
   permissionRules: PermissionRule[];
   pendingPermissions: PendingPermissionView[];
   sessionDiff: SessionDiffReport | null;
@@ -313,7 +313,7 @@ export function createSessionSlice(
         const statusMap = Object.fromEntries(
           Object.entries(detail.statuses).map(([handle, [status, turnId]]) => [
             handle,
-            { status, turnId },
+            { status, turnId, ...(turnId && detail.live_turn_chains?.[turnId] ? { chainId: detail.live_turn_chains[turnId] } : {}) },
           ])
         );
         set({
@@ -327,6 +327,12 @@ export function createSessionSlice(
           pendingPermissions: detail.pending_permissions,
           hopPaused: detail.hop_paused ?? null,
           memberStatuses: statusMap,
+          ...(detail.sketchboard_plan && {
+            sketchboardPlanRuns: {
+              ...get().sketchboardPlanRuns,
+              [detail.session.id]: detail.sketchboard_plan,
+            },
+          }),
           sessionContext: detail.context ?? (current || reuseDetails ? get().sessionContext : null),
           ...(!reuseDetails && (cached || unverified) ? { trajectories: [], sessionDiffSummary: null } : {}),
           hasOlderMessages: earlier.length ? get().hasOlderMessages : messages.length >= 150,

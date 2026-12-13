@@ -256,6 +256,7 @@ impl SwitchEngine {
         let Some(rt) = self.get_runtime(session_id).await else {
             return;
         };
+        let chain_id = rt.active_member_chain.read().await.get(caller).cloned();
         let mut statuses = rt.member_statuses.write().await;
         let graph = rt.wait_for_graph.lock().await;
         if status == MemberStatus::Thinking && graph.has_pending_consult(caller) {
@@ -268,6 +269,6 @@ impl SwitchEngine {
             return;
         }
         *current = status;
-        self.publish_member_status(session_id, caller, status, id.clone());
+        self.publish_member_status(session_id, caller, status, id.clone(), chain_id);
     }
 }

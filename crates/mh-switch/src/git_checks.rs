@@ -124,6 +124,7 @@ impl SwitchEngine {
             command,
             report: GitCheckStatus {
                 commit_sha: commit,
+                chain_id: Some(chain_id.to_owned()),
                 command_sha256: Some(command_sha256),
                 status: GitCheckOutcome::Running,
                 summary: "Running the post-merge check.".into(),
@@ -238,6 +239,37 @@ impl SwitchEngine {
         controller.pending = None;
         controller.pending_chain_id = None;
         drop(controller);
+        let metadata = if status == GitCheckOutcome::Passed {
+            json!({
+                "kind":"post_merge_check_passed", "commit_sha":check.report.commit_sha,
+                "command_sha256":check.report.command_sha256, "last_member":check.report.last_member,
+            })
+        } else {
+            json!({
+                "kind":"post_merge_check_failed", "commit_sha":check.report.commit_sha,
+                "command_sha256":check.report.command_sha256,
+                "last_member":check.report.last_member, "command":check.command,
+                "output_excerpt":check.report.output_excerpt,
+            })
+        };
+        let notice = self.store.append_message(NewMessageParams {
+            id: None,
+            session_id: check.session_id.clone(),
+            chain_id: check.chain_id,
+            parent_msg_id: None,
+            sender_kind: SenderKind::System,
+            sender_id: "git-broker".into(),
+            recipients: Vec::new(),
+            kind: MessageKind::MergeNotice,
+            content: check.report.summary,
+            turn_id: None,
+            metadata,
+        });
+        if let Ok(message) = &notice {
+            let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+                message: message.clone(),
+            });
+        }
         if status == GitCheckOutcome::Passed {
             self.sync_idle_peers(
                 &check.session_id,
@@ -246,26 +278,8 @@ impl SwitchEngine {
                 &check.report.last_member,
             )
             .await;
-        } else {
-            let message = self.store.append_message(NewMessageParams {
-                id: None,
-                session_id: check.session_id,
-                chain_id: check.chain_id,
-                parent_msg_id: None,
-                sender_kind: SenderKind::System,
-                sender_id: "git-broker".into(),
-                recipients: Vec::new(),
-                kind: MessageKind::MergeNotice,
-                content: check.report.summary,
-                turn_id: None,
-                metadata: json!({
-                    "kind":"post_merge_check_failed", "commit_sha":check.report.commit_sha,
-                    "last_member":check.report.last_member, "command":check.command,
-                    "output_excerpt":check.report.output_excerpt,
-                }),
-            })?;
-            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
         }
+        notice?;
         Ok(())
     }
 

@@ -1,0 +1,257 @@
+import type { ChatMessage, GitCheckStatus, MemberStatus } from "../../types/api";
+
+const liveLabels: Partial<Record<MemberStatus, string>> = {
+  spawning: "Starting",
+  thinking: "Working",
+  running_tool: "Working",
+  consulting: "Consulting",
+  waiting_permission: "Waiting for approval",
+};
+
+export interface ProgressEntry {
+  id: string;
+  message: ChatMessage;
+  label: string;
+  issue?: boolean;
+}
+
+export interface RequestProgress {
+  anchor: ChatMessage;
+  agents: Map<string, string>;
+  assignments: ProgressEntry[];
+  outcomes: ProgressEntry[];
+  disagreements: { revision: string; verdicts: ProgressEntry[] }[];
+  dispatchTasks: number;
+  checkRunning: boolean;
+}
+
+type LiveMember = { status: MemberStatus; turnId: string | null; chainId?: string };
+
+function isAgent(message: ChatMessage) {
+  return message.sender_kind === "member" || message.sender_kind === "orchestrator";
+}
+
+function isPeerMessage(message: ChatMessage) {
+  return isAgent(message) && message.metadata.via === "mcp_chat_send_message" && message.recipients.length > 0;
+}
+
+function isFinalReply(message: ChatMessage) {
+  return isAgent(message) && message.kind === "text" && !isPeerMessage(message)
+    && message.metadata.turn_complete === true && message.metadata.streaming !== true;
+}
+
+function text(meta: Record<string, unknown>, key: string) {
+  const value = meta[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+function revisionLabel(revision: string | undefined) {
+  return revision ? ` · ${revision.slice(0, 12)}` : "";
+}
+
+function outcome(message: ChatMessage): ProgressEntry | undefined {
+  const { metadata: meta, sender_id: sender, id } = message;
+  if (meta.kind === "post_merge_check_failed" || meta.kind === "post_merge_check_passed") {
+    const issue = meta.kind === "post_merge_check_failed";
+    return { id, message, issue, label: `Check ${issue ? "failed" : "passed"}${revisionLabel(text(meta, "commit_sha"))}` };
+  }
+  if (message.kind === "merge_notice" && (meta.error === true || meta.git_handoff_report)) {
+    return { id, message, issue: true, label: meta.git_handoff_report ? "Interrupted Git work" : "Integration failed" };
+  }
+  if (message.kind === "merge_notice" && typeof meta.merged_sha === "string") {
+    return { id, message, label: `Changes integrated${revisionLabel(meta.merged_sha)}` };
+  }
+  if (message.kind === "dispatch_card" && meta.status === "failed") {
+    return { id, message, issue: true, label: "Dispatch failed" };
+  }
+  if (message.kind === "consult_thread" && text(meta, "consult_status")) {
+    return { id, message, issue: true, label: `Consult ${text(meta, "consult_status")?.toLowerCase()}` };
+  }
+  if (isFinalReply(message)) {
+    if (meta.cancelled === true) return { id, message, label: `@${sender} stopped` };
+    if (meta.error_reason === "merge_unresolved") return { id, message, issue: true, label: `@${sender} could not merge changes` };
+    if (meta.error === true) return { id, message, issue: true, label: meta.turn_recovery ? `@${sender} paused` : `@${sender} failed` };
+    if (message.content.trim()) return { id, message, label: `@${sender} reply` };
+  }
+}
+
+const dispatchLabels: Record<string, string> = {
+  awaiting_confirmation: "Awaiting confirmation",
+  paused: "Paused",
+  pending: "Queued",
+  dispatched: "Dispatched",
+  cancelled: "Cancelled",
+  failed: "Failed",
+};
+
+function assignmentsFor(message: ChatMessage, answeredConsults: Set<string>, group: RequestProgress) {
+  const { id, metadata: meta } = message;
+  if (message.kind === "dispatch_card" && Array.isArray(meta.dispatches)) {
+    const label = dispatchLabels[text(meta, "status") ?? ""] ?? "Assigned";
+    let previous: string | undefined;
+    const tasks: unknown[] = meta.dispatches;
+    for (const [index, task] of tasks.entries()) {
+      if (!task || typeof task !== "object" || !("target" in task) || typeof task.target !== "string") continue;
+      const handle = task.target.replace(/^@+/, "");
+      const brief = "task_brief" in task && typeof task.task_brief === "string" ? task.task_brief : "";
+      const title = brief.trim().replace(/\s+/g, " ").slice(0, 110);
+      const sequential = "mode" in task && task.mode === "sequential";
+      const after = sequential && previous ? ` · After ${previous}` : "";
+      if (sequential) previous = `@${handle}${title ? ` (${title})` : ""}`;
+      group.dispatchTasks++;
+      if (!group.agents.has(handle) || label === "Awaiting confirmation") group.agents.set(handle, label);
+      group.assignments.push({ id: `${id}:${index}`, message, label: `@${handle} · ${title ? `${title} · ` : ""}${label}${after}` });
+    }
+  } else if (message.kind === "consult_thread" && meta.consult_role === "question") {
+    const target = text(meta, "target") ?? message.recipients[0];
+    if (!target) return;
+    const status = answeredConsults.has(id) ? "Answered" : text(meta, "consult_status") ?? "Requested";
+    if (!group.agents.has(target)) group.agents.set(target, `Consult ${status.toLowerCase()}`);
+    group.assignments.push({ id, message, label: `@${message.sender_id} consults @${target} · ${status}` });
+  } else if (isPeerMessage(message)) {
+    for (const handle of message.recipients) {
+      if (!group.agents.has(handle)) group.agents.set(handle, "Handoff posted");
+    }
+    group.assignments.push({ id, message, label: `@${message.sender_id} hands off to ${message.recipients.map(handle => `@${handle}`).join(", ")}` });
+  } else if (typeof meta.turn_recovery === "object" && meta.turn_recovery !== null && "recipient" in meta.turn_recovery
+      && typeof meta.turn_recovery.recipient === "string") {
+    const recipient = meta.turn_recovery.recipient;
+    if (!group.agents.has(recipient)) group.agents.set(recipient, "Handoff recipient");
+    group.assignments.push({ id, message, label: `@${message.sender_id} hands off to @${recipient}` });
+  }
+}
+
+/** Build the read-only chat projection. A handle alone never identifies a live turn. */
+export function requestProgress(
+  messages: ChatMessage[],
+  liveMembers: Record<string, LiveMember>,
+  check?: GitCheckStatus | null,
+  visible?: ReadonlySet<string>,
+): Map<string, RequestProgress> {
+  const aliases = new Map<string, string>();
+  const byId = new Map(messages.map(message => [message.id, message]));
+  const answeredConsults = new Set<string>();
+  for (const message of messages) {
+    if (message.kind === "consult_thread" && message.metadata.consult_role === "answer" && message.parent_msg_id) {
+      answeredConsults.add(message.parent_msg_id);
+    }
+    const parent = message.parent_msg_id ? byId.get(message.parent_msg_id) : undefined;
+    const source = text(message.metadata, "resume_chain_id") ?? (message.metadata.resumed_turn_id && parent ? parent.chain_id : undefined);
+    if (typeof source === "string" && source && source !== message.chain_id) aliases.set(message.chain_id, source);
+  }
+  function origin(chain: string) {
+    const visited = new Set<string>();
+    while (!visited.has(chain)) {
+      visited.add(chain);
+      const parent = aliases.get(chain);
+      if (!parent) break;
+      chain = parent;
+    }
+    return chain;
+  }
+
+  const groups = new Map<string, RequestProgress>();
+  const turnChains = new Map<string, string>();
+  const reviews = new Map<RequestProgress, Map<string, Map<string, ProgressEntry>>>();
+  for (const message of messages) {
+    if (!message.chain_id || message.metadata.forked_history === true) continue;
+    const chain = origin(message.chain_id);
+    if (message.turn_id) turnChains.set(message.turn_id, chain);
+    let group = groups.get(chain);
+    if (!group) {
+      group = { anchor: message, agents: new Map(), assignments: [], outcomes: [], disagreements: [], dispatchTasks: 0, checkRunning: false };
+      groups.set(chain, group);
+    } else if ((!visible || visible.has(message.id)) &&
+        (visible && !visible.has(group.anchor.id) || message.sender_kind === "user" && group.anchor.sender_kind !== "user")) {
+      group.anchor = message;
+    }
+    if (message.sender_kind === "user") {
+      for (const handle of message.recipients) if (!group.agents.has(handle)) group.agents.set(handle, "Assigned");
+    } else if (isAgent(message)) {
+      if (!group.agents.has(message.sender_id)) group.agents.set(message.sender_id, "Participated");
+      if (isFinalReply(message)) group.agents.set(message.sender_id, message.metadata.cancelled === true ? "Stopped"
+        : message.metadata.turn_recovery ? "Paused" : message.metadata.error === true ? "Failed" : "Replied");
+      if (message.kind === "user_question" && message.metadata.question_state === "pending") {
+        group.agents.set(message.sender_id, "Waiting for answer");
+      }
+    }
+    assignmentsFor(message, answeredConsults, group);
+    const recorded = outcome(message);
+    if (recorded) group.outcomes.push(recorded);
+
+    const verdict = message.metadata.review_verdict;
+    if (isFinalReply(message) && message.metadata.error !== true && message.metadata.cancelled !== true
+        && typeof verdict === "object" && verdict !== null && "revision" in verdict && typeof verdict.revision === "string"
+        && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(verdict.revision)
+        && "verdict" in verdict && (verdict.verdict === "approve" || verdict.verdict === "request_changes")) {
+      const byRevision = reviews.get(group) ?? new Map();
+      const reviewers = byRevision.get(verdict.revision) ?? new Map();
+      reviewers.set(message.sender_id, { id: message.id, message, issue: verdict.verdict === "request_changes",
+        label: `@${message.sender_id} ${verdict.verdict === "approve" ? "approved" : "requested changes"}` });
+      byRevision.set(verdict.revision, reviewers);
+      reviews.set(group, byRevision);
+    }
+  }
+  for (const [handle, member] of Object.entries(liveMembers)) {
+    const label = liveLabels[member.status];
+    if (!label || !member.turnId) continue;
+    const chain = member.chainId ? origin(member.chainId) : turnChains.get(member.turnId);
+    const agents = chain ? groups.get(chain)?.agents : undefined;
+    if (agents && agents.get(handle) !== "Waiting for answer") agents.set(handle, label);
+  }
+  if (check?.chain_id && check.status === "running") {
+    const group = groups.get(origin(check.chain_id));
+    if (group) group.checkRunning = true;
+  }
+  const result = new Map<string, RequestProgress>();
+  for (const group of groups.values()) {
+    if (group.agents.size < 2 || (visible && !visible.has(group.anchor.id))) continue;
+    for (const [revision, reviewers] of reviews.get(group) ?? []) {
+      const verdicts = [...reviewers.values()];
+      if (verdicts.some(entry => entry.issue) && verdicts.some(entry => !entry.issue)) {
+        group.disagreements.push({ revision, verdicts });
+      }
+    }
+    group.outcomes.sort((left, right) => Number(!!right.issue) - Number(!!left.issue) || left.message.seq - right.message.seq);
+    result.set(group.anchor.id, group);
+  }
+  return result;
+}
+
+function routine(message: ChatMessage) {
+  const meta = message.metadata;
+  if (message.sender_kind === "user" || meta.warning || meta.error || meta.cancelled
+      || meta.error_reason || meta.resumed_turn_id || meta.turn_recovery || meta.review_verdict || meta.decision) return false;
+  if (message.kind === "consult_thread") return !meta.consult_status && meta.consult_role === "question";
+  if (message.kind === "activity_pill") return true;
+  if (meta.kind === "post_merge_check_passed") return true;
+  return isPeerMessage(message) && meta.turn_complete !== true;
+}
+
+export interface ChatDisplayRow {
+  id: string;
+  messages: ChatMessage[];
+  quiet: boolean;
+}
+
+export function chatDisplayRows(
+  messages: ChatMessage[],
+  quiet: boolean,
+  keepVisible: (message: ChatMessage) => boolean,
+) {
+  const rows: ChatDisplayRow[] = [];
+  const anchorByMessage = new Map<string, string>();
+  for (const message of messages) {
+    const folded = quiet && routine(message) && !keepVisible(message);
+    const previous = rows.at(-1);
+    if (folded && previous?.quiet && previous.messages.length < 12
+        && previous.messages[0].chain_id === message.chain_id) {
+      previous.messages.push(message);
+      anchorByMessage.set(message.id, previous.id);
+    } else {
+      rows.push({ id: message.id, messages: [message], quiet: folded });
+      anchorByMessage.set(message.id, message.id);
+    }
+  }
+  return { rows, anchorByMessage };
+}

@@ -452,6 +452,9 @@ Use the shared action buttons, status badges, and confirmation dialogs. Text use
 
 `GET /api/inbox` indexes live questions and permission requests, durable dispatch confirmations, and paused routing chains by chat. It reports unavailable project folders separately and includes active chats, failed checks, and recent recovery links. `PATCH /api/inbox/{session}/{request}` verifies the request is still open before updating its workspace read or snooze state. Decisions use the existing chat endpoints. Fetching the Inbox does not start a turn.
 
+Chat progress groups messages and observed live turns by their request chain. Resumes retain their source request. Post-merge notices record the chain, revision, outcome, and command hash when available. Structured review replies can supply `review_verdict` metadata with a full Git revision and a verdict of `approve` or `request_changes`. The chat flags conflicting verdicts from different reviewers on the same revision and links to each reply. Quiet is a browser display preference and leaves the transcript sent to agents intact.
+
+
 `GET /api/inbox?details=true` also checks open integration worktrees for review readiness. `GET /api/inbox/{session}/recap` returns bounded evidence after the persisted read position. `PUT /api/inbox/{session}/seen` advances that position without moving past an unfinished streamed reply. Upgrades seed the position at the latest existing message. `PUT /api/inbox/{session}/review` verifies the expected base and integration commits, a clean settled checkout, and current check evidence when configured. The review receipt stores the exact revision. Explicitly applying that revision as a patch also clears its ordinary Inbox review item. Scheduled run approvals remain separate.
 
 #### Native session import

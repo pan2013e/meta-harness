@@ -117,6 +117,8 @@ test("runs an editable workflow with a separate reviewer and a revision-bound ch
 });
 
 test("requested changes pause the check and Fix starts a distinct review attempt", async ({ page, request, workspace, hasTouch }) => {
+  // Allow both workflow attempts their polling window as well as fixture setup.
+  test.setTimeout(90_000);
   await openWorkspace(page, workspace, hasTouch);
   await expect(await request.post(`/api/sessions/${workspace.sessionId}/workflow`, {
     data: {

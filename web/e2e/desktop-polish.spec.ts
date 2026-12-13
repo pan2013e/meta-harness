@@ -82,7 +82,7 @@ test("places the persona action and shows the current hop limit", async ({ page,
   await settings.getByRole("button", { name: "Personas", exact: true }).click();
   const personas = settings.getByRole("region", { name: "Personas" });
   await expect(personas.getByRole("heading", { name: "No personas yet" })).toBeVisible();
-  await expect(personas.locator("header").getByRole("button", { name: "New persona" })).toHaveCount(0);
+  await expect(personas.locator("header").getByRole("button", { name: "New persona" })).toBeVisible();
   await personas.getByRole("button", { name: "New persona" }).click();
   await personas.getByRole("textbox", { name: "Handle" }).fill("reviewer");
   await personas.getByRole("textbox", { name: "Display name" }).fill("Reviewer");

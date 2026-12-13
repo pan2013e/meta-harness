@@ -120,7 +120,7 @@ test("previews a recurring job and saves it from the easy editor", async ({ page
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
   await page.getByRole("button", { name: "Jobs", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Scheduled jobs", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New job" }).click();
   const editor = page.getByRole("dialog", { name: "New scheduled job" });
   await editor.getByRole("textbox", { name: "What should happen?" }).fill("Review fixture dependencies");

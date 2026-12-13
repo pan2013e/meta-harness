@@ -175,7 +175,7 @@ export function HarnessMaintenance({ adapterId, profile, signedIn, hasSavedProfi
           </div>
         )}
         {signedIn && offersSignOut && (
-          <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" loading={working === "sign_out" || (running && operation.kind === "sign_out")}
+          <Button variant="secondary" size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" loading={working === "sign_out" || (running && operation.kind === "sign_out")}
             disabled={working !== null || running} onClick={() => void signOut()}>Sign out</Button>
         )}
         {!imageManaged && hasSavedProfile && (

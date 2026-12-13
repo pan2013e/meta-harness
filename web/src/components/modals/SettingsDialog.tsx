@@ -69,7 +69,7 @@ function HarnessConversationLink({ adapter, onOpen }: { adapter: string; onOpen:
     }).catch(() => undefined);
     return () => request.abort();
   }, [adapter]);
-  return <Button size="sm" variant="ghost" onClick={onOpen}>Conversations{count !== undefined && (" · " + count)}</Button>;
+  return <Button size="sm" variant="ghost" className="-ml-2" onClick={onOpen}>Conversations{count !== undefined && (" · " + count)}</Button>;
 }
 
 const HarnessConversations = lazy(() => import("./HarnessConversations").then(module => ({ default: module.HarnessConversations })));
@@ -416,7 +416,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             onSelect={(id) => { setShowLicenses(false); setSection(id); setMobileDetail(true); }} />
 
           <div ref={page} className={`settings-detail ${mobileDetail ? "flex" : "hidden sm:flex"} flex-1 min-w-0 min-h-0 flex-col ${section === "packages" ? "overflow-hidden" : "overflow-y-auto"} bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
-            {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
+            {section === "skills" ?
               <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 shrink-0 border-b border-line pb-3 ${
                 section === "session" && activeSession ? "" : "hidden sm:block"
               }`}>
@@ -427,6 +427,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               </div>
               {section === "session" && activeSession && <p className="mt-0.5 truncate text-xs text-ink-muted">{activeSession.title}</p>}
             </header>}
+            {section === "personas" && <GlobalPersonas />}
             {section === "experimental" && <ExperimentalSettings />}
             {section === "notifications" && <NotificationSettings />}
             {remote && section === "authentication" && <AuthenticationSettings />}
@@ -1224,7 +1225,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 )}
                 {appHopDefault !== undefined && <section className="settings-card space-y-3">
                   <h3 className="settings-heading">Defaults for new chats</h3>
-                  <SettingRow label="Default agent hop limit" htmlFor="default-session-hops"
+                  <SettingRow label="Default agent hop limit" htmlFor="default-session-hops" stacked="mobile"
                     description="Applies when you start a chat or reset its hop limit.">
                     <NumberStepper id="default-session-hops" label="Default agent hop limit" value={appHopDefault}
                       min={Math.min(2, appHopDefault)} max={Math.max(32, appHopDefault)}

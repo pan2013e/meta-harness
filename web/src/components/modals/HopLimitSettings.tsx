@@ -18,13 +18,14 @@ export function HopLimitSettings({ id, value, appDefault, onChange }: {
   const finite = unlimited ? lastFinite : value;
   return <div className="divide-y divide-line">
     <div className="space-y-2 py-2">
-      <SettingRow label="Agent hop limit" htmlFor={id} description="Pause for confirmation after this many agent handoffs.">
+      <SettingRow label="Agent hop limit" htmlFor={id} stacked="mobile" description="Pause for confirmation after this many agent handoffs.">
         <NumberStepper id={id} label="Agent hop limit" unit="hops" value={finite} min={Math.min(2, finite)}
           max={Math.max(32, finite)} disabled={unlimited} onChange={onChange} />
       </SettingRow>
-      <Button size="sm" variant="ghost" disabled={value === appDefault} onClick={() => onChange(undefined)}>
-        Use app default ({isUnlimitedHops(appDefault) ? "unlimited" : appDefault})
-      </Button>
+      {value === appDefault ? <p className="text-xs text-ink-muted">App default</p> :
+        <Button size="sm" variant="ghost" onClick={() => onChange(undefined)}>
+          Use app default ({isUnlimitedHops(appDefault) ? "unlimited" : appDefault})
+        </Button>}
     </div>
     <div className="py-2">
       <SettingRow label="Unlimited hops" htmlFor={`${id}-unlimited`}

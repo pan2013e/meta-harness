@@ -35,7 +35,6 @@ export function GlobalPersonas() {
   })));
   const [editor, setEditor] = useState<{ persona: GlobalPersona; creating: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
-  const headingId = useId();
   const harnessId = useId();
   const adapterIds = Object.keys(adapters);
 
@@ -89,18 +88,18 @@ export function GlobalPersonas() {
   };
 
   return (
-    <section aria-labelledby={headingId} className="space-y-4 text-sm">
-      <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-1"><h2 id={headingId} className="hidden text-base font-semibold leading-tight text-ink sm:block">
-            Personas
-          </h2>
-          <HelpBubble topic="Global personas">
-            New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
-          </HelpBubble></div>
+    <section aria-label="Personas" className="space-y-6 text-sm">
+      <header className="settings-card flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-1">
+            <h3 className="settings-heading">Global personas</h3>
+            <HelpBubble topic="Global personas">
+              New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
+            </HelpBubble>
+          </div>
+          <p className="text-xs text-ink-muted">Reuse a harness, model and instructions across chats.</p>
         </div>
-        {globalPersonas.length > 0 && <Button icon={Plus}
-          disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>}
+        <Button variant="primary" icon={Plus} disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>
       </header>
       {editor && (
         <form className="settings-card space-y-3"
@@ -194,8 +193,7 @@ export function GlobalPersonas() {
           </article>
         );
       })}
-      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No personas yet" hint="Create a persona to reuse its settings across chats."
-        action={<Button variant="primary" icon={Plus} disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>} />}
+      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No personas yet" hint="Create a persona to reuse its settings across chats." />}
     </section>
   );
 }

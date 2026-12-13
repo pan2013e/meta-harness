@@ -27,7 +27,7 @@ export interface SessionSlice {
   workspaceLoadError: { message: string; retry: () => Promise<void> } | null;
   members: SessionMember[];
   memberOptions: Record<string, DiscoveredConfigOption[]>;
-  memberStatuses: Record<string, { status: MemberStatus; turnId: string | null }>;
+  memberStatuses: Record<string, { status: MemberStatus; turnId: string | null; chainId?: string }>;
   permissionRules: PermissionRule[];
   pendingPermissions: PendingPermissionView[];
   sessionDiff: SessionDiffReport | null;
@@ -204,7 +204,6 @@ export function createSessionSlice(
       tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, pendingDraftSessions, questionDrafts,
       sessionActivity: Object.fromEntries(Object.entries(state.sessionActivity).filter(([id]) => !removed.has(id))),
-      seenMessageSeq: Object.fromEntries(Object.entries(state.seenMessageSeq).filter(([id]) => !removed.has(id))),
       ...(state.splitWorkspaceTabId && !tabs.some((tab) => tab.id === state.splitWorkspaceTabId) ? { splitWorkspaceTabId: null } : {}),
       ...(lostTab && { activeTabId: null }) });
     if (lostTab) {
@@ -314,12 +313,11 @@ export function createSessionSlice(
         const statusMap = Object.fromEntries(
           Object.entries(detail.statuses).map(([handle, [status, turnId]]) => [
             handle,
-            { status, turnId },
+            { status, turnId, ...(turnId && detail.live_turn_chains?.[turnId] ? { chainId: detail.live_turn_chains[turnId] } : {}) },
           ])
         );
         set({
           activeSession: detail.session,
-          seenMessageSeq: { ...get().seenMessageSeq, [sessionId]: Math.max(get().seenMessageSeq[sessionId] ?? 0, latest?.seq ?? 0) },
           sessionLoading: null,
           workspaceLoadError: null,
           questionDrafts: discardResolvedQuestionDrafts(get().questionDrafts, messages),
@@ -329,6 +327,12 @@ export function createSessionSlice(
           pendingPermissions: detail.pending_permissions,
           hopPaused: detail.hop_paused ?? null,
           memberStatuses: statusMap,
+          ...(detail.sketchboard_plan && {
+            sketchboardPlanRuns: {
+              ...get().sketchboardPlanRuns,
+              [detail.session.id]: detail.sketchboard_plan,
+            },
+          }),
           sessionContext: detail.context ?? (current || reuseDetails ? get().sessionContext : null),
           ...(!reuseDetails && (cached || unverified) ? { trajectories: [], sessionDiffSummary: null } : {}),
           hasOlderMessages: earlier.length ? get().hasOlderMessages : messages.length >= 150,
@@ -569,9 +573,10 @@ export function createSessionSlice(
             saveComposerModelOverrides(created.id, modelOverrides);
             return { composerDrafts: {
               ...composerDrafts,
-              [welcomeKey]: { ...followUp, settings: undefined, text: transferText ? "" : followUp.text, modelOverrides: {} },
+              [welcomeKey]: { ...followUp, settings: undefined, taskMode: undefined, text: transferText ? "" : followUp.text, modelOverrides: {} },
               [created.id]: {
                 ...destination,
+                taskMode: destination.taskMode ?? followUp.taskMode,
                 text: transferText ? [destination.text, followUp.text].filter(Boolean).join("\n") : destination.text,
                 modelOverrides,
               },

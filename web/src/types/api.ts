@@ -34,6 +34,7 @@ export type MemberStatus =
   | "running_tool"
   | "consulting"
   | "waiting_permission"
+  | "waiting_background"
   | "error";
 
 export type SenderKind = "user" | "member" | "orchestrator" | "system";
@@ -122,6 +123,7 @@ export interface CreateSessionRequest {
 }
 
 export interface PatchSessionRequest {
+  auto_handoff_on_rate_limit?: boolean;
   title?: string | null;
   orchestrator_member?: string | null;
   confirm_before_dispatch?: boolean | null;
@@ -146,6 +148,7 @@ export interface Session {
   isolation_mode: IsolationMode;
   orchestrator_member: string | null;
   confirm_before_dispatch: boolean;
+  auto_handoff_on_rate_limit?: boolean;
   max_hops: number;
   permission_policy: PermissionPolicy;
   working_summary: string;
@@ -164,6 +167,7 @@ export interface Session {
 }
 
 export interface GitCheckStatus {
+  chain_id?: string;
   commit_sha: string;
   status: "running" | "passed" | "failed";
   summary: string;
@@ -334,7 +338,7 @@ export interface HarnessCliVersion {
 }
 
 export interface HarnessOperation {
-  kind: "sign_in" | "upgrade" | "upgrade_wrapper";
+  kind: "sign_in" | "sign_out" | "upgrade" | "upgrade_wrapper";
   status: "running" | "completed" | "failed";
   output: string;
   accepts_input: boolean;
@@ -429,13 +433,17 @@ export interface ModelSelection {
   effort: string | null;
 }
 
+export type TaskMode = "build" | "ask" | "review" | "plan";
+
 export interface MessageOptions {
+  task_mode?: TaskMode;
   attachments?: Array<ChatImageInput & { filename: string }>;
   client_message_id?: string;
   model?: string | null;
   effort?: string | null;
   recipient_overrides?: Record<string, ModelSelection>;
   images?: ChatImageInput[];
+  onUploadProgress?: (percent: number) => void;
 }
 
 export interface ChatImageInput {
@@ -529,6 +537,8 @@ export interface AdapterProbeStatus {
   installed: boolean;
   resolved_command: string | null;
   auth_detected: boolean;
+  profile_signed_in?: boolean;
+  profile_email?: string;
   auth_required?: boolean;
   auth_hint: string;
   strengths: string[];
@@ -629,6 +639,15 @@ export interface FileDiff {
   unified_diff: string;
 }
 
+export interface ReviewRevision { base: string; head: string }
+
+export interface SessionReview {
+  state: "working" | "checking" | "unverified" | "failed" | "ready" | "reviewed" | "applied";
+  revision: ReviewRevision | null;
+  check_configured: boolean;
+  changed_since_review: boolean;
+}
+
 export interface SessionDiffReport extends SessionDiffSummary {
   files?: ChangedFile[];
   base_branch: string;
@@ -636,6 +655,7 @@ export interface SessionDiffReport extends SessionDiffSummary {
   project_checkout: { branch: string | null; head_sha: string | null; blocked_reason: string | null } | null;
   unified_diff: string;
   truncated: boolean;
+  review?: SessionReview | null;
 }
 
 export interface FsEntry {
@@ -653,6 +673,7 @@ export interface SessionActivity {
   pending_question_count: number;
   hop_paused: boolean;
   latest_msg_seq: number;
+  seen_msg_seq?: number;
 }
 
 export type WsEvent =
@@ -691,6 +712,7 @@ export type WsEvent =
     }
   | {
       type: "member.status_changed";
+      chain_id?: string;
       session_id: string;
       handle: string;
       status: MemberStatus;
@@ -1074,6 +1096,34 @@ export interface ScheduledJobRun {
 }
 
 export type JobPushEvent = "needs_review" | "needs_approval" | "failed" | "skipped";
+
+export interface ChatPushPreferences {
+  blockers: boolean;
+  failures: boolean;
+  reviews: boolean;
+  replies: boolean;
+  quiet_hours: { start: number; end: number; time_zone: string } | null;
+}
+
+export type JobPushNotice = {
+  kind: JobPushEvent;
+  job_id: string;
+  project_id: string;
+  session_id: string | null;
+  permission_request_id: string | null;
+};
+
+export interface PushNoticeTarget {
+  kind: "blocker" | "ready" | "reply" | JobPushEvent;
+  session_id: string | null;
+  project_id: string | null;
+  parent_id?: string | null;
+  title?: string;
+  message: { id: string; seq: number } | null;
+  request_id?: string | null;
+  diff?: boolean;
+  snoozable?: boolean;
+}
 export interface SketchboardPlanPreview {
   board_id: string;
   revision: number;
@@ -1087,7 +1137,7 @@ export type SketchboardPlanSelection =
   | { kind: "cards"; card_ids: string[] };
 
 export type SketchboardPlanControl =
-  | { action: "cancel" | "resume" }
+  | { action: "cancel" | "resume" | "fix" }
   | { action: "retry"; card_id: string; assignee?: string }
   | { action: "skip"; card_id: string };
 
@@ -1110,4 +1160,90 @@ export interface SketchboardPlanRun {
   status: "running" | "paused" | "cancelled" | "completed";
   budget: number;
   tasks: SketchboardPlanTask[];
+  workflow?: WorkflowSnapshot;
+}
+
+export type TurnRecoveryState = "paused" | "waiting" | "confirm" | "expired" | "handing_off" | "handed_off" | "resumed" | "stopped";
+
+export interface TurnRecovery {
+  state: TurnRecoveryState;
+  adapter: string;
+  sign_in: boolean;
+  reset_at: number | null;
+  expires_at: number | null;
+  remaining_steps: string[];
+  evidence: string[];
+  revision: string | null;
+  recipient: string | null;
+  automatic_transfer?: boolean;
+  outcome: string | null;
+}
+
+export interface TurnRecoveryCandidate {
+  target: string;
+  adapter: string;
+  quota: number;
+  preview: string;
+  revision: string;
+  read_only: boolean;
+  task_scope: AccessScope;
+  inherited_scope: AccessScope[];
+  member_scope: AccessScope;
+  context: string;
+}
+
+export type TurnRecoveryAction =
+  | { action: "wait"; resume_when_available: boolean; hours?: number }
+  | { action: "hand_off"; target: string; preview: string }
+  | { action: "resume" | "stop" };
+
+
+export interface TaskGuidance {
+  id: string;
+  revision: number;
+  scope: "chat" | "project";
+  topic: string;
+  text: string;
+  required: boolean;
+}
+
+export type WorkflowTemplate = "implement_review_test" | "investigate_explain";
+export type WorkflowRole = "implement" | "review" | "test" | "investigate" | "explain";
+export interface WorkflowStep {
+  role: WorkflowRole;
+  instruction: string;
+  assignee: string | null;
+  optional: boolean;
+}
+export interface StartWorkflow {
+  template: WorkflowTemplate;
+  task: string;
+  steps: WorkflowStep[];
+  check_command: string | null;
+}
+export interface WorkflowSnapshot extends StartWorkflow {
+  reviewers_shared_quota: boolean;
+  reviewed_head: string | null;
+  checked_head: string | null;
+  requested_fixes: string | null;
+}
+export interface WorkflowPromotion {
+  id: string;
+  head: string | null;
+  issues: string[];
+}
+
+export interface SavedVersion {
+  sha: string;
+  subject: string;
+  committed_at: number;
+  name: string | null;
+  task: string | null;
+  can_undo: boolean;
+  current: boolean;
+}
+
+export interface UndoVersionPreview {
+  expected_head: string;
+  unified_diff: string;
 }

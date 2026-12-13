@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
+  ChevronRight,
   FolderGit2,
   FolderOpen,
   GitBranch,
@@ -20,7 +21,13 @@ import { Composer, type ComposerPreset } from "./Composer";
 import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
 import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
+import { connectionNotices } from "./connectionNotices";
+import { SessionRecap } from "./SessionRecap";
+import { chatDisplayRows, requestProgress } from "./requestProgress";
+import { isUnlimitedHops } from "../../hopLimit";
 
+const RequestProgressRow = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.RequestProgressRow })));
+const ChatPlanProgress = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.ChatPlanProgress })));
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
 const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
 
@@ -33,6 +40,7 @@ const LIVE_ACTIVITY_LABELS: Partial<Record<MemberStatus, string>> = {
   running_tool: "Working",
   consulting: "Consulting ·",
   waiting_permission: "Waiting for approval ·",
+  waiting_background: "Waiting for background work ·",
 };
 
 const PROJECT_PROMPTS = [
@@ -93,14 +101,17 @@ function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pendi
     <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col items-end gap-1 px-4 py-2 sm:px-6">
       <div className="max-h-36 max-w-[90%] overflow-auto rounded-lg border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
         {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
-        {message.imageCount > 0 && (
-          <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "image" : "images"}</p>
+        {message.attachmentCount > 0 && (
+          <p className="text-xs text-ink-muted">{message.attachmentCount} {message.attachmentCount === 1 ? "attachment" : "attachments"}</p>
         )}
       </div>
       <p role="status" className="flex items-center gap-1.5 text-xs text-ink-muted">
         <Loader2 aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin" />
-        {message.preparing ? "Preparing workspace…" : "Sending…"}
+        {message.preparing ? "Preparing workspace…" : message.attachmentCount > 0 && message.uploadProgress !== 100 ? "Uploading attachments…" : "Sending…"}
       </p>
+      {!message.preparing && message.attachmentCount > 0 && message.uploadProgress !== 100 && (
+        <progress className="w-32 accent-brand" aria-label="Attachment upload" max={100} value={message.uploadProgress} />
+      )}
     </div>
   );
 }
@@ -155,6 +166,16 @@ export function ChatPane() {
     memberStatuses: state.memberStatuses,
   })));
   const messageJump = useChatStore((state) => state.messageJump);
+  const quietChat = useAppStore((state) => state.quietChat);
+  const plan = useChatStore((state) => state.activeSession ? state.sketchboardPlanRuns[state.activeSession.id] : undefined);
+  const [expandedProgress, setExpandedProgress] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedQuiet, setExpandedQuiet] = useState<ReadonlySet<string>>(() => new Set());
+  const jumpToMessage = useCallback((message: ChatMessage) => {
+    chatStore.setState({ messageJump: { sessionId: message.session_id, messageId: message.id, seq: message.seq } });
+  }, [chatStore]);
+  const recapMembers = useChatStore((state) => state.members);
+  const pendingReply = messages.find(message => message.metadata.streaming === true);
+  const recapThrough = pendingReply ? pendingReply.seq - 1 : messages.at(-1)?.seq ?? 0;
   const attemptedHistory = useRef<{ jump: typeof messageJump; before?: number }>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null);
@@ -201,14 +222,16 @@ export function ChatPane() {
 
   const [linkedPermissionId] = useState(() => new URLSearchParams(window.location.search).get("job_permission"));
   const linkedPermission = pendingPermissions.find(permission => permission.request_id === linkedPermissionId);
+  const outages = useMemo(() => connectionNotices(messages), [messages]);
   const { visibleMessages, repliesByParent, legacySkillsByTurn, replyByTurn, turnsWithQuestion } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
     const legacySkills = new Map<string, string[]>();
     const pendingIds = new Set(pendingPermissions.map((prompt) => prompt.request_id));
-    const repliesWithTurn = new Map<string, { message: ChatMessage; index: number }>();
+    const repliesWithTurn = new Map<string, { message: ChatMessage }>();
     const questions = new Set<string>();
     const visible: ChatMessage[] = [];
     for (const m of messages) {
+      if (outages.anchorByMessage.has(m.id)) continue;
       if (m.kind === "permission_card" && (m.metadata.request_id === linkedPermission?.request_id ||
           !pendingIds.has(String(m.metadata.request_id)))) continue;
       if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
@@ -218,7 +241,7 @@ export function ChatPane() {
       if (m.turn_id && m.kind === "user_question") questions.add(m.turn_id);
       if (m.kind === "text" && m.turn_id && m.metadata.via !== "mcp_chat_send_message") {
         if (m.metadata.streaming === true && !m.content.trim()) continue;
-        repliesWithTurn.set(m.turn_id, { message: m, index: visible.length });
+        repliesWithTurn.set(m.turn_id, { message: m });
       }
       if (m.kind === "activity_pill" && typeof m.metadata.skill_id === "string") {
         if (m.turn_id) {
@@ -237,21 +260,30 @@ export function ChatPane() {
       }
     }
     return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, replyByTurn: repliesWithTurn, turnsWithQuestion: questions };
-  }, [messages, pendingPermissions, linkedPermission?.request_id]);
+  }, [messages, pendingPermissions, linkedPermission?.request_id, outages]);
 
   const liveTurns = Object.entries(memberStatuses).flatMap(([handle, { status, turnId }]) => {
     const label = LIVE_ACTIVITY_LABELS[status];
     const message = turnId ? replyByTurn.get(turnId)?.message : undefined;
     const attached = message?.metadata.streaming === true || message?.metadata.turn_complete === true;
-    return label && turnId && !attached && !turnsWithQuestion.has(turnId)
+    return label && turnId && (!attached || status === "waiting_background") && !turnsWithQuestion.has(turnId)
       ? [{ handle, status, turnId, label }]
       : [];
   });
   const bottomTurnIds = new Set(liveTurns.map(({ turnId }) => turnId));
 
+  const progress = useMemo(() => requestProgress(messages, memberStatuses, activeSession?.last_check_status,
+    new Set(visibleMessages.map(message => message.id))),
+    [messages, memberStatuses, activeSession?.last_check_status, visibleMessages]);
+  const planAnchor = plan ? visibleMessages.find(message => message.chain_id === plan.id)?.id : undefined;
+  const { rows, anchorByMessage } = useMemo(() => chatDisplayRows(visibleMessages, quietChat,
+    message => progress.has(message.id) || outages.groups.has(message.id) || message.id === planAnchor
+      || (message.kind === "consult_thread" && !repliesByParent.get(message.id)?.length)),
+    [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent]);
+
   const virtualizer = useVirtualizer({
-    count: visibleMessages.length,
-    getItemKey: (index) => visibleMessages[index].id,
+    count: rows.length,
+    getItemKey: (index) => rows[index].id,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 118,
     paddingStart: hasOlderMessages ? 42 : 0,
@@ -273,11 +305,21 @@ export function ChatPane() {
       }
       return () => observer.disconnect();
     }
-    const match = visibleMessages.findIndex((message) => message.id === messageJump.messageId ||
-      repliesByParent.get(message.id)?.some(({ id }) => id === messageJump.messageId));
+    const target = messages.find(message => message.id === messageJump.messageId);
+    const consultParent = target?.kind === "consult_thread" ? target.parent_msg_id : undefined;
+    const messageId = outages.anchorByMessage.get(messageJump.messageId) ?? consultParent ?? messageJump.messageId;
+    const anchor = anchorByMessage.get(messageId);
+    const match = rows.findIndex(row => row.id === anchor);
     if (match >= 0) {
-      setHighlightedMessage(visibleMessages[match].id);
-      requestAnimationFrame(() => virtualizer.scrollToIndex(match, { align: "center" }));
+      const row = rows[match];
+      if (row.quiet) setExpandedQuiet(previous => new Set([...previous, row.id]));
+      if (consultParent) chatStore.getState().setTurnStepsExpanded(`consult:${consultParent}`, true);
+      setHighlightedMessage(messageId);
+      requestAnimationFrame(() => {
+        virtualizer.scrollToIndex(match, { align: "center" });
+        requestAnimationFrame(() => paneRef.current?.querySelector(`[data-chat-message="${CSS.escape(messageId)}"]`)
+          ?.scrollIntoView({ block: "nearest" }));
+      });
       chatStore.setState({ messageJump: null });
       if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
     } else if (hasOlderMessages && !loadingOlderMessages && !sessionLoading &&
@@ -295,15 +337,15 @@ export function ChatPane() {
       if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
     }
   }, [activeSession, chatStore, hasOlderMessages, jumpVisibility, loadOlderMessages, loadingOlderMessages, messageJump,
-      messages, repliesByParent, sessionLoading, virtualizer, visibleMessages]);
+      messages, outages, sessionLoading, virtualizer, rows, anchorByMessage]);
 
   const viewSourceTurn = useCallback((turnId: string) => {
     const reply = replyByTurn.get(turnId);
     if (reply) {
       chatStore.getState().setTurnStepsExpanded(turnId, true);
-      virtualizer.scrollToIndex(reply.index, { align: "center" });
+      jumpToMessage(reply.message);
     }
-  }, [replyByTurn, virtualizer]);
+  }, [replyByTurn, chatStore, jumpToMessage]);
 
   useEffect(() => {
     virtualizer.scrollToEnd();
@@ -340,6 +382,53 @@ export function ChatPane() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
+
+  function renderMessage(msg: ChatMessage) {
+    if (!activeSession) return null;
+    const outage = outages.groups.get(msg.id);
+    const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
+    const request = progress.get(msg.id);
+    return <div key={msg.id} data-chat-message={msg.id}
+      className={highlightedMessage === msg.id ? "rounded-sm bg-brand-soft/60" : undefined}>
+      {showOutcome && <MessageRow
+        message={msg}
+        quiet={quietChat}
+        showTimeline={!!msg.turn_id && replyByTurn.get(msg.turn_id)?.message.id === msg.id
+          && !bottomTurnIds.has(msg.turn_id)}
+        onViewSourceTurn={msg.turn_id && msg.metadata.via === "mcp_chat_send_message"
+          && replyByTurn.has(msg.turn_id) && !bottomTurnIds.has(msg.turn_id)
+          ? viewSourceTurn : undefined}
+        onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
+        onReply={activeSession.archived_at == null
+          ? (handle) => chatStore.getState().insertComposerText(`@${handle}`, true) : undefined}
+        onForkPoint={activeSession.archived_at == null && !activeSession.side_chat_parent_id && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
+          ? (seq) => void chatStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
+          : undefined}
+        legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
+        consultReplies={
+          repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES
+        }
+      />}
+      {outage && <details className="mx-auto my-1 max-w-[48rem] px-4 text-xs text-ink-muted sm:px-6">
+        <summary className="cursor-pointer py-2">
+          {outage.mergeResolved ? "Merge resolved" : outage.recovered ? `Connection restored for @${msg.sender_id}` : "Connection and recovery details"}
+          {outage.attempts.size > 1 ? ` · ${outage.attempts.size} interrupted attempts` : ""}
+        </summary>
+        {outage.notices.filter(notice => !showOutcome || notice.id !== msg.id).map(notice => (
+          <MessageRow key={notice.id} message={notice} quiet={quietChat} consultReplies={NO_CONSULT_REPLIES} allowResume={!outage.mergeResolved} />
+        ))}
+      </details>}
+      {plan && msg.id === planAnchor && <Suspense fallback={null}><ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} /></Suspense>}
+      {request && msg.chain_id !== plan?.id && <Suspense fallback={null}><RequestProgressRow progress={request} onJump={jumpToMessage}
+        expanded={expandedProgress.has(msg.id)} onExpandedChange={expanded => setExpandedProgress(previous => {
+          if (previous.has(msg.id) === expanded) return previous;
+          const next = new Set(previous);
+          if (expanded) next.add(msg.id);
+          else next.delete(msg.id);
+          return next;
+        })} /></Suspense>}
+    </div>;
+  }
 
   return (
     <main ref={paneRef} tabIndex={-1} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
@@ -508,6 +597,9 @@ export function ChatPane() {
           ) : sessionLoading && (
             <p role="status" className="shrink-0 px-4 py-1 text-center text-xs text-ink-muted">Refreshing chat…</p>
           )}
+          <SessionRecap key={`recap:${activeSession.id}`} session={activeSession} members={recapMembers}
+            through={recapThrough} canMark={!awayFromTail && !sessionLoading && !messageJump}
+            pane={paneRef} onJump={(id, seq) => chatStore.setState({ messageJump: { sessionId: activeSession.id, messageId: id, seq } })} />
           {searchOpen && <Suspense fallback={null}><ChatSearch key={activeSession.id} sessionId={activeSession.id}
             onClose={() => { setSearchOpen(false); setHighlightedMessage(null); }}
             onSelect={(result) => chatStore.setState({ messageJump: {
@@ -515,9 +607,11 @@ export function ChatPane() {
             } })} /></Suspense>}
           {activeSession.project_id && activeSession.base_branch && !activeSession.archived_at &&
             !activeSession.side_chat_parent_id && <Suspense fallback={null}>
-              <SessionBaseBanner key={activeSession.id} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
+              <SessionBaseBanner key={`base:${activeSession.id}`} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
                 busy={Object.values(memberStatuses).some(member => !!member.turnId)} />
             </Suspense>}
+          {plan && !planAnchor && (plan.status === "running" || plan.status === "paused") &&
+            <Suspense fallback={null}><ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} /></Suspense>}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}
@@ -552,42 +646,25 @@ export function ChatPane() {
                     </button>
                   </div>
                 )}
-                {virtualizer.getVirtualItems().map((vItem) => {
-                  const msg = visibleMessages[vItem.index];
-                  return (
-                    <div
-                      key={msg.id}
-                      data-index={vItem.index}
-                      className={highlightedMessage === msg.id ? "rounded-sm bg-brand-soft/60" : undefined}
-                      ref={virtualizer.measureElement}
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        width: "100%",
-                        transform: `translateY(${vItem.start}px)`,
-                      }}
-                    >
-                      <MessageRow
-                        message={msg}
-                        showTimeline={!!msg.turn_id && replyByTurn.get(msg.turn_id)?.message.id === msg.id
-                          && !bottomTurnIds.has(msg.turn_id)}
-                        onViewSourceTurn={msg.turn_id && msg.metadata.via === "mcp_chat_send_message"
-                          && replyByTurn.has(msg.turn_id) && !bottomTurnIds.has(msg.turn_id)
-                          ? viewSourceTurn : undefined}
-                        onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
-                        onReply={activeSession.archived_at == null
-                          ? (handle) => chatStore.getState().insertComposerText(`@${handle}`, true) : undefined}
-                        onForkPoint={activeSession.archived_at == null && !activeSession.side_chat_parent_id && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
-                          ? (seq) => void chatStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
-                          : undefined}
-                        legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
-                        consultReplies={
-                          repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES
-                        }
-                      />
-                    </div>
-                  );
+                {virtualizer.getVirtualItems().map((item) => {
+                  const row = rows[item.index];
+                  const open = expandedQuiet.has(row.id);
+                  return <div key={row.id} data-index={item.index} ref={virtualizer.measureElement}
+                    style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start}px)` }}>
+                    {row.quiet && <div className="mx-auto max-w-[48rem] px-4 py-1 sm:px-6">
+                      <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover"
+                        onClick={() => setExpandedQuiet(previous => {
+                          const next = new Set(previous);
+                          if (next.has(row.id)) next.delete(row.id);
+                          else next.add(row.id);
+                          return next;
+                        })}>
+                        {open ? <ChevronDown aria-hidden="true" className="size-3.5" /> : <ChevronRight aria-hidden="true" className="size-3.5" />}
+                        {`${row.messages.length} routine updates`}
+                      </button>
+                    </div>}
+                    {(!row.quiet || open) && row.messages.map(renderMessage)}
+                  </div>;
                 })}
               </div>
             )}
@@ -616,7 +693,7 @@ export function ChatPane() {
                 </span>
                 <div className="flex gap-2">
                   <Button variant="primary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>
-                    Continue (+{activeSession?.max_hops ?? 6} hops)
+                    {isUnlimitedHops(activeSession?.max_hops) ? "Continue without limit" : `Continue (+${activeSession?.max_hops ?? 12} hops)`}
                   </Button>
                   <Button size="sm" onClick={() => void stopAll()}>Stop</Button>
                 </div>
@@ -646,6 +723,7 @@ export function ChatPane() {
                   intermediateNotes={NO_NOTES}
                   actor={handle === activeSession.orchestrator_member ? "Orchestrator" : `@${handle}`}
                   legacySkills={legacySkillsByTurn.get(turnId)}
+                  quiet={quietChat}
                   liveLabel={`${label} @${handle}`}
                 />
               ))}

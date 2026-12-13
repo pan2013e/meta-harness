@@ -377,27 +377,33 @@ pub(crate) async fn create_session_workspace(
     let mut cleanup_adapter = None;
     let history = if let Some(source) = imported {
         let native_id = &source.transcript.session.native_id;
-        let fork = state
-            .switch
-            .fork_native_conversation(
-                &params,
-                &root_path,
-                &source.adapter_id,
-                source.adapter.clone(),
-                native_id,
-            )
-            .await;
-        let source_reference =
-            mh_acp::store_profile_session(source.adapter.profile_dir.as_deref(), native_id);
-        let fork_reference = match fork {
-            Ok(reference) => {
-                cleanup_adapter = Some(source.adapter);
-                Some(reference)
+        let (source_reference, fork_reference) = match source.adapter {
+            Some(adapter) => {
+                let source_reference =
+                    mh_acp::store_profile_session(adapter.profile_dir.as_deref(), native_id);
+                let fork = state
+                    .switch
+                    .fork_native_conversation(
+                        &params,
+                        &root_path,
+                        &source.adapter_id,
+                        adapter.clone(),
+                        native_id,
+                    )
+                    .await;
+                let fork_reference = match fork {
+                    Ok(reference) => {
+                        cleanup_adapter = Some(adapter);
+                        Some(reference)
+                    }
+                    Err(error) => {
+                        tracing::debug!(adapter = %source.adapter_id, %error, "Native import will use fresh context");
+                        None
+                    }
+                };
+                (source_reference, fork_reference)
             }
-            Err(error) => {
-                tracing::debug!(adapter = %source.adapter_id, %error, "Native import will use fresh context");
-                None
-            }
+            None => (format!("mh-upload:{native_id}"), None),
         };
         Some(mh_store::native_import::ImportHistory {
             adapter_id: source.adapter_id,
@@ -462,6 +468,7 @@ pub struct PatchSessionRequest {
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub orchestrator_member: Option<Option<String>>,
     pub confirm_before_dispatch: Option<bool>,
+    pub auto_handoff_on_rate_limit: Option<bool>,
     pub max_hops: Option<u32>,
     pub permission_policy: Option<PermissionPolicy>,
     pub archived: Option<bool>,
@@ -670,6 +677,7 @@ pub async fn patch_session(
             title: body.title,
             orchestrator_member: body.orchestrator_member,
             confirm_before_dispatch: body.confirm_before_dispatch,
+            auto_handoff_on_rate_limit: body.auto_handoff_on_rate_limit,
             max_hops: body.max_hops,
             permission_policy: body.permission_policy,
             working_summary: None,
@@ -685,6 +693,18 @@ pub async fn patch_session(
         state.switch.supervisor.reopen_session(&session_id).await;
     }
     let sess = patched.map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    if matches!(
+        (existing.permission_policy, sess.permission_policy),
+        (
+            PermissionPolicy::FullAccess,
+            PermissionPolicy::ApproveForMe | PermissionPolicy::RequireApproval
+        ) | (
+            PermissionPolicy::ApproveForMe,
+            PermissionPolicy::RequireApproval
+        )
+    ) {
+        state.switch.cancel_all_in_session(&session_id).await;
+    }
     recovery_warnings.extend(match archived_at_patch {
         Some(Some(_)) => {
             sync_harness_conversations(&state, &session_id, HarnessConversationAction::Archive)

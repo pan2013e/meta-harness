@@ -178,6 +178,7 @@ impl Store {
     ) -> Result<ChatMessage, StoreError> {
         let id = msg
             .id
+            .take()
             .unwrap_or_else(|| format!("msg_{}", uuid::Uuid::new_v4().simple()));
         let recipients_json = serde_json::to_string(&msg.recipients)?;
         if !images.is_empty() {
@@ -211,28 +212,8 @@ impl Store {
             }
         }
         let created_at = now_millis();
-        tx.execute(
-            "INSERT INTO messages (
-                id, session_id, chain_id, parent_msg_id, sender_kind,
-                sender_id, recipients_json, kind, content, turn_id,
-                metadata_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                id,
-                msg.session_id,
-                msg.chain_id,
-                msg.parent_msg_id,
-                msg.sender_kind.as_str(),
-                msg.sender_id,
-                recipients_json,
-                msg.kind.as_str(),
-                msg.content,
-                msg.turn_id,
-                metadata_json,
-                created_at,
-            ],
-        )?;
-        let seq = tx.last_insert_rowid();
+        let seq =
+            insert_message_record(&tx, &id, &msg, &recipients_json, &metadata_json, created_at)?;
         for (index, image) in images.iter().enumerate() {
             tx.execute("INSERT INTO message_images (message_id, image_index, mime_type, bytes) VALUES (?1, ?2, ?3, ?4)",
                 params![id, index, image.mime_type, image.bytes])?;
@@ -777,7 +758,38 @@ fn map_image_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatImage> {
     })
 }
 
-fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
+pub(crate) fn insert_message_record(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    msg: &NewMessageParams,
+    recipients_json: &str,
+    metadata_json: &str,
+    created_at: i64,
+) -> Result<i64, StoreError> {
+    tx.execute(
+        "INSERT INTO messages (
+            id, session_id, chain_id, parent_msg_id, sender_kind, sender_id, recipients_json,
+            kind, content, turn_id, metadata_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            id,
+            msg.session_id,
+            msg.chain_id,
+            msg.parent_msg_id,
+            msg.sender_kind.as_str(),
+            msg.sender_id,
+            recipients_json,
+            msg.kind.as_str(),
+            msg.content,
+            msg.turn_id,
+            metadata_json,
+            created_at
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+pub(crate) fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
     let recipients_str: String = row.get(7)?;
     let metadata_str: String = row.get(11)?;
     let recipients: Vec<String> = serde_json::from_str(&recipients_str).unwrap_or_default();

@@ -1,9 +1,11 @@
 pub mod auth;
+mod chat_push;
 pub mod diagnostics;
 mod git_status;
 pub mod github;
 mod harness_config;
 pub mod harness_jobs;
+mod inbox;
 mod job_push;
 pub mod mcp_bridge;
 mod native_import;
@@ -18,6 +20,10 @@ pub mod release;
 pub mod routes;
 mod scheduled_job_runner;
 mod scheduled_jobs;
+mod session_versions;
+mod task_guidance;
+mod turn_recovery;
+mod workflows;
 pub use scheduled_job_runner::start_scheduler as start_scheduled_jobs;
 mod service_latency;
 mod settings;
@@ -35,7 +41,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 mod harness_conversations;
 mod memory_suggestions;
@@ -61,6 +67,7 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let inbox_reviews = inbox::review_cache::ReviewCache::default();
     let runtime_engine = Arc::downgrade(&state.switch);
     let workspace_engine = Arc::downgrade(&state.switch);
     let workspace_terminals = Arc::downgrade(&state.terminals);
@@ -76,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         runtime.spawn(ws::publish_session_activity(
             Arc::downgrade(&state.switch),
             state.switch.events_tx.subscribe(),
+            inbox_reviews.clone(),
         ));
         runtime.spawn(async move {
             let interval = std::time::Duration::from_secs(5 * 60);
@@ -131,6 +139,22 @@ pub fn build_router(state: AppState) -> Router {
             "/api/import/sessions/{adapter}/{native_id}/preview",
             get(native_import::preview),
         )
+        .route("/api/inbox", get(inbox::list))
+        .route("/api/inbox/{session}/recap", get(inbox::recap))
+        .route("/api/inbox/{session}/seen", put(inbox::seen))
+        .route(
+            "/api/inbox/{session}/review",
+            put(inbox::review::mark_reviewed),
+        )
+        .route("/api/inbox/{session}/dismiss", post(inbox::dismiss))
+        .route("/api/inbox/{session}/summarize", post(inbox::summarize))
+        .route("/api/inbox/{session}/{request}", patch(inbox::mark))
+        .route(
+            "/api/import/sessions/upload",
+            post(native_import::import_upload).layer(axum::extract::DefaultBodyLimit::max(
+                mh_acp::native_import::MAX_TRANSCRIPT_BYTES,
+            )),
+        )
         .route(
             "/api/sessions/{id}/diff/file",
             get(routes::get_file_diff_handler),
@@ -182,7 +206,14 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(job_push::remove),
         )
         .route("/api/job-push/snooze", post(job_push::snooze))
+        .route("/api/job-push/open", post(job_push::open_notice))
         .route("/api/job-push/test", post(job_push::test_push))
+        .route("/api/chat-push/settings", patch(chat_push::settings))
+        .route("/api/chat-push/notices/{notice}", get(chat_push::open))
+        .route(
+            "/api/chat-push/notices/{notice}/snooze",
+            post(chat_push::snooze),
+        )
         .route(
             "/api/auth/session",
             post(create_auth_session).layer(DefaultBodyLimit::max(8192)),
@@ -493,6 +524,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/compact",
             post(routes::compact_session_handler),
         )
+        .route("/api/sessions/{id}/versions", get(session_versions::list))
+        .route(
+            "/api/sessions/{id}/versions/{sha}/name",
+            put(session_versions::name),
+        )
+        .route(
+            "/api/sessions/{id}/versions/{sha}/copy",
+            post(session_versions::copy),
+        )
+        .route(
+            "/api/sessions/{id}/versions/{sha}/undo",
+            get(session_versions::preview).post(session_versions::undo),
+        )
         .route("/api/sessions/{id}/fork", post(routes::fork_session))
         .route(
             "/api/sessions/{id}/side-chats",
@@ -593,6 +637,26 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::resume_turn),
         )
         .route(
+            "/api/sessions/{session_id}/workflow",
+            get(workflows::options).post(workflows::start),
+        )
+        .route(
+            "/api/sessions/{session_id}/workflow-promotion",
+            get(workflows::promotion_status),
+        )
+        .route(
+            "/api/sessions/{session_id}/task-guidance",
+            get(task_guidance::list).post(task_guidance::save),
+        )
+        .route(
+            "/api/sessions/{session_id}/task-guidance/{id}/{revision}",
+            delete(task_guidance::remove),
+        )
+        .route(
+            "/api/sessions/{session_id}/turn-recovery/{message_id}",
+            get(turn_recovery::preview).post(turn_recovery::decide),
+        )
+        .route(
             "/api/sessions/{id}/chains/{chain_id}/continue",
             post(routes::continue_chain),
         )
@@ -668,6 +732,7 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             auth::listener_scope,
         ))
+        .layer(axum::Extension(inbox_reviews))
         .with_state(state)
         .layer(middleware::from_fn(auth::browser_response_headers))
 }

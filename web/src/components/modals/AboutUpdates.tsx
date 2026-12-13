@@ -58,15 +58,13 @@ export function AboutUpdates({ container = false }: { container?: boolean }) {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy !== null} onClick={() => void check()}
-          className="inline-flex items-center gap-2 rounded-md border border-line px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50">
-          <RefreshCw className={`h-3.5 w-3.5 ${busy === "checking" ? "animate-spin" : ""}`} />
+        <Button size="sm" icon={RefreshCw} loading={busy === "checking"}
+          disabled={busy !== null} onClick={() => void check()}>
           {busy === "checking" ? "Checking…" : container ? "Check for image update" : "Check for updates"}
-        </button>
+        </Button>
         {desktop && available && (
-          <Button variant="plain" type="button" disabled={busy !== null} onClick={() => void install(available)}
-            className="inline-flex items-center gap-2 rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-on-brand hover:bg-brand-hover disabled:opacity-50">
-            <ArrowDownToLine className="h-3.5 w-3.5" />
+          <Button variant="primary" size="sm" icon={ArrowDownToLine} loading={busy === "updating"}
+            disabled={busy !== null} onClick={() => void install(available)}>
             {busy === "updating" ? "Downloading and verifying…" : "Update and quit"}
           </Button>
         )}
@@ -75,7 +73,7 @@ export function AboutUpdates({ container = false }: { container?: boolean }) {
         {available && <p>Image {available} is available. Run this command in the deployment directory on the Docker host:</p>}
         {available && <code className="block select-all break-all">node scripts/update-container.mjs {available}</code>}
         <a href="https://github.com/pan2013e/meta-harness/blob/main/docs/REMOTE.md#update-a-deployment"
-          target="_blank" rel="noreferrer" className="text-brand-ink underline">Update the container image</a>
+          target="_blank" rel="noreferrer" className="text-brand-ink underline">Container update guide</a>
       </div>}
       {available && !container && !desktop && <p className="text-xs text-ink-muted">Run <code className="select-all">meta-harness update</code> on the machine hosting this app.</p>}
       {available && desktop && <p className="text-xs text-ink-muted">Meta-Harness will close before opening the installer.</p>}

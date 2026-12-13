@@ -75,7 +75,10 @@ impl SwitchEngine {
                 .into_iter()
                 .map(|target| {
                     let mut spec = DispatchTaskSpec {
-                        access: Default::default(),
+                        access: mh_core::AccessScopeSpec {
+                            read_only: turn.task_read_only,
+                            ..Default::default()
+                        },
                         model: None,
                         effort: None,
                         target,

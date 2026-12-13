@@ -25,6 +25,18 @@ impl UserQuestions {
     }
 }
 
+impl crate::router::SessionRuntime {
+    pub async fn pending_question_ids(&self) -> HashSet<String> {
+        self.user_questions
+            .lock()
+            .await
+            .pending
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
 struct PendingQuestion {
     turn_id: String,
     question: Question,

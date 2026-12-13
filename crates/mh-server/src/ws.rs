@@ -72,6 +72,11 @@ async fn handle_socket(
                     if !should_forward(&ev, active_session.as_deref(), &subscribed_turns) {
                         continue;
                     }
+                    if let WsEvent::ActivityNotification { session_id, id, kind: mh_core::ActivityNotificationKind::ApprovalRequired, .. } = &ev
+                        && state.switch.store.inbox_request_is_snoozed(session_id, id, chrono::Utc::now().timestamp_millis()).unwrap_or(false)
+                    {
+                        continue;
+                    }
                     if let Ok(txt) = serde_json::to_string(&ev)
                         && socket.send(Message::Text(txt.into())).await.is_err() {
                             break;
@@ -141,6 +146,7 @@ fn trajectory_subscriptions(
 pub(crate) async fn publish_session_activity(
     engine: std::sync::Weak<mh_switch::SwitchEngine>,
     mut events: tokio::sync::broadcast::Receiver<WsEvent>,
+    inbox_reviews: crate::inbox::review_cache::ReviewCache,
 ) {
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
     loop {
@@ -150,10 +156,14 @@ pub(crate) async fn publish_session_activity(
             Err(RecvError::Closed) => return,
         };
         let mut sessions = HashSet::new();
+        invalidate_review(&inbox_reviews, &first);
         sessions.extend(activity_session(&first).map(str::to_owned));
         for _ in 0..127 {
             match events.try_recv() {
-                Ok(event) => sessions.extend(activity_session(&event).map(str::to_owned)),
+                Ok(event) => {
+                    invalidate_review(&inbox_reviews, &event);
+                    sessions.extend(activity_session(&event).map(str::to_owned));
+                }
                 Err(TryRecvError::Lagged(_)) => continue,
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
@@ -168,12 +178,26 @@ pub(crate) async fn publish_session_activity(
     }
 }
 
+fn invalidate_review(cache: &crate::inbox::review_cache::ReviewCache, event: &WsEvent) {
+    match event {
+        WsEvent::GitBranchUpdated { session_id, .. }
+        | WsEvent::GitCheckUpdated { session_id, .. }
+        | WsEvent::SessionDeleted { session_id, .. } => cache.invalidate(session_id),
+        WsEvent::SessionUpdated { session } => cache.invalidate(&session.id),
+        WsEvent::ProjectsChanged => cache.invalidate_all(),
+        _ => {}
+    }
+}
+
 fn activity_session(event: &WsEvent) -> Option<&str> {
     match event {
+        WsEvent::SessionUpdated { session } => Some(&session.id),
         WsEvent::ChatMessageCreated { message } | WsEvent::ChatMessageCompleted { message } => {
             Some(&message.session_id)
         }
         WsEvent::MemberStatusChanged { session_id, .. }
+        | WsEvent::GitBranchUpdated { session_id, .. }
+        | WsEvent::GitCheckUpdated { session_id, .. }
         | WsEvent::PermissionResolved { session_id, .. }
         | WsEvent::SwitchHopLimitPaused { session_id, .. }
         | WsEvent::SwitchDispatchDecided { session_id, .. } => Some(session_id),
@@ -324,6 +348,7 @@ mod tests {
                 pending_question_count: 0,
                 hop_paused: false,
                 latest_msg_seq: 5,
+                seen_msg_seq: None,
             },
         };
         let subscriptions = HashSet::new();

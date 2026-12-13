@@ -203,6 +203,7 @@ export function FolderPickerModal({
       ? onClone(repository.trim(), destination, signal, githubSelection)
       : onClone(repository.trim(), destination, signal), (error) => {
       setCloneError(error instanceof Error ? error.message : String(error));
+      reportInAppError(error);
     });
   };
 

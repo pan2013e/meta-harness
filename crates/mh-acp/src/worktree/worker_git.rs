@@ -362,6 +362,15 @@ impl WorkerGitStage {
         Err(git_error("No retained Git stage matches this turn."))
     }
 
+    /// A replacement worker cannot continue from an unrecovered private stage.
+    pub async fn verified_empty_for_handoff(&self) -> bool {
+        let root = self.root.clone();
+        matches!(
+            tokio::task::spawn_blocking(move || retained::stage_is_empty(&root, None)).await,
+            Ok(Ok(true))
+        )
+    }
+
     pub async fn seal(&self) -> Result<SealedWorkerGit, AcpError> {
         self.seal_snapshot(false).await
     }
@@ -1080,6 +1089,30 @@ fn remove_stage_dir(path: &Path) -> io::Result<()> {
             io::ErrorKind::PermissionDenied,
             "Git staging directory changed.",
         ));
+    }
+    remove_dir_all_settled(path)
+}
+
+/// Windows can briefly keep handles open in a directory after a Git child
+/// exits (sharing violations, delete-pending entries). Retry for a short time
+/// there; other platforms remove once.
+fn remove_dir_all_settled(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut delay = std::time::Duration::from_millis(25);
+        for _ in 0..6 {
+            match std::fs::remove_dir_all(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                    // An earlier attempt may have finished the removal.
+                    if !path.exists() {
+                        return Ok(());
+                    }
+                }
+                result => return result,
+            }
+        }
     }
     std::fs::remove_dir_all(path)
 }

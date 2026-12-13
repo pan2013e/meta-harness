@@ -206,8 +206,8 @@ pub(crate) async fn spawn(
     }
 
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
+    crate::platform::add_command_args(cmd.as_std_mut(), &args);
+    cmd.current_dir(cwd)
         .stdin(if interactive {
             Stdio::piped()
         } else {

@@ -19,6 +19,7 @@ doc = false
 [dependencies]
 webpush = "=0.1.0"
 chrono.workspace = true
+chrono-tz = { version = "0.10", features = ["serde"] }
 base64 = "0.22"
 mh-core = { workspace = true }
 mh-store = { workspace = true }

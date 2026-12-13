@@ -187,7 +187,8 @@ test("keeps the header and composer usable after resizing back to portrait", asy
   await page.getByRole("button", { name: /permission policy/ }).click();
   await expect(page.getByText("Approval mode", { exact: true })).toBeVisible();
   await page.mouse.click(12, 100);
-  await page.getByRole("button", { name: /Context usage for/ }).click();
+  await page.getByRole("button", { name: "More composer actions" }).click();
+  await page.getByRole("menuitem", { name: /Context usage for/ }).click();
   await expect(page.getByText(/Context usage · @/)).toBeVisible();
   await page.setViewportSize(size);
 });
@@ -197,7 +198,15 @@ test("switches orchestrator from the workspace header", async ({ page, workspace
   const header = page.getByRole("banner");
   const actions = header.getByRole("button", { name: "Workspace actions" });
   if (await actions.isVisible()) await actions.click();
-  await header.getByRole("button", { name: "Orchestrator @codex", exact: true }).click();
+  const picker = header.getByRole("button", { name: "Orchestrator @codex", exact: true });
+  const menu = page.getByRole("menu", { name: "Choose orchestrator" });
+  const toggle = () => hasTouch ? picker.tap() : picker.click();
+  await toggle();
+  await expect(menu).toBeVisible();
+  await toggle();
+  await expect(menu).toBeHidden();
+  await expect(picker).toHaveAttribute("aria-expanded", "false");
+  await toggle();
   await page.getByRole("menuitem", { name: "@claude", exact: true }).click();
   await expect(header.getByRole("button", { name: "Orchestrator @claude", exact: true })).toBeVisible();
 });

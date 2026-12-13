@@ -90,7 +90,7 @@ pub async fn checkpoint(
         drop(_merge);
         drop(_leases);
         if integration && let Some(branch) = session.integration_branch.as_deref() {
-            engine.after_integration_commit(&session, &message.chain_id, &path, branch, commit.clone(), member).await;
+            engine.after_integration_commit(&session, &message.chain_id, &path, branch, commit.clone(), Some(current.head()), member).await;
         }
         let saved = engine.store.append_message(NewMessageParams {
             id: None,

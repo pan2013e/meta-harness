@@ -1,7 +1,7 @@
 import { useEffect, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-export function ModalDialog({ label, describedBy, initialFocus, className, onClose, onKeyDown, children, presentation = "centered" }: {
+export function ModalDialog({ label, describedBy, initialFocus, className, onClose, onKeyDown, children, dismissible = true, presentation = "centered" }: {
   label: string;
   describedBy?: string;
   initialFocus?: RefObject<HTMLElement | null>;
@@ -9,6 +9,7 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
   onClose: () => void;
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
+  dismissible?: boolean;
   presentation?: "centered" | "ios-sheet" | "mobile-sheet" | "mobile-full-height" | "responsive-panel";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -31,11 +32,14 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
       data-presentation={presentation}
       className={`mh-modal rounded-2xl p-0 text-ink ${className}`}
       onKeyDown={onKeyDown}
-      onCancel={(event) => event.stopPropagation()}
+      onCancel={(event) => {
+        event.stopPropagation();
+        if (!dismissible) event.preventDefault();
+      }}
       onClose={(event) => { event.stopPropagation(); onClose(); }}
       onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}
       onClick={(event) => {
-        if (pressedBackdrop.current && event.target === event.currentTarget) dialog.current?.close();
+        if (dismissible && pressedBackdrop.current && event.target === event.currentTarget) dialog.current?.close();
         pressedBackdrop.current = false;
       }}
     >

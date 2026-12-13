@@ -18,6 +18,7 @@ pub struct SwitchToolScope {
     pub has_project_memory: bool,
     pub is_side_chat: bool,
     pub can_publish_pr: bool,
+    pub task_read_only: bool,
 }
 
 const NO_PROJECT_MEMORY: &str = "Project memory is available only in project sessions.";
@@ -45,6 +46,20 @@ impl SwitchToolScope {
             )
         {
             return Some("Side chats have read-only tools.");
+        }
+        if self.task_read_only
+            && (matches!(
+                tool,
+                "session_update_from_base"
+                    | "git_publish_pr"
+                    | "memory_record_fact"
+                    | "memory_curate_job"
+            ) || matches!(
+                tool,
+                "job_create" | "job_update" | "job_delete" | "job_run_now" | "job_cancel_run"
+            ))
+        {
+            return Some("The owner selected a read-only task mode.");
         }
         if crate::job_actions::TOOLS.contains(&tool) && !self.has_project_memory {
             return Some("Scheduled jobs require a project session.");
@@ -475,6 +490,14 @@ pub async fn execute_mcp_tool(
     } else {
         None
     };
+    if let Some(turn) = &active_turn
+        && !matches!(
+            tool_name,
+            "attachment_read" | "skill_list" | "skill_read" | "whiteboard_read"
+        )
+    {
+        turn.activity.mark_uncertain_effects();
+    }
     let _paused = active_turn
         .as_ref()
         .filter(|_| matches!(tool_name, "peer_consult" | "user_ask_question"))

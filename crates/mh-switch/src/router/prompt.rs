@@ -43,6 +43,8 @@ pub(super) fn prompt_cache_ttl(config: &AppConfig, adapter_id: &str) -> u64 {
     })
 }
 
+/// Output an agent produces after its prompt returns has no turn to attach to.
+pub(super) const TURN_COMPLETION: &str = "Finish background commands and subagents before your final reply. Once the turn closes, later output is not recorded and chat tools are unavailable.\n";
 pub(super) const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
 const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with each turn as the current session context. Use chat_send_message to hand off work to a peer.";
 
@@ -147,7 +149,9 @@ impl SwitchEngine {
                 Vec::new(),
             ));
         }
-        if let Some(parent) = &session.side_chat_parent_id {
+        if session.side_chat_parent_id.is_some() && session.side_chat_anchor_seq.is_none() {
+            buf.push_str("This read-only side chat summarizes the supplied excerpts. Use only the evidence in the request. Do not inspect files, run commands or ask other agents.\n");
+        } else if let Some(parent) = &session.side_chat_parent_id {
             buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
             buf.push_str(&mh_acp::read_only_command_hint());
             buf.push('\n');
@@ -201,6 +205,7 @@ impl SwitchEngine {
             TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
         ) {
             buf.push_str(INTERACTIVE_QUESTIONS);
+            buf.push_str(TURN_COMPLETION);
             if session.side_chat_parent_id.is_none() && session.project_id.is_some() {
                 buf.push_str("Use job_create for delayed follow-ups in a Git project. Harness timers, background sleeps, and harness cron tasks can stop when an idle ACP process hibernates. A one-off job with target kind 'self' and a schedule such as 'in 20 minutes' wakes you in this chat.\n");
             }

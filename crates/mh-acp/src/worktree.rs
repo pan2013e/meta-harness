@@ -2,6 +2,7 @@ mod base_update;
 mod build_outputs;
 mod integration;
 mod push;
+pub mod versions;
 pub use base_update::{
     BaseUpdateStatus, apply_base_update, base_update_status, clean_base_update_member,
 };
@@ -65,6 +66,7 @@ pub enum MergeOutcome {
     NoChanges,
     Clean {
         merged_sha: String,
+        previous_head: String,
         diff_stat: DiffStat,
         touched_files: Vec<String>,
     },
@@ -1342,6 +1344,7 @@ pub async fn merge_published_member(
             compute_numstat_between(integration_wt, &before_merge, &merged_sha).await;
         return Ok(MergeOutcome::Clean {
             merged_sha,
+            previous_head: before_merge,
             diff_stat,
             touched_files,
         });
@@ -1850,8 +1853,8 @@ pub async fn reset_worktree_to_sha(wt_path: &Path, sha: &str) -> Result<(), AcpE
 
 pub(crate) mod review;
 pub use review::{
-    ChangedFile, FileDiff, SessionDiffSummary, get_file_diff, get_session_diff,
-    get_session_diff_summary,
+    ChangedFile, FileDiff, SessionDiffSummary, get_committed_file_diff, get_committed_session_diff,
+    get_file_diff, get_session_diff, get_session_diff_summary,
 };
 
 pub(crate) fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
@@ -2247,7 +2250,7 @@ async fn update_checkout(
         &[
             "update-ref",
             "-m",
-            "Meta-Harness session promotion",
+            "Meta-Harness checkout update",
             "--stdin",
         ],
     )
@@ -2667,6 +2670,11 @@ pub async fn remove_session_git_refs(
         if let Err(error) = git_change(project_root, &["branch", "-D", "--", branch]).await {
             failures.push(format!("{branch}: {error}"));
         }
+    }
+    if !crate::ssh_worktrees::is_remote(project_root)
+        && let Err(error) = versions::drop_retained_revisions(project_root, session_id).await
+    {
+        failures.push(error.to_string());
     }
     if failures.is_empty() {
         Ok(())

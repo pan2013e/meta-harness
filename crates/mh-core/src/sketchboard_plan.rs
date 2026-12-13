@@ -90,6 +90,8 @@ pub struct PlanRun {
     pub group_id: Option<String>,
     pub status: PlanRunStatus,
     pub budget: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<crate::task::WorkflowSnapshot>,
     pub tasks: Vec<PlanTask>,
 }
 
@@ -106,6 +108,7 @@ impl PlanRun {
             group_id: preview.group_id,
             status: PlanRunStatus::Running,
             budget: preview.hop_budget,
+            workflow: None,
             tasks: preview
                 .tasks
                 .into_iter()

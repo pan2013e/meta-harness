@@ -43,6 +43,8 @@
   --radius-lg: var(--corner-card);
   --radius-xl: var(--corner-menu);
   --radius-2xl: var(--corner-dialog);
+  --radius-control: var(--corner-control);
+  --radius-card: var(--corner-card);
   --radius-message: var(--corner-message);
   --radius-code: var(--corner-code);
   --radius-menu: var(--corner-menu);
@@ -293,15 +295,15 @@ samp,
   }
 
   .settings-card {
-    @apply rounded-lg border border-line bg-elevated/50 p-3.5;
+    @apply rounded-card border border-line bg-elevated/50 p-3 sm:p-4;
   }
 
   .settings-inset {
-    @apply min-w-0 space-y-3 rounded-lg border border-line bg-inset/50 p-3;
+    @apply min-w-0 space-y-3 rounded-card border border-line bg-inset/50 p-3;
   }
 
   .settings-heading {
-    @apply text-base font-semibold tracking-tight text-ink;
+    @apply text-base font-semibold leading-tight text-ink;
   }
 
   .settings-group-label {
@@ -309,7 +311,7 @@ samp,
   }
 
   .settings-button {
-    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-line bg-elevated px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-line-strong hover:bg-hover hover:text-ink disabled:opacity-45;
+    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-control border border-line bg-elevated px-2.5 text-sm font-medium text-ink transition-colors hover:border-line-strong hover:bg-hover disabled:opacity-45;
   }
 
   .mh-btn-primary {
@@ -495,7 +497,12 @@ details[open] > summary .details-chevron {
   .composer-field [contenteditable], .composer-field .mention-editor { min-height: 36px; }
   .composer-field .mention-editor { max-height: min(180px, max(36px, calc(var(--workspace-height, 100dvh) * .35))); }
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
-  .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; }
+  .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; min-width: 0; }
+  .composer-toolbar[data-running="true"] { flex-wrap: wrap; }
+  .composer-mode > svg { display: none; }
+  .composer-routing:has(.composer-mode) .composer-model-trigger > svg { display: none; }
+  .composer-routing:has(.composer-mode) .composer-model-trigger,
+  .composer-mode { padding-inline: 6px; }
   .composer-routing > div:first-child { min-width: 0; }
   .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 3px; }
   .composer-model-trigger {
@@ -518,6 +525,12 @@ details[open] > summary .details-chevron {
 }
 
 @media (pointer: coarse) and (max-width: 639px) {
+  .settings-detail p.text-sm,
+  .settings-detail label.text-sm,
+  .settings-detail .setting-label { font-size: var(--text-base); }
+  .composer-permission, .composer-meter button, .composer-send-actions > button {
+    width: 44px; height: 44px;
+  }
   .workspace-header { height: 54px; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 44px; min-width: 44px; }
   .workspace-header > div > button, .workspace-header > div > div > button,
@@ -700,3 +713,9 @@ body { margin: 0; }
 }
 .workspace-tab-strip[data-fade-start="true"] { --tab-fade-start: 12px; }
 .workspace-tab-strip[data-fade-end="true"] { --tab-fade-end: 12px; }
+
+/* JetBrains Mono ships programming ligatures. They stay off unless Appearance > Code
+   ligatures is on, so diffs and commands show the characters actually typed. */
+:root:not([data-code-ligatures="on"]) :where(code, pre, kbd, samp, .font-mono) {
+  font-variant-ligatures: none;
+}

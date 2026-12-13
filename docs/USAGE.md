@@ -89,9 +89,21 @@ Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F`
 
 Choose **Import** beside **New chat**, or run **Import native harness session…** in the command palette. Search by title, message, or folder. The picker starts with the active Codex, Claude Code, and Antigravity CLI profiles. On native installations, select a harness to choose another saved profile. Use **Show already imported** to include history already associated with a Meta-Harness chat.
 
-Select a transcript to inspect recent messages and Turn Steps. Choose the matched project, register the recorded folder or Git root, choose another existing project, or create a Quick Session. In a container, the recorded folder must be under the shared workspace to register or match it automatically. Choose the roster and orchestrator, then select **Import Session**.
+Select a transcript to inspect recent messages and Turn Steps. Choose the matched project, register the recorded folder or Git root, choose another existing project, or create a Quick Session. In a container, the recorded folder must be under the shared workspace to register or match it automatically. Choose the roster and orchestrator, then select **Import session**.
 
 The import creates a separate chat with searchable messages and their recorded timestamps. The source harness uses a separate native fork when its ACP driver can create one. If the chat reports that it copied the transcript, the source member will receive that history in its first turn. Select the profile used for import to resume a native fork. Archive and delete only manage native conversations created for the imported chat. Antigravity import uses its readable CLI history logs. Conversations without readable transcripts are unavailable in the picker.
+
+Choose **Upload trajectory file…** to import a Codex, Claude Code, or Antigravity CLI JSONL transcript up to 64 MiB. Choose an existing project or a Quick Session. The upload creates a fresh harness conversation that uses the copied transcript as context.
+
+### Find requests in the Inbox
+
+Open **Inbox** from the workspace header to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
+
+The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
+
+When a chat has updates, open its recap above the messages. **Since you were away** is also in the chat actions menu for browsing older changes. The recap links pending decisions, recorded check failures, Git activity and agent reports to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
+
+**Ready to review** lists settled integration changes in chats with a completed turn in the past 24 hours. The current check must have passed when a check is configured. Use **Mark reviewed** in the diff to record the displayed revision, or dismiss that revision from the Inbox. New changes can appear again. Dismissing an interrupted-work follow-up keeps the recovery data available.
 
 ## 2. Multi-Agent Group Chat & Routing
 
@@ -131,6 +143,26 @@ After a failed or stopped turn, use **Resume** on the reply to continue with the
 
 Writable agents in container-hosted local Git worktrees commit into a private Git view during a turn. Meta-Harness publishes verified changes from a successful turn to the session branch. If **Resume** reports that it cannot verify an interrupted turn, keep copies of the checkout, private Git state, and any protected files or index records named in the error. Review those commits in a separate worktree before resetting or deleting the checkout. A detached service can keep running, with any later Git changes remaining in its private view.
 
+### Following parallel work
+
+When multiple agents take part in a request, open its **Parallel work** row for assignments, observed agent states, and links to replies and recorded outcomes. Check and integration failures stay visible alongside the agents’ replies. A Sketchboard plan shows its actual task count, assignees, and dependencies in the chat.
+
+Use **Quiet** in the chat header on desktop, or in **Workspace actions** on mobile. Quiet folds adjacent routine updates in place and keeps tool steps available to expand. Questions, approvals, decisions, failures, final replies, and Stop remain accessible. The setting starts off and is saved in this browser.
+
+### Setting a task mode
+
+Select **Ask**, **Review**, or **Plan** in the composer to give that request read-only access. Choose **Build** in the same picker to allow edits under the chat's current permissions. Each chat keeps its own selection, which follows dispatches, handoffs, and resumes. Read-only tasks can still collaborate on the Sketchboard. In shared-folder chats, **Build** uses the shared project folder.
+
+### Saving task guidance
+
+Choose **Remember this** on a message to open editable guidance. Supply a topic and choose **This project** or **This chat**. Quick Sessions default to chat guidance. Open **Guidance** from the composer’s **More composer actions** menu to edit or remove saved entries and see which scope applies. Current task instructions take precedence over matching chat advice, and chat advice takes precedence over project advice. Requirements are carried across both scopes. Changes apply to future requests.
+
+### Running a workflow
+
+Open **Workflow** from **More composer actions** in the composer of an isolated Git group chat. Choose **Implement → Review → Test** or **Investigate → Explain**, then edit the task, step instructions and assignees. **Test** uses the check command in the preview. **Run workflow** saves those choices. Inspect progress and controls in the chat.
+
+Implementation reviews use a distinct member. Personas on the same adapter share quota. A request for changes pauses the workflow. Choose **Fix and re-review** to send the findings back through implementation and review. The check and approval must match the current clean integration revision. Review & Promote shows unfinished workflow steps before you independently confirm promotion.
+
 ### Project instructions
 
 Set **Read-only**, **Writable paths**, and **Read-only paths** in the global persona editor or a session member’s **Edit workspace access** panel. Enter one workspace-relative glob per line, such as `web/**`. Read-only paths override writable paths. A read-only persona works in the session’s integration checkout without creating an executor checkout.
@@ -161,7 +193,7 @@ On touch screens, hold chat text to use the browser’s selection controls. **Me
   - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read enabled skills automatically during a turn.
 - **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab. Explicit choices are remembered per chat and member in the current browser. Select the default options to follow the configured defaults again.
 - **Spelling.** You can turn on **Check spelling in messages** under **Settings → Appearance → Composer**. The composer uses the browser or desktop spelling menu when this setting is on. Mention pills, slash commands, inline code, and technical fields keep spelling checks off.
-- **Attachments.** Paste an image or use **Attach images or files**. A message can contain up to 12 PNG, JPEG, GIF, or WebP images and 12 other files, each up to 5 MiB. Other files have a combined limit of 15 MiB. You can send attachments on their own. Image input depends on the addressed harness.
+- **Attachments.** Paste an image or use **Attach images or files**. A message can contain up to 12 PNG, JPEG, GIF, or WebP images of up to 5 MiB each and 12 other files of up to 20 MiB each. Other files have a combined limit of 40 MiB. You can send attachments on their own. Image input depends on the addressed harness.
 - Start a message with `/compact` to summarize the conversation. Follow it with a task or an image to start the next turn from that summary. You can discuss or quote `/compact` elsewhere in a message.
 - When an idle recipient’s context reaches 50% of its reported window, or 300,000 tokens without a reported window size, and its estimated prompt-cache lifetime has elapsed, the composer offers **Compact and send**, **Send without compacting**, and **Don’t ask again**. The regular send action still works. **Compact and send** uses the chat-wide `/compact` action before starting the requested ACP turn. It keeps a short chat summary and starts fresh agent context. The suggestion uses reported usage, so it clears when the latest report is small after a harness compacts its own context.
 - **Approval Modes:**
@@ -188,6 +220,15 @@ To recover a deleted turn from the host, open the saved `recovery.json` for the 
 
 In **Project defaults → Advanced**, use **Suggest seed directories** to fill in copy-on-write candidates based on the local project’s manifests. Review the list before saving it. Linux container projects can set **Dependency cache sharing** to this project, explicitly share across opted-in projects, or choose per-agent isolation.
 
+
+### Saved versions
+
+Open **Saved versions** from the chat header, **Workspace actions** on a phone, or the chat’s sidebar menu. Isolated local Git chats, including Git-backed Quick Sessions, show saved integration revisions and commits from tracked-file saves. A reply can arrive before its files are integrated. Save interrupted edits through **Interrupted Git work** when a checkpoint is available.
+
+- Select a revision and choose **Name version** to label it. **Try this version** opens an independent chat with those tracked files and fresh agent context. The new chat links back to the source and includes the task when recorded. **Fork chat (uses current files)** copies conversation history with the current checkout.
+- **Undo this change** previews a recorded integration from its previous checkout revision, including all commits in a fast-forward. Individual Git entries can still be reversed when their history is clear. Older integrations without a recorded starting revision are available through **Try this version**. Confirm the preview while the session is idle and clean. Meta-Harness refuses a stale preview, later edits to the same paths, or history it cannot verify. Use **Try this version** in those cases. Local virtual workspaces support historical copies with native Git checkouts. Undo requires a native worktree.
+- A reversal creates a commit in the session and runs configured checks. If a check fails, choose **Request fix** or **Undo reversal**. A previously promoted change can be reversed in the session when the saved revision and later paths still pass the same checks. Promotion and pushing are separate actions.
+- The version timeline and copies cover tracked Git files. Chat history, ignored files, shared folders, external services, and the primary checkout stay outside these actions. Archived chats retain their saved versions. Deleting a chat removes its saved versions, and historical copies survive independently.
 
 ### Review & Promote Changes
 
@@ -284,11 +325,11 @@ Open **Usage and settings → Settings** in the bottom-left sidebar. The menu al
 
 Settings groups controls under **Workspace**, **Integrations**, and **Application**. On a narrow screen, choose a section from the list and use **Back** to return. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
 
-- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
+- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–32`, default 12, or **Unlimited hops** for long-running chains that never pause for confirmation; use **Stop** to end them), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**
   - Inspect CLI availability and live subscription usage windows. **Settings → About → Updates → Check all CLIs and ACP wrappers** shows installed and published versions for the vendor CLI and, for Codex and Claude Code, its ACP wrapper. A check reads the selected package manifest without installing it. Missing metadata appears as unavailable. Native installations offer **Upgrade CLI** and **Update ACP wrapper** where supported. Updating a wrapper that supplies the Codex CLI also updates that CLI. Wait for active turns to finish. Custom launchers without a supported update path stay read-only. Docker updates its bundled programs when the host replaces the image, and keeps signed-out harnesses out of group chat and routing while preserving their member settings and history for when they sign in again.
   - Set adapter-level **Default model** and **Default reasoning effort**. If the live list is unavailable, use the built-in choices or choose **Retry**. In a self-hosted container, workers have an app-managed home for tools and use the selected profile for sign-in. Keep project, profile, and app data paths outside the shared system temp directories.
-  - **Profiles.** Docker stores one managed profile per built-in harness. Choose **Sign in** to connect an account. On native installations, click **Sign in to separate profile** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
+  - **Profiles.** Docker stores one managed profile per built-in harness. Choose **Sign in** to connect an account. On native installations, click **Sign in to separate profile** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code**. Choose **Switch account…** to sign in with another account. Codex and Claude Code offer a confirmed **Sign out** action for the active profile. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Claude Code:** Meta-Harness asks Claude Code to renew expiring access before a turn, even with live usage checks off. Refreshing usage can also renew expired access. If the usage meter is unavailable, try a turn before repeating sign-in. If Claude Code still requests sign-in, check the selected profile and its connection. Claude usage checks share a five-minute cache. If Anthropic limits usage checks, the meter shows when checks can resume. Manual refresh respects this pause. You can still send Claude messages.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
   - **Advanced · Harness configuration:** For supported CLIs, view and edit the active profile’s native configuration file directly in Meta-Harness. Review settings that can start commands or change permissions. Files edited here are included in Settings backups for the active profiles and may contain credentials.
@@ -305,7 +346,7 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
 - **Appearance.** Choose **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, or **Paper Daylight**. **Follow System** uses Paper Daylight in light mode and lets you choose the dark theme. Under **Code Editor**, adjust the font size used by the workspace editor and diff viewer, or enable **Auto-save edited files**.
 - **Background tasks:** Under **Harnesses & Models**, choose whether to save project memory automatically. Open **Advanced** to change the models and effort levels used for session titles, memory curation, and message routing.
-- **Notifications:** Turn on **This browser** or **This desktop app** for approval requests and turn results while away from the chat. Each card has a **Send test** action. On HTTPS container deployments, **Mobile push (scheduled jobs)** has its own switch, delivery events, and test action. Open Meta-Harness from the iPhone Home Screen before enabling push.
+- **Notifications:** Turn on **This browser** or **This desktop app** for approval requests and turn results while away from the chat. Each card has a **Send test** action. HTTPS container deployments also offer **Mobile push** with separate settings for chat alerts and scheduled jobs.
 - **Storage & Data:**
   - Open **Advanced → Harness conversations** to review each harness’s conversation count and any storage size it reports. You can also choose **Manage** under the harness’s **Advanced** section in **Harnesses & Models**. On mobile, the manager opens as a scrollable bottom sheet. Review the selected conversations in the confirmation dialog before deleting. Outside history can be displayed on the default profile and stays protected.
   - View itemized disk usage across the session database (including upgrade backups), active project worktrees, Quick Sessions, archived sessions, blob cache, and orphan caches.
@@ -331,6 +372,10 @@ When the base branch advances, the chat shows the new commits. Choose **View com
 
 Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
 
+### Background work inside a chat
+
+Interactive turns usually wait up to two seconds after the first reply. Main-session or linked subagent updates during that grace period activate the full quiet window, including for Antigravity. If no tool or reported task is keeping the turn open, output that starts after more than two seconds of silence is lost. When background work is detected, the chat shows **Waiting for background work**. Late replies and chat actions during the window stay with that turn, and Git integration waits until the turn ends. When late activity or a background task is detected, the quiet window defaults to 20 seconds. Set it to zero in the server configuration to disable the quiet window. If Claude cannot confirm completion after one follow-up prompt, Meta-Harness ends the wait with a notice and preserves interrupted edits where available. Use **Stop** to cancel. Stopping a background wait or reaching its time limit closes the member’s worker scope so detached writers cannot keep changing the checkout. A timeout reports the limit and retains partial edits through interrupted-work recovery where available.
+
 ### Schedule a background job
 
 In a Git project, open **Settings → Jobs → New job**. Enter the instruction and choose **Once** with a date and time in your local time zone, or select a recurring schedule. A one-off schedule disables itself when its single run is queued. **Advanced** holds custom schedules, time zones for recurring jobs, quota reserves, the draft pull request option, and **Max run time** (120 minutes by default). A queued run that misses its catch-up window is skipped. In the composer, you can also enter `/schedule weekdays 09:00 @codex` or `/schedule weekly mon,wed 03:00 @codex` followed by the instruction. The desktop and native CLI run jobs while Meta-Harness is open.
@@ -341,7 +386,21 @@ Recurring jobs and jobs that open another chat require your approval when propos
 
 Background jobs open a group chat from the current base branch. Same-chat follow-ups appear in the originating chat and resume the same member there. **View history** lets you cancel pending or active runs and open the associated chat. For a separate job chat, use **Review & Promote**, then mark the run reviewed to allow the next scheduled run. Opt in to draft pull requests from a local GitHub HTTPS checkout after signing in to GitHub CLI.
 
-On an HTTPS Docker deployment, turn on **Mobile push (scheduled jobs)** under **Settings → Notifications** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
+On an HTTPS Docker deployment, turn on **Mobile push** under **Settings → Notifications** on each device. On iPhone or iPad, use **Share → Add to Home Screen**, then open the installed app and enable push there. Home Screen Web Push requires iOS or iPadOS 16.4 or later. [WebKit setup and availability](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+
+New devices receive waiting and failure alerts by default. Enable **Ready to review** or **Finished replies** separately. Finished replies alert you once after all agents and handoffs for your request finish. A newer reply alert replaces the previous one for that chat. Existing scheduled-job subscriptions keep their preferences and can turn on **Chat alerts** separately. Quiet hours use the device time zone selected when saving them. Finished reply alerts are skipped during quiet hours. When quiet hours end, one catch-up alert can point to work that still needs you. Questions resolved or snoozed elsewhere do not trigger catch-up during their snooze.
+
+Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request in **Inbox**. For alerts about work that needs attention, **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
+
+### Recovering paused chat work
+
+After upgrading, new interactive turns pause when they hit a subscription limit, including dispatched turns in existing chats. Open **Inbox → Follow-up** or the original chat to see the affected quota pool, its reset if known, and the saved work and remaining steps. For expired access, choose **Sign in** to open harness settings.
+
+**Wait** keeps the task paused. Turn on **Resume when available** to authorize one attempt while the backend is running. Review any recorded actions shown in the wait dialog before saving. The wait defaults to 24 hours and can be edited or stopped. A quota reset by itself doesn't start the task. The backend needs a fresh verified observation of usable quota, and some providers can supply that only after a normal quota refresh. If the wait expires, the task remains in Inbox. Review the task again after a restart, changed instructions, permissions, sign-in, or checkout.
+
+Use **Resume** to review the evidence and continue with the same agent. **Hand off** shows eligible agents, quota, context, access, and the exact revision before confirmation. Inspect or integrate unrecovered private Git work before transferring a task. The new agent keeps the original restrictions and continues in the same chat.
+
+For a chat that should switch agents automatically, enable **Hand off automatically on rate limit** in Session settings. The switch starts off. An automatic handoff requires verified read-only activity, usable quota in a different pool, and a matching clean revision. Possible side effects require review. It counts against the request's hop limit and doesn't trigger another automatic handoff. Use **Stop** on the handoff notice to cancel queued or active work.
 
 ### Sharing a diagnostics report
 

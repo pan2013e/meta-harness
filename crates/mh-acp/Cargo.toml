@@ -11,6 +11,7 @@ path = "src/bin/mock_acp_agent.rs"
 [dependencies]
 mh-core = { workspace = true }
 mh-vfs = { workspace = true }
+base64 = "0.22"
 ring = "0.17"
 hex = { workspace = true }
 httpdate = "1"

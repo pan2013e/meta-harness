@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, WsHubClient, type WorkspaceBootstrap } from "../api/client";
 import { showNotification } from "../notifications";
+import { mobilePushHandlesActivity } from "../mobilePush";
 import { notifyInApp, reportInAppError } from "../inAppNotifications";
 import type {
   AccessScope,
@@ -35,6 +36,7 @@ import { createDraftSlice, discardResolvedQuestionDrafts, type DraftSlice } from
 import { chatAdapterAvailable } from "./orchestratorSelection";
 import { compareSessions, createSessionSlice, streamRevision, type SessionSlice } from "./sessionSlice";
 import { createWorkspaceSlice, type WorkspaceSlice } from "./workspaceSlice";
+import { applyCodeLigaturesToDom } from "../components/common/codeFont";
 
 export { composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides } from "./draftSlice";
 export type { ComposerDraft, DraftSettings } from "./draftSlice";
@@ -80,9 +82,24 @@ function clampEditorFontSize(size: number): number {
   return Math.min(MAX_EDITOR_FONT_SIZE, Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)));
 }
 
+const QUIET_CHAT_KEY = "mh_quiet_chat";
+
+function getInitialQuietChat() {
+  try { return window.localStorage.getItem(QUIET_CHAT_KEY) === "true"; }
+  catch { return false; }
+}
+
 function getInitialMessageSpelling(): boolean {
   try {
     return window.localStorage.getItem("mh_check_message_spelling") === "true";
+  } catch {
+    return false;
+  }
+}
+
+function getInitialCodeLigatures(): boolean {
+  try {
+    return window.localStorage.getItem("mh_code_ligatures") === "true";
   } catch {
     return false;
   }
@@ -157,6 +174,8 @@ function cleanUserPath(raw: string): string {
 }
 
 export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
+  quietChat: boolean;
+  setQuietChat: (quiet: boolean) => void;
   sketchboardPlanRuns: Record<string, import("../types/api").SketchboardPlanRun>;
   sessionBaseBehind: Record<string, number>;
   sessionBaseProgress: Record<string, import("../types/api").BaseUpdatePhase>;
@@ -173,6 +192,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   theme: ThemeId;
   systemDarkTheme: DarkThemeId;
   checkMessageSpelling: boolean;
+  codeLigatures: boolean;
   editorFontSize: number;
   editorAutoSave: boolean;
   sidebarCollapsed: boolean;
@@ -232,6 +252,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   setTheme: (theme: ThemeId) => void;
   setSystemDarkTheme: (darkTheme: DarkThemeId) => void;
   setCheckMessageSpelling: (enabled: boolean) => void;
+  setCodeLigatures: (enabled: boolean) => void;
   setEditorFontSize: (size: number) => void;
   setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
@@ -541,6 +562,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     theme: getInitialTheme(),
     systemDarkTheme: getInitialSystemDarkTheme(),
     checkMessageSpelling: getInitialMessageSpelling(),
+    codeLigatures: getInitialCodeLigatures(),
     editorFontSize: getInitialEditorFontSize(),
     editorAutoSave: getInitialEditorAutoSave(),
     sidebarCollapsed: false,
@@ -567,6 +589,11 @@ export const createAppStore = () => create<AppState>((set, get) => {
     sessionBaseBehind: {},
     sessionBaseProgress: {},
     sketchboardPlanRuns: {},
+    quietChat: getInitialQuietChat(),
+    setQuietChat: (quiet) => {
+      try { window.localStorage.setItem(QUIET_CHAT_KEY, String(quiet)); } catch { /* Storage can be disabled. */ }
+      set({ quietChat: quiet });
+    },
 
     turnEvents: {},
     turnQuestions: {},
@@ -617,6 +644,15 @@ export const createAppStore = () => create<AppState>((set, get) => {
         // The preference still applies for this app session.
       }
       set({ checkMessageSpelling: enabled });
+    },
+    setCodeLigatures: (enabled) => {
+      try {
+        window.localStorage.setItem("mh_code_ligatures", String(enabled));
+      } catch {
+        // The preference still applies for this app session.
+      }
+      applyCodeLigaturesToDom(enabled);
+      set({ codeLigatures: enabled });
     },
     setEditorFontSize: (size) => {
       const clamped = clampEditorFontSize(size);
@@ -858,6 +894,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
       };
       applyThemeToDom(get().theme, get().systemDarkTheme);
+      applyCodeLigaturesToDom(get().codeLigatures);
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const fragment = new URLSearchParams(window.location.hash.slice(1));
@@ -918,7 +955,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
             set({
               authenticated: false, authRequired: true, previewPortRanges: [], wsClient: null,
               projects: [], activeProjectId: null, sessions: [], deletingSessionIds: [],
-              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {}, seenMessageSeq: {},
+              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {},
               whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [],
               whiteboardLoading: false, whiteboardSplitOpen: false,
               whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
@@ -970,7 +1007,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
 
         const jobProject = urlParams.get("job_project");
         const jobSession = urlParams.get("job_session");
-        if (jobProject && projRes.projects.some(project => project.id === jobProject)) {
+        if (!urlParams.has("job_alert") && jobProject && projRes.projects.some(project => project.id === jobProject)) {
           await get().selectProject(jobProject, jobSession || undefined);
           if (!jobSession) set({ settingsOpen: true, settingsSection: "jobs" });
         } else if (workspace) {
@@ -1053,6 +1090,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       const { project } = githubRepository
         ? await api.cloneProject(source, destination, signal, githubRepository)
         : await api.cloneProject(source, destination, signal);
+      notifyInApp(`Cloned “${project.name}”.`, "success");
       await openAddedProject(project, signal);
     },
 
@@ -1307,9 +1345,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (ev.type === "session.activity_updated") {
         set((state) => ({
           sessionActivity: { ...state.sessionActivity, [ev.session_id]: ev },
-          ...(state.activeTabId === `session:${ev.session_id}` || state.activeTabId === `side:${ev.session_id}`
-            ? { seenMessageSeq: { ...state.seenMessageSeq,
-              [ev.session_id]: Math.max(state.seenMessageSeq[ev.session_id] ?? 0, ev.latest_msg_seq) } } : {}),
         }));
         return;
       }
@@ -1345,10 +1380,13 @@ export const createAppStore = () => create<AppState>((set, get) => {
             tab.id === `side:${ev.session_id}`)?.title;
           const project = state.projects.find((project) => project.id === session?.project_id)?.name;
           const prefix = [project, title].filter(Boolean).join(" · ");
-          void showNotification(`${prefix ? prefix + " · " : ""}@${ev.member_handle} ${status}.`.slice(0, 200), ev.id, {
-            sessionId: ev.session_id,
-            open: () => void get().openNotificationSession(ev.session_id).catch(reportError),
-          }).catch(() => undefined);
+          void (async () => {
+            if (state.remoteAccess && !window.metaHarnessDesktop && await mobilePushHandlesActivity(ev.kind)) return;
+            await showNotification(`${prefix ? prefix + " · " : ""}@${ev.member_handle} ${status}.`.slice(0, 200), ev.id, {
+              sessionId: ev.session_id,
+              open: () => void get().openNotificationSession(ev.session_id).catch(reportError),
+            });
+          })().catch(() => undefined);
         }
         return;
       }
@@ -1457,10 +1495,12 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
         case "member.status_changed": {
           if (ev.session_id !== activeSid) return;
+          const previous = get().memberStatuses[ev.handle];
+          const chainId = ev.chain_id ?? (ev.turn_id && previous?.turnId === ev.turn_id ? previous.chainId : undefined);
           set((s) => ({
             memberStatuses: {
               ...s.memberStatuses,
-              [ev.handle]: { status: ev.status, turnId: ev.turn_id },
+              [ev.handle]: { status: ev.status, turnId: ev.turn_id, ...(chainId && { chainId }) },
             },
             members: s.members.map((m) =>
               m.handle === ev.handle

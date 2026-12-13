@@ -15,6 +15,7 @@ export interface MenuLocation {
   x: number;
   y: number;
   anchor: HTMLElement;
+  followAnchor?: boolean;
 }
 
 export function contextMenuLocation(event: Pick<MouseEvent, "clientX" | "clientY">, anchor: HTMLElement): MenuLocation {
@@ -23,25 +24,28 @@ export function contextMenuLocation(event: Pick<MouseEvent, "clientX" | "clientY
   return { x: rect.left, y: rect.bottom + 4, anchor };
 }
 
-export function useContextMenu(label: string) {
+export function useContextMenu(label: string, toggleOnAnchor = false) {
   const [request, setRequest] = useState<{ location: MenuLocation; items: ContextMenuItem[] } | null>(null);
   const close = useCallback(() => setRequest(null), []);
-  const openMenu = useCallback((location: MenuLocation, items: ContextMenuItem[]) => setRequest({ location, items }), []);
+  const openMenu = useCallback((location: MenuLocation, items: ContextMenuItem[]) => {
+    setRequest(current => toggleOnAnchor && current?.location.anchor === location.anchor ? null : { location, items });
+  }, [toggleOnAnchor]);
   return {
     openMenu,
-    contextMenu: request && <ContextMenu {...request} label={label} onClose={close} />,
+    contextMenu: request && <ContextMenu {...request} label={label} onClose={close} toggleOnAnchor={toggleOnAnchor} />,
   };
 }
 
-export function ContextMenu({ location, items, label, onClose }: {
+export function ContextMenu({ location, items, label, onClose, toggleOnAnchor = false }: {
   location: MenuLocation;
   items: ContextMenuItem[];
   label: string;
   onClose: () => void;
+  toggleOnAnchor?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const { x, y, anchor } = location;
+  const { x, y, anchor, followAnchor } = location;
   const doc = anchor.ownerDocument;
   const root = anchor.closest("dialog[open]") ?? doc.body;
 
@@ -49,31 +53,53 @@ export function ContextMenu({ location, items, label, onClose }: {
     const node = ref.current;
     const view = doc.defaultView;
     if (!node || !view) return;
-    const { width, height } = node.getBoundingClientRect();
-    const topEdge = (doc.querySelector(".desktop-title-bar")?.getBoundingClientRect().bottom ?? 0) + 8;
-    node.style.left = `${Math.max(8, Math.min(x, view.innerWidth - width - 8))}px`;
-    node.style.top = `${Math.max(topEdge, Math.min(y, view.innerHeight - height - 8))}px`;
+    const position = (left: number, top: number) => {
+      const { width, height } = node.getBoundingClientRect();
+      const topEdge = (doc.querySelector(".desktop-title-bar")?.getBoundingClientRect().bottom ?? 0) + 8;
+      node.style.left = `${Math.max(8, Math.min(left, view.innerWidth - width - 8))}px`;
+      node.style.top = `${Math.max(topEdge, Math.min(top, view.innerHeight - height - 8))}px`;
+    };
+    const original = anchor.getBoundingClientRect();
+    position(x, y);
     if (!node.contains(doc.activeElement)) {
       opener.current = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
       (node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? node).focus({ preventScroll: true });
     }
-  }, [anchor, doc, x, y]);
+    if (!followAnchor) return;
+    const track = () => {
+      const rect = anchor.getBoundingClientRect();
+      if (!anchor.isConnected || !rect.height || rect.bottom < 0 || rect.top >= view.innerHeight) {
+        onClose();
+        return;
+      }
+      position(x + rect.left - original.left, y + rect.bottom - original.bottom);
+    };
+    doc.addEventListener("scroll", track, true);
+    view.addEventListener("resize", track);
+    return () => {
+      doc.removeEventListener("scroll", track, true);
+      view.removeEventListener("resize", track);
+    };
+  }, [anchor, doc, followAnchor, onClose, x, y]);
 
   useEffect(() => {
     const dismissOutside = (event: Event) => {
       const node = ref.current;
       if (event.target instanceof Node && node?.contains(event.target)) return;
+      if (toggleOnAnchor && event.type === "pointerdown" && event.target instanceof Node && anchor.contains(event.target)) return;
       onClose();
     };
     doc.addEventListener("pointerdown", dismissOutside, true);
-    doc.addEventListener("scroll", dismissOutside, true);
-    doc.defaultView?.addEventListener("resize", onClose);
+    if (!followAnchor) {
+      doc.addEventListener("scroll", dismissOutside, true);
+      doc.defaultView?.addEventListener("resize", onClose);
+    }
     return () => {
       doc.removeEventListener("pointerdown", dismissOutside, true);
       doc.removeEventListener("scroll", dismissOutside, true);
       doc.defaultView?.removeEventListener("resize", onClose);
     };
-  }, [doc, onClose]);
+  }, [anchor, doc, followAnchor, onClose, toggleOnAnchor]);
 
   const dismiss = () => {
     if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });

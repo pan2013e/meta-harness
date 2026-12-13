@@ -1199,15 +1199,42 @@ pub async fn create_side_chat(
     AxumPath(parent_id): AxumPath<String>,
     Json(body): Json<CreateSideChatRequest>,
 ) -> ApiResult<Value> {
+    let session = create_side_chat_session(&state, &parent_id, body, true).await?;
+    Ok(Json(json!({"session": session})))
+}
+
+pub(crate) async fn create_recap_side_chat(
+    state: &AppState,
+    parent_id: &str,
+    member: &str,
+) -> Result<Session, (StatusCode, Json<Value>)> {
+    create_side_chat_session(
+        state,
+        parent_id,
+        CreateSideChatRequest {
+            member: Some(member.to_owned()),
+            title: Some("Inbox recap".into()),
+        },
+        false,
+    )
+    .await
+}
+
+async fn create_side_chat_session(
+    state: &AppState,
+    parent_id: &str,
+    body: CreateSideChatRequest,
+    include_parent_history: bool,
+) -> Result<Session, (StatusCode, Json<Value>)> {
     let runtime = state
         .switch
-        .runtime(&parent_id)
+        .runtime(parent_id)
         .await
         .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     let store = &state.switch.store;
     let parent = store
-        .get_session(&parent_id)
+        .get_session(parent_id)
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
     if parent.archived_at.is_some() || parent.side_chat_parent_id.is_some() {
@@ -1219,7 +1246,7 @@ pub async fn create_side_chat(
     let cfg = state.switch.config.read().await.clone();
     let ready = state.switch.chat_adapter_ids(&cfg).await;
     let mut members = store
-        .list_members(&parent_id)
+        .list_members(parent_id)
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
     members.retain(|member| ready.contains(&member.adapter_id));
@@ -1252,11 +1279,10 @@ pub async fn create_side_chat(
     } else {
         title
     };
-    let session = store
-        .create_side_chat(&parent, member, &title)
+    store
+        .create_side_chat_with_history(&parent, member, &title, include_parent_history)
         .map_err(SwitchError::from)
-        .map_err(map_switch_err)?;
-    Ok(Json(json!({"session": session})))
+        .map_err(map_switch_err)
 }
 
 #[derive(Deserialize)]
@@ -1424,6 +1450,9 @@ pub async fn get_session(
     });
     if query.view.as_deref() == Some("chat") {
         detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
+        detail["live_turn_chains"] = json!(state.switch.get_live_turn_chains(&session_id).await);
+        detail["sketchboard_plan"] =
+            json!(state.switch.store.latest_plan(&session_id).ok().flatten());
     } else {
         detail["context"] = json!(state.switch.compute_session_context(&session_id).await.ok());
     }
@@ -1662,10 +1691,21 @@ pub async fn patch_member_config(
             .map_err(SwitchError::from)
             .map_err(map_switch_err)?;
     }
-    if let Some(access) = &settings {
+    if let Some(access) = &settings
+        && store
+            .get_member(&session_id, &handle)
+            .map_err(|error| map_switch_err(error.into()))?
+            .access
+            != *access
+    {
         store
             .update_member_access(&session_id, &handle, access)
             .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+        state
+            .switch
+            .cancel_member_turn(&session_id, &handle)
+            .await
+            .map_err(map_switch_err)?;
     }
     let final_member = state
         .switch
@@ -1695,6 +1735,7 @@ pub async fn patch_member_config(
         active_model: final_member.active_model.clone(),
         active_effort: final_member.active_effort.clone(),
         turn_id,
+        chain_id: None,
     });
     Ok(Json(json!({ "member": final_member })))
 }
@@ -2027,6 +2068,7 @@ pub async fn upsert_session_member(
     {
         return Err(unavailable_member_adapter(&body.adapter_id));
     }
+    let previous = state.switch.store.get_member(&session_id, &handle).ok();
     let member = state
         .switch
         .store
@@ -2045,6 +2087,15 @@ pub async fn upsert_session_member(
                 .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?,
         })
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    if previous.is_some_and(|previous| {
+        previous.access != member.access || previous.adapter_id != member.adapter_id
+    }) {
+        state
+            .switch
+            .cancel_member_turn(&member.session_id, &member.handle)
+            .await
+            .map_err(map_switch_err)?;
+    }
     let member = if body.active_model.is_some() || body.active_effort.is_some() {
         state
             .switch
@@ -2327,6 +2378,8 @@ pub async fn answer_question(
 
 #[derive(Deserialize)]
 pub struct PostMessageRequest {
+    #[serde(default)]
+    pub task_mode: mh_core::task::TaskMode,
     pub content: String,
     pub client_message_id: Option<uuid::Uuid>,
     pub client_time_zone: Option<String>,
@@ -2379,7 +2432,7 @@ pub async fn post_message(
             if bytes > mh_core::MAX_TOTAL_ATTACHMENT_BYTES {
                 return Err(err_resp(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    "Files can total up to 15 MiB.",
+                    "Files can total up to 40 MiB.",
                 ));
             }
             let sha256 = hex::encode(ring::digest::digest(&ring::digest::SHA256, &file.bytes));
@@ -2403,6 +2456,7 @@ pub async fn post_message(
                     id: body.client_message_id,
                     time_zone: body.client_time_zone,
                     check_fix: false,
+                    task_mode: body.task_mode,
                     attachments,
                 },
             )
@@ -2623,6 +2677,28 @@ pub async fn get_session_diff_handler(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
         return Ok(Json(json!({ "diff": summary })));
     }
+    let before_review = crate::inbox::review::review(&state, &sess)
+        .await
+        .ok()
+        .flatten();
+    if !mh_acp::ssh_worktrees::is_remote(&repo_root)
+        && let Some(review) = &before_review
+        && let Some(revision) = &review.revision
+    {
+        let report = mh_acp::worktree::get_committed_session_diff(
+            &repo_root,
+            Path::new(wt),
+            sess.base_branch.as_deref(),
+            &revision.base,
+            &revision.head,
+            br,
+        )
+        .await
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+        let mut diff = json!(report);
+        diff["review"] = json!(review);
+        return Ok(Json(json!({ "diff": diff })));
+    }
     let report = get_session_diff(
         &repo_root,
         Path::new(wt),
@@ -2632,12 +2708,26 @@ pub async fn get_session_diff_handler(
     )
     .await
     .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok(Json(json!({ "diff": report })))
+    let mut diff = json!(report);
+    if let Some(review) = before_review {
+        let current = match &review.revision {
+            Some(revision) => crate::inbox::review::ensure_revision(&state, &sess, revision)
+                .await
+                .is_ok(),
+            None => true,
+        };
+        if current {
+            diff["review"] = json!(review);
+        }
+    }
+    Ok(Json(json!({ "diff": diff })))
 }
 
 #[derive(Deserialize)]
 pub struct FileDiffQuery {
     path: String,
+    review_base: Option<String>,
+    review_head: Option<String>,
 }
 
 pub async fn get_file_diff_handler(
@@ -2656,6 +2746,31 @@ pub async fn get_file_diff_handler(
             "This chat has no integration branch.",
         )
     })?;
+    let expected = match (query.review_base, query.review_head) {
+        (Some(base), Some(head)) => Some(crate::inbox::review::Revision { base, head }),
+        (None, None) => None,
+        _ => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Specify both commits for a pinned review.",
+            ));
+        }
+    };
+    if let Some(revision) = &expected {
+        crate::inbox::review::ensure_revision(&state, &session, revision).await?;
+        if !mh_acp::ssh_worktrees::is_remote(&repo) {
+            let diff = mh_acp::worktree::get_committed_file_diff(
+                &repo,
+                &root,
+                &revision.base,
+                &revision.head,
+                &query.path,
+            )
+            .await
+            .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+            return Ok(Json(json!({"diff": diff})));
+        }
+    }
     let diff = mh_acp::worktree::get_file_diff(
         &repo,
         &root,
@@ -2666,6 +2781,9 @@ pub async fn get_file_diff_handler(
     )
     .await
     .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    if let Some(revision) = &expected {
+        crate::inbox::review::ensure_revision(&state, &session, revision).await?;
+    }
     Ok(Json(json!({"diff": diff})))
 }
 
@@ -3299,8 +3417,8 @@ pub(crate) async fn run_session_preview_command(
         }
     };
     let mut command = tokio::process::Command::new(program);
+    mh_acp::platform::add_command_args(command.as_std_mut(), &args);
     command
-        .args(args)
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3384,6 +3502,13 @@ pub async fn open_session_terminal() -> ApiResult<Value> {
 pub struct PromoteRequest {
     pub mode: PromoteMode,
     pub expected_target_sha: Option<String>,
+    pub acknowledge_workflow: Option<WorkflowPromotionReceipt>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkflowPromotionReceipt {
+    id: String,
+    head: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3404,19 +3529,21 @@ pub async fn request_check_fix(
     Ok(Json(json!({"message":message})))
 }
 
-pub async fn promote_session_handler(
+pub(crate) async fn promote_session_handler(
     State(state): State<AppState>,
+    axum::Extension(cache): axum::Extension<crate::inbox::review_cache::ReviewCache>,
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<PromoteRequest>,
 ) -> ApiResult<Value> {
     // Finish the checkout transaction and session baseline update if the browser disconnects.
-    tokio::spawn(promote_session_changes(state, session_id, body))
+    tokio::spawn(promote_session_changes(state, cache, session_id, body))
         .await
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 async fn promote_session_changes(
     state: AppState,
+    cache: crate::inbox::review_cache::ReviewCache,
     session_id: String,
     body: PromoteRequest,
 ) -> ApiResult<Value> {
@@ -3446,6 +3573,23 @@ async fn promote_session_changes(
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "Standalone sessions do not have a parent repository branch to promote into.",
+        ));
+    }
+    if let Some(review) = state
+        .switch
+        .workflow_promotion_state(&sess)
+        .await
+        .map_err(map_switch_err)?
+        && review["issues"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        && !body.acknowledge_workflow.as_ref().is_some_and(|receipt| {
+            review["id"] == receipt.id && review["head"].as_str() == receipt.head.as_deref()
+        })
+    {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "Review the unfinished workflow steps before promoting independently.",
         ));
     }
     let repo_root = state
@@ -3495,6 +3639,27 @@ async fn promote_session_changes(
     // is reported as a warning so the client does not treat the promotion as
     // undone; promoting again retries the sync without changing the target.
     let mut warning = None;
+    if body.mode == PromoteMode::Patch
+        && let Some(base) = sess.base_commit_sha.as_deref()
+    {
+        let store = state.switch.store.clone();
+        let (id, base, head) = (
+            session_id.clone(),
+            base.to_owned(),
+            res.integration_commit_sha.clone(),
+        );
+        let recorded =
+            tokio::task::spawn_blocking(move || store.record_inbox_review(&id, &base, &head, true))
+                .await;
+        if !matches!(recorded, Ok(Ok(()))) {
+            tracing::warn!(%session_id, ?recorded, "Could not record the applied review revision");
+            warning = Some(
+                "The patch was applied. The Inbox could not record the applied revision.".into(),
+            );
+        }
+        cache.invalidate(&session_id);
+        state.switch.publish_session_activity(&session_id).await;
+    }
     if let Some(new_sha) = res.new_head_sha.as_deref() {
         if let Some(wt) = sess.integration_wt_path.as_deref()
             && let Err(error) = mh_acp::worktree::sync_promoted_integration(

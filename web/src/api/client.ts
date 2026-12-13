@@ -106,10 +106,57 @@ export interface ChatSnapshot {
   messages?: ChatMessage[];
   permission_rules: PermissionRule[];
   statuses: Record<string, [MemberStatus, string | null]>;
+  live_turn_chains?: Record<string, string>;
+  sketchboard_plan?: import("../types/api").SketchboardPlanRun | null;
   pending_permissions: PendingPermissionView[];
   hop_paused?: { chain_id: string; hops_used: number; max_hops: number; handoff?: [string, number] | null; pending_targets: string[] } | null;
   discovered_options?: Record<string, DiscoveredConfigOption[]>;
   context?: SessionContextReport | null;
+}
+
+interface InboxMessageTarget { id: string; seq: number }
+
+export interface InboxRequest {
+  id: string;
+  kind: "question" | "permission" | "dispatch" | "handoff";
+  title: string;
+  actor: string | null;
+  created_at: number;
+  message: InboxMessageTarget | null;
+  read: boolean;
+  snoozed_until: number | null;
+}
+
+export interface InboxChat {
+  session_id: string;
+  title: string;
+  project_id: string | null;
+  project_name: string;
+  parent: [string, string] | null;
+  requests: InboxRequest[];
+  active: boolean;
+  failed_check: boolean;
+  recovery: InboxMessageTarget | null;
+  turn_recovery?: InboxMessageTarget | null;
+  result_at: number | null;
+  review?: import("../types/api").SessionReview;
+}
+
+export interface InboxSnapshot {
+  chats: InboxChat[];
+  unavailable_projects: { id: string; name: string }[];
+}
+
+export interface InboxRecap {
+  since: number;
+  through: number;
+  before: number | null;
+  older_before: number | null;
+  requests: InboxRequest[];
+  entries: { kind: "failure" | "git" | "result"; actor: string; excerpt: string; message: InboxMessageTarget; files: string[] }[];
+  check: Session["last_check_status"];
+  review: import("../types/api").SessionReview | null;
+  shared_files: boolean;
 }
 
 export interface TrajectoryPage {
@@ -168,6 +215,31 @@ async function apiRequest(path: string, init?: RequestInit): Promise<Response> {
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await apiRequest(path, init);
   return (await response.json()) as T;
+}
+
+function postWithUploadProgress<T>(
+  path: string, body: string | Blob, onProgress: (percent: number) => void, tooLarge: string,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.responseType = "json";
+    xhr.setRequestHeader("Content-Type", typeof body === "string" ? "application/json" : "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total) onProgress(Math.floor(event.loaded * 100 / event.total));
+    };
+    xhr.upload.onload = () => onProgress(100);
+    xhr.onerror = () => reject(new ApiError("The upload connection failed.", 0));
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+        resolve(xhr.response as T);
+      } else {
+        const response = xhr.response as { error?: string } | null;
+        reject(new ApiError(response?.error ?? (xhr.status === 413 ? tooLarge : "Could not complete the upload."), xhr.status));
+      }
+    };
+    xhr.send(body);
+  });
 }
 
 function encodeFilePath(relPath: string): string {
@@ -320,13 +392,46 @@ export interface PackageStatus {
   error: string | null;
 }
 
+function versionsPath(sessionId: string, sha?: string) {
+  const base = `/api/sessions/${encodeURIComponent(sessionId)}/versions`;
+  return sha ? `${base}/${encodeURIComponent(sha)}` : base;
+}
+
 export const api = {
+  inbox: (signal?: AbortSignal, details = false) => apiFetch<InboxSnapshot>(details ? "/api/inbox?details=true" : "/api/inbox", { signal }),
+  inboxRecap: (session: string, query: { since?: number; before?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.since != null) params.set("since", String(query.since));
+    if (query.before != null) params.set("before", String(query.before));
+    return apiFetch<InboxRecap>(`/api/inbox/${encodeURIComponent(session)}/recap?${params}`, { signal });
+  },
+  markInboxSeen: (session: string, through: number) => apiFetch<{ seen: number }>(
+    `/api/inbox/${encodeURIComponent(session)}/seen`, { method: "PUT", body: JSON.stringify({ through }) }),
+  markInboxReviewed: (session: string, revision: import("../types/api").ReviewRevision) => apiFetch<import("../types/api").SessionReview>(
+    `/api/inbox/${encodeURIComponent(session)}/review`, { method: "PUT", body: JSON.stringify(revision) }),
+  dismissInboxFollowUp: (session: string, key: string) => apiFetch<{ dismissed: boolean }>(
+    `/api/inbox/${encodeURIComponent(session)}/dismiss`, { method: "POST", body: JSON.stringify({ key }) }),
+  summarizeInboxRecap: (session: string, member: string, since: number, through: number, before: number | null) => apiFetch<{ session: Session }>(
+    `/api/inbox/${encodeURIComponent(session)}/summarize`, { method: "POST", body: JSON.stringify({ member, since, through, before }) }),
+  markInbox: (session: string, request: string, mark: { kind: "read" | "clear_snooze" } | { kind: "snooze"; minutes: number }) =>
+    apiFetch<{ updated: boolean; hop: ChatSnapshot["hop_paused"] }>(`/api/inbox/${encodeURIComponent(session)}/${encodeURIComponent(request)}`, {
+      method: "PATCH", body: JSON.stringify(mark),
+    }),
   sendJobPushTest: () => apiFetch<{ sent: boolean }>("/api/job-push/test", { method: "POST" }),
   jobPushStatus: (signal?: AbortSignal) =>
-    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean }>("/api/job-push", { signal }),
-  saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[]) =>
-    apiFetch<{ enabled: boolean; added_at?: number | null }>("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
+    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean; chat: import("../types/api").ChatPushPreferences | null }>("/api/job-push", { signal }),
+  saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[], chat?: import("../types/api").ChatPushPreferences) =>
+    apiFetch<{ enabled: boolean; added_at?: number | null }>("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events, chat }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
+  saveChatPush: (chat: import("../types/api").ChatPushPreferences | null) =>
+    apiFetch<{ chat: import("../types/api").ChatPushPreferences | null }>("/api/chat-push/settings", { method: "PATCH", body: JSON.stringify({ chat }) }),
+  openChatPush: (id: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").PushNoticeTarget>(`/api/chat-push/notices/${encodeURIComponent(id)}`, { signal }),
+  snoozeChatPush: (id: string) => apiFetch<{ snoozed: boolean }>(`/api/chat-push/notices/${encodeURIComponent(id)}/snooze`, { method: "POST" }),
+  openJobPush: (notice: import("../types/api").JobPushNotice, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").PushNoticeTarget>("/api/job-push/open", { method: "POST", body: JSON.stringify(notice), signal }),
+  snoozeJobPush: (notice: import("../types/api").JobPushNotice) =>
+    apiFetch<{ snoozed: boolean }>("/api/job-push/snooze", { method: "POST", body: JSON.stringify(notice) }),
 
   suggestedProjectFacts: (project: string, signal?: AbortSignal) =>
     apiFetch<ProjectFact[]>(`/api/projects/${encodeURIComponent(project)}/memory/suggestions`, { signal }),
@@ -437,6 +542,12 @@ export const api = {
     apiFetch<{ session: Session; members: SessionMember[] }>("/api/import/sessions", {
       method: "POST", body: JSON.stringify(input),
     }),
+  uploadNativeSession: (file: File, projectId: string, onProgress: (percent: number) => void) => {
+    const target = projectId ? `?${new URLSearchParams({ project_id: projectId })}` : "";
+    return postWithUploadProgress<{ session: Session; members: SessionMember[] }>(
+      `/api/import/sessions/upload${target}`, file, onProgress, "The trajectory exceeds the 64 MiB upload limit.",
+    );
+  },
   exportSession: async (sessionId: string, format: "json" | "markdown") => {
     const response = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`);
     if (!response.ok) throw new ApiError(`Export failed (${response.status})`, response.status);
@@ -803,9 +914,32 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
+  previewTurnRecovery: (sessionId: string, messageId: string) =>
+    apiFetch<{ candidates: import("../types/api").TurnRecoveryCandidate[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/turn-recovery/${encodeURIComponent(messageId)}`,
+    ),
+  decideTurnRecovery: (sessionId: string, messageId: string, action: import("../types/api").TurnRecoveryAction) =>
+    apiFetch<{ message: ChatMessage }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/turn-recovery/${encodeURIComponent(messageId)}`,
+      { method: "POST", body: JSON.stringify(action) },
+    ),
   requestCheckFix: (sessionId: string, commitSha: string) =>
     apiFetch<{ message: ChatMessage }>(`/api/sessions/${encodeURIComponent(sessionId)}/check-fix`, {
       method: "POST", body: JSON.stringify({ commit_sha: commitSha }),
+    }),
+  sessionVersions: (sessionId: string) =>
+    apiFetch<{ versions: import("../types/api").SavedVersion[] }>(versionsPath(sessionId)),
+  nameSessionVersion: (sessionId: string, sha: string, name: string) =>
+    apiFetch<{ name: string | null }>(`${versionsPath(sessionId, sha)}/name`, {
+      method: "PUT", body: JSON.stringify({ name }),
+    }),
+  copySessionVersion: (sessionId: string, sha: string) =>
+    apiFetch<{ session: Session }>(`${versionsPath(sessionId, sha)}/copy`, { method: "POST" }),
+  previewSessionUndo: (sessionId: string, sha: string) =>
+    apiFetch<import("../types/api").UndoVersionPreview>(`${versionsPath(sessionId, sha)}/undo`),
+  undoSessionVersion: (sessionId: string, sha: string, expectedHead: string) =>
+    apiFetch<{ commit: string }>(`${versionsPath(sessionId, sha)}/undo`, {
+      method: "POST", body: JSON.stringify({ expected_head: expectedHead }),
     }),
   forkSession: (sessionId: string, throughSeq?: number) =>
     apiFetch<{ session: Session }>(
@@ -894,17 +1028,30 @@ export const api = {
         beforeSeq ? `?before_seq=${beforeSeq}` : ""
       }`
     ),
+  workflowOptions: (session: string, signal?: AbortSignal) =>
+    apiFetch<{ check_command: string | null }>(`/api/sessions/${encodeURIComponent(session)}/workflow`, { signal }),
+  startWorkflow: (session: string, input: import("../types/api").StartWorkflow) =>
+    apiFetch<import("../types/api").SketchboardPlanRun>(`/api/sessions/${encodeURIComponent(session)}/workflow`,
+      { method: "POST", body: JSON.stringify(input) }),
+  workflowPromotion: (session: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").WorkflowPromotion | null>(`/api/sessions/${encodeURIComponent(session)}/workflow-promotion`, { signal }),
+  taskGuidance: (session: string, signal?: AbortSignal) =>
+    apiFetch<{ guidance: import("../types/api").TaskGuidance[]; effective: string[] }>(
+      `/api/sessions/${encodeURIComponent(session)}/task-guidance`, { signal }),
+  saveTaskGuidance: (session: string, { id, revision, ...input }: Omit<import("../types/api").TaskGuidance, "id" | "revision"> & { id?: string; revision?: number }) =>
+    apiFetch<{ guidance: import("../types/api").TaskGuidance }>(
+      `/api/sessions/${encodeURIComponent(session)}/task-guidance`, { method: "POST", body: JSON.stringify({ id, revision, input }) }),
+  deleteTaskGuidance: (session: string, id: string, revision: number) =>
+    apiFetch<{ removed: boolean }>(`/api/sessions/${encodeURIComponent(session)}/task-guidance/${encodeURIComponent(id)}/${revision}`, { method: "DELETE" }),
   postMessage: (
     sessionId: string,
     content: string,
     opts?: MessageOptions
-  ) =>
-    apiFetch<{ message: ChatMessage }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-      {
-        method: "POST",
-        body: JSON.stringify({
+  ) => {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/messages`;
+    const body = JSON.stringify({
           content,
+          ...(opts?.task_mode ? { task_mode: opts.task_mode } : {}),
           client_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           ...(opts?.model ? { model: opts.model } : {}),
           ...(opts?.effort ? { effort: opts.effort } : {}),
@@ -912,9 +1059,11 @@ export const api = {
           ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
           ...(opts?.images?.length ? { images: opts.images } : {}),
           ...(opts?.client_message_id ? { client_message_id: opts.client_message_id } : {}),
-        }),
-      }
-    ),
+    });
+    return opts?.onUploadProgress
+      ? postWithUploadProgress<{ message: ChatMessage }>(path, body, opts.onUploadProgress, "The message exceeds the upload limit.")
+      : apiFetch<{ message: ChatMessage }>(path, { method: "POST", body });
+  },
   cancelSession: (sessionId: string, handle?: string) =>
     apiFetch<{ cancelled: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
@@ -964,22 +1113,24 @@ export const api = {
       { method: "DELETE" }
     ),
 
-  getFileDiff: (sessionId: string, path: string, signal?: AbortSignal) =>
-    apiFetch<{ diff: FileDiff }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/file?${new URLSearchParams({ path })}`, { signal }),
+  getFileDiff: (sessionId: string, path: string, signal?: AbortSignal, revision?: import("../types/api").ReviewRevision | null) =>
+    apiFetch<{ diff: FileDiff }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/file?${new URLSearchParams({ path,
+      ...(revision && { review_base: revision.base, review_head: revision.head }),
+    })}`, { signal }),
   getSessionDiff: (sessionId: string) =>
     apiFetch<{ diff: SessionDiffReport | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/diff`
     ),
   getSessionDiffSummary: (sessionId: string) =>
     apiFetch<{ diff: SessionDiffSummary | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff?summary=true`),
-  promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string) =>
+  promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string, workflow?: Pick<import("../types/api").WorkflowPromotion, "id" | "head">) =>
     apiFetch<{
       result: { mode: PromoteMode; target_branch: string; summary: string; new_head_sha?: string | null };
       /** Set when the target branch moved but the session could not be updated. */
       warning?: string;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/promote`, {
       method: "POST",
-      body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha }),
+      body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha, acknowledge_workflow: workflow }),
     }),
 
   listTrajectories: (sessionId: string, signal?: AbortSignal) =>

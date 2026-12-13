@@ -5,6 +5,7 @@ import "monaco-editor/features/codicon/register.js";
 import { fileLanguage } from "./monacoLanguages";
 import { useEffectiveTheme } from "../../common/useEffectiveTheme";
 import { useAppStore } from "../../../store/useAppStore";
+import { monacoFontOptions } from "../../common/codeFont";
 
 export default function MonacoDiffPreview({ original, modified, filename, sideBySide, ignoreWhitespace, direction }: {
   original: string; modified: string; filename: string; sideBySide: boolean; ignoreWhitespace: boolean;
@@ -15,14 +16,15 @@ export default function MonacoDiffPreview({ original, modified, filename, sideBy
   const diff = useRef<editor.IStandaloneDiffEditor>(null);
   const theme = useEffectiveTheme();
   const editorFontSize = useAppStore((s) => s.editorFontSize);
-  const fontSizeRef = useRef(editorFontSize);
-  fontSizeRef.current = editorFontSize;
+  const codeLigatures = useAppStore((s) => s.codeLigatures);
+  const fontRef = useRef(monacoFontOptions(editorFontSize, codeLigatures));
+  fontRef.current = monacoFontOptions(editorFontSize, codeLigatures);
   useEffect(() => {
     if (!host.current) return;
     const instance = editor.createDiffEditor(host.current, {
       automaticLayout: true, readOnly: true, originalEditable: false,
       minimap: { enabled: false }, scrollBeyondLastLine: false,
-      fontSize: fontSizeRef.current,
+      ...fontRef.current,
     });
     const model = { original: editor.createModel(original, language), modified: editor.createModel(modified, language) };
     instance.setModel(model);
@@ -33,8 +35,8 @@ export default function MonacoDiffPreview({ original, modified, filename, sideBy
     diff.current?.updateOptions({ renderSideBySide: sideBySide, ignoreTrimWhitespace: ignoreWhitespace });
   }, [original, modified, language, sideBySide, ignoreWhitespace]);
   useEffect(() => {
-    diff.current?.updateOptions({ fontSize: editorFontSize });
-  }, [editorFontSize]);
+    diff.current?.updateOptions(monacoFontOptions(editorFontSize, codeLigatures));
+  }, [editorFontSize, codeLigatures]);
   useEffect(() => { if (direction) diff.current?.goToDiff(direction.value); }, [direction]);
   useEffect(() => { editor.setTheme(theme === "daylight" ? "vs" : "vs-dark"); }, [theme]);
   return <div ref={host} className="min-h-0 min-w-0 flex-1" />;

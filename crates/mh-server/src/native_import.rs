@@ -5,6 +5,7 @@ use std::{
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path as AxumPath, Query, State},
     http::StatusCode,
 };
@@ -28,7 +29,7 @@ use crate::{
 
 pub(crate) struct ImportSource {
     pub adapter_id: String,
-    pub adapter: AdapterConfig,
+    pub adapter: Option<AdapterConfig>,
     pub transcript: NativeTranscript,
 }
 
@@ -134,7 +135,54 @@ async fn load(
             "The native transcript is unavailable.",
         )
     })?;
+    if hidden_from_import(state, &transcript.session) {
+        return Err(err_resp(
+            StatusCode::NOT_FOUND,
+            "The native transcript is unavailable.",
+        ));
+    }
     Ok((profile, adapter, transcript))
+}
+
+fn hidden_from_import(state: &AppState, session: &NativeSession) -> bool {
+    if session.internal {
+        return true;
+    }
+    let Some(cwd) = session.cwd.as_deref() else {
+        return false;
+    };
+    let path = Path::new(cwd);
+    let canonical = dunce::canonicalize(path).ok();
+    let paths = &state.switch.app_paths;
+    let is_internal_path = |path: &Path| {
+        let under = |root: &Path| {
+            path.starts_with(root)
+                || dunce::canonicalize(root).is_ok_and(|root| path.starts_with(root))
+        };
+        under(&paths.data_dir) || under(&paths.workspaces_dir) || in_managed_checkout(path)
+    };
+    is_internal_path(path) || canonical.as_deref().is_some_and(is_internal_path)
+}
+
+fn in_managed_checkout(path: &Path) -> bool {
+    for ancestor in path.ancestors() {
+        if ancestor
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "_integration" || name.starts_with("_exec_"))
+            && ancestor
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|dir| dir.ends_with(".meta-harness/worktrees"))
+        {
+            return true;
+        }
+        // A separate repository nested inside a checkout has its own native history.
+        if ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    false
 }
 
 async fn target(
@@ -258,6 +306,9 @@ pub async fn list(
             }
         };
         for session in rows {
+            if hidden_from_import(&state, &session) {
+                continue;
+            }
             let reference = mh_acp::store_profile_session(directory.as_deref(), &session.native_id);
             let already_managed = managed[id].contains(&reference);
             if already_managed && !query.include_managed {
@@ -325,6 +376,12 @@ pub struct ImportRequest {
     adapter_id: String,
     native_id: String,
     profile: Option<NativeProfile>,
+    #[serde(flatten)]
+    options: ImportOptions,
+}
+
+#[derive(Deserialize)]
+struct ImportOptions {
     target: ImportTarget,
     title: Option<String>,
     orchestrator_member: Option<String>,
@@ -348,6 +405,69 @@ async fn run_import(state: AppState, body: ImportRequest) -> ApiResult<Value> {
         body.profile,
     )
     .await?;
+    finish_import(
+        state,
+        body.options,
+        ImportSource {
+            adapter_id: body.adapter_id,
+            adapter: Some(adapter),
+            transcript,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct UploadedImport {
+    project_id: Option<String>,
+}
+
+pub async fn import_upload(
+    State(state): State<AppState>,
+    Query(query): Query<UploadedImport>,
+    bytes: Bytes,
+) -> ApiResult<Value> {
+    tokio::spawn(async move {
+        let parsed = tokio::task::spawn_blocking(move || {
+            mh_acp::native_import::parse_upload(&bytes, chrono::Utc::now().timestamp_millis())
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        let (adapter_id, transcript) = parsed.ok_or_else(|| {
+            err_resp(
+                StatusCode::BAD_REQUEST,
+                "Choose a Codex, Claude Code, or Antigravity JSONL trajectory with chat messages.",
+            )
+        })?;
+        let options = ImportOptions {
+            target: query.project_id.map_or(ImportTarget::Quick, |project_id| {
+                ImportTarget::Project { project_id }
+            }),
+            title: None,
+            orchestrator_member: None,
+            members: None,
+        };
+        finish_import(
+            state,
+            options,
+            ImportSource {
+                adapter_id: adapter_id.to_owned(),
+                adapter: None,
+                transcript,
+            },
+        )
+        .await
+    })
+    .await
+    .map_err(internal)?
+}
+
+async fn finish_import(
+    state: AppState,
+    body: ImportOptions,
+    source: ImportSource,
+) -> ApiResult<Value> {
     let config = state.switch.config.read().await.clone();
     let personas = state
         .switch
@@ -355,8 +475,14 @@ async fn run_import(state: AppState, body: ImportRequest) -> ApiResult<Value> {
         .list_global_personas()
         .map_err(internal)?;
     let mut handles = body.members.unwrap_or_default();
-    if !handles.contains(&body.adapter_id) {
-        handles.insert(0, body.adapter_id.clone());
+    if !config.adapters.contains_key(&source.adapter_id) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "The source harness is not configured.",
+        ));
+    }
+    if !handles.contains(&source.adapter_id) {
+        handles.insert(0, source.adapter_id.clone());
     }
     let members = handles
         .into_iter()
@@ -408,7 +534,7 @@ async fn run_import(state: AppState, body: ImportRequest) -> ApiResult<Value> {
         ImportTarget::Auto => {
             let workspace = target(
                 &state,
-                transcript.session.cwd.as_deref(),
+                source.transcript.session.cwd.as_deref(),
                 &local_projects(&state, &projects),
             )
             .await;
@@ -430,24 +556,14 @@ async fn run_import(state: AppState, body: ImportRequest) -> ApiResult<Value> {
     let session_request = CreateSessionRequest {
         title: body
             .title
-            .or_else(|| Some(transcript.session.title.clone())),
+            .or_else(|| Some(source.transcript.session.title.clone())),
         orchestrator_member: body
             .orchestrator_member
-            .or_else(|| Some(body.adapter_id.clone())),
+            .or_else(|| Some(source.adapter_id.clone())),
         isolation_mode: None,
         confirm_before_dispatch: None,
         permission_policy: None,
         members: Some(members),
     };
-    create_session_workspace(
-        state,
-        project_id,
-        session_request,
-        Some(ImportSource {
-            adapter_id: body.adapter_id,
-            adapter,
-            transcript,
-        }),
-    )
-    .await
+    create_session_workspace(state, project_id, session_request, Some(source)).await
 }

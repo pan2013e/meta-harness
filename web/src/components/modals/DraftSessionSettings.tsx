@@ -2,6 +2,7 @@ import { composerDraftKey, useAppStore, type DraftSettings } from "../../store/u
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { Select, Switch } from "../common/FormControls";
 import { OrchestratorPicker } from "../common/OrchestratorPicker";
+import { UNLIMITED_HOPS } from "../../hopLimit";
 
 export function DraftSessionSettings() {
   const key = useAppStore(s => composerDraftKey(undefined, s.activeProjectId));
@@ -28,7 +29,8 @@ export function DraftSessionSettings() {
     </div>
     <div className="space-y-1"><label htmlFor="draft-hops">Agent hop limit</label>
       <Select id="draft-hops" value={String(settings.max_hops ?? "")}
-        options={[{value: "", label: "Use app default"}, ...Array.from({length: 15}, (_, i) => ({ value: String(i+2), label: String(i+2) }))]}
+        options={[{value: "", label: "Use app default"}, ...Array.from({length: 31}, (_, i) => ({ value: String(i+2), label: String(i+2) })),
+          {value: String(UNLIMITED_HOPS), label: "Unlimited"}]}
         onChange={value => change({max_hops: value ? Number(value) : undefined})} />
     </div>
   </fieldset>;

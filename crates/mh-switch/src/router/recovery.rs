@@ -83,6 +83,7 @@ impl SwitchEngine {
                             work_cwd,
                             branch,
                             commit,
+                            Some(current.head()),
                             &member.handle,
                             true,
                         )

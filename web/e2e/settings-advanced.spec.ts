@@ -69,6 +69,12 @@ test("saves the project Git author preference", async ({ page, workspace, hasTou
 
 test("resets advanced session controls without changing project defaults", async ({ page, request, workspace, hasTouch }) => {
   const endpoint = "/api/sessions/" + workspace.sessionId;
+  const readControls = async () => {
+    const response = await request.get(endpoint);
+    const { session } = await response.json();
+    return [session.guidance_mode, session.max_hops, session.check_command_override];
+  };
+  const defaults = await readControls();
   const changed = await request.patch(endpoint, { data: {
     guidance_mode: "interrupt", max_hops: 9, check_command_override: "npm run custom",
   } });
@@ -81,11 +87,7 @@ test("resets advanced session controls without changing project defaults", async
   await settings.getByRole("button", { name: "Reset advanced settings to defaults" }).first().click();
   await page.getByRole("dialog", { name: "Reset advanced settings?" })
     .getByRole("button", { name: "Reset settings" }).click();
-  await expect.poll(async () => {
-    const response = await request.get(endpoint);
-    const { session } = await response.json();
-    return [session.guidance_mode, session.max_hops, session.check_command_override];
-  }).toEqual(["queue", 6, null]);
+  await expect.poll(readControls).toEqual(defaults);
 });
 
 test("keeps background defaults visible and puts per-harness overrides one level deep", async ({ page, workspace, hasTouch }) => {

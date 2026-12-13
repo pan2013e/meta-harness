@@ -131,9 +131,9 @@ describe("worktree settings", () => {
     };
     const fix = vi.spyOn(api, "requestCheckFix").mockResolvedValue({ message: card });
     const view = render(<PostMergeCheckCard message={card} currentCommit="different" />);
-    expect(screen.queryByRole("button", { name: "Fix" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Request fix" })).toBeNull();
     view.rerender(<PostMergeCheckCard message={card} currentCommit="bad" />);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Fix" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Request fix" })); });
     await waitFor(() => expect(fix).toHaveBeenCalledOnce());
     expect(fix).toHaveBeenCalledWith("s", "bad");
     const requested = await screen.findByRole("button", { name: "Fix requested" }) as HTMLButtonElement;

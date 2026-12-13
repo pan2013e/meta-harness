@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand";
-import type { ChatMessage, ModelSelection, Session, SessionMember } from "../types/api";
+import type { ChatMessage, ModelSelection, Session, SessionMember, TaskMode } from "../types/api";
 import type { AppState } from "./useAppStore";
 
 export type DraftSettings = Partial<Pick<Session,
@@ -8,12 +8,13 @@ export type DraftSettings = Partial<Pick<Session,
 
 export interface ComposerDraft {
   settings?: DraftSettings;
+  taskMode?: TaskMode;
   text: string;
   quotes: Array<{ id: string; author: string; text: string; href?: string }>;
   images: Array<{ file: File; url: string }>;
   modelOverrides: Record<string, ModelSelection>;
   sending: boolean;
-  pending?: { id: string; content: string; imageCount: number; preparing: boolean };
+  pending?: { id: string; content: string; attachmentCount: number; preparing: boolean; uploadProgress?: number };
   retry?: { id: string; content: string; overrides: string; imageUrls: string[] };
 }
 

@@ -88,6 +88,7 @@ impl ManagedMemberClient {
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
         activity: Arc<TurnActivity>,
+        background_wait: Option<crate::client::BackgroundWaitOptions>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if let Some(provider) = self.approval_provider {
             tokio::time::timeout(
@@ -102,7 +103,18 @@ impl ManagedMemberClient {
             .map_err(|_| AcpError::Timeout("Applying the harness approval mode".into()))??;
         }
         self.client
-            .prompt_with_images(turn_id, text, images, listener, activity)
+            .prompt_with_images(
+                turn_id,
+                text,
+                images,
+                listener,
+                activity,
+                background_wait.map(|mut options| {
+                    options.claude_legacy_hints = self.adapter_id == "claude"
+                        || self.approval_provider == Some("claude_local");
+                    options
+                }),
+            )
             .await
     }
 }

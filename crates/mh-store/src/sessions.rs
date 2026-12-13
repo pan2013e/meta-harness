@@ -28,6 +28,7 @@ pub struct PatchSessionParams {
     pub title: Option<String>,
     pub orchestrator_member: Option<Option<String>>,
     pub confirm_before_dispatch: Option<bool>,
+    pub auto_handoff_on_rate_limit: Option<bool>,
     pub max_hops: Option<u32>,
     pub permission_policy: Option<PermissionPolicy>,
     pub working_summary: Option<String>,
@@ -82,6 +83,26 @@ impl Store {
         params_in: CreateSessionParams,
         initial_members: Vec<CreateSessionMember>,
         import: Option<&crate::native_import::ImportHistory>,
+    ) -> Result<(Session, Vec<SessionMember>), StoreError> {
+        self.create_session_seeded(params_in, initial_members, import, None)
+    }
+
+    pub fn create_historical_session(
+        &self,
+        params: CreateSessionParams,
+        members: Vec<CreateSessionMember>,
+        provenance: &crate::NewMessageParams,
+    ) -> Result<Session, StoreError> {
+        self.create_session_seeded(params, members, None, Some(provenance))
+            .map(|(session, _)| session)
+    }
+
+    fn create_session_seeded(
+        &self,
+        params_in: CreateSessionParams,
+        initial_members: Vec<CreateSessionMember>,
+        import: Option<&crate::native_import::ImportHistory>,
+        provenance: Option<&crate::NewMessageParams>,
     ) -> Result<(Session, Vec<SessionMember>), StoreError> {
         let now = now_millis();
         let id = params_in
@@ -153,6 +174,20 @@ impl Store {
                 *source = Self::read_member(&tx, &id, &source.handle)?;
             }
         }
+        if let Some(provenance) = provenance {
+            tx.execute(
+                "UPDATE sessions SET workspace_backend_override = 'native' WHERE id = ?1",
+                [&id],
+            )?;
+            crate::messages::insert_message_record(
+                &tx,
+                &uuid::Uuid::new_v4().to_string(),
+                provenance,
+                "[]",
+                &provenance.metadata.to_string(),
+                now,
+            )?;
+        }
         let session = read_session(&tx, &id)?;
         tx.commit()?;
         Ok((session, members))
@@ -169,6 +204,16 @@ impl Store {
         member: &SessionMember,
         title: &str,
     ) -> Result<Session, StoreError> {
+        self.create_side_chat_with_history(parent, member, title, true)
+    }
+
+    pub fn create_side_chat_with_history(
+        &self,
+        parent: &Session,
+        member: &SessionMember,
+        title: &str,
+        include_parent_history: bool,
+    ) -> Result<Session, StoreError> {
         let id = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let now = now_millis();
         let mut conn = self.conn()?;
@@ -177,9 +222,9 @@ impl Store {
             "INSERT INTO sessions (id, project_id, title, isolation_mode, max_hops, permission_policy,
                                   created_at, updated_at, side_chat_parent_id, side_chat_anchor_seq, orchestrator_member)
              SELECT ?2, project_id, ?3, 'shared_cwd', 0, 'require_approval', ?4, ?4, id,
-                    COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0), ?5
+                    CASE WHEN ?6 THEN COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0) END, ?5
              FROM sessions WHERE id = ?1 AND side_chat_parent_id IS NULL AND archived_at IS NULL",
-            params![parent.id, id, title, now, member.handle],
+            params![parent.id, id, title, now, member.handle, include_parent_history],
         )?;
         if created == 0 {
             return Err(StoreError::Validation(
@@ -309,7 +354,7 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
                  FROM sessions WHERE project_id = ?1 AND side_chat_parent_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -321,7 +366,7 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
                  FROM sessions WHERE project_id IS NULL AND side_chat_parent_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -352,7 +397,7 @@ impl Store {
                     integration_branch, integration_wt_path, isolation_mode,
                     orchestrator_member, confirm_before_dispatch, max_hops,
                     permission_policy, working_summary, archived_at, created_at, updated_at,
-                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
              FROM sessions{where_clause} ORDER BY updated_at DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -376,6 +421,9 @@ impl Store {
         }
         if let Some(c) = patch.confirm_before_dispatch {
             current.confirm_before_dispatch = c;
+        }
+        if let Some(value) = patch.auto_handoff_on_rate_limit {
+            current.auto_handoff_on_rate_limit = value;
         }
         if let Some(m) = patch.max_hops {
             current.max_hops = m;
@@ -411,8 +459,8 @@ impl Store {
              SET title = ?1, orchestrator_member = ?2, confirm_before_dispatch = ?3,
                  max_hops = ?4, permission_policy = ?5, working_summary = ?6, archived_at = ?7,
                  updated_at = ?8, pinned = ?9, guidance_mode = ?10, check_command_override = ?11,
-                 workspace_backend_override = ?12, active_whiteboard_id = ?13
-             WHERE id = ?14",
+                 workspace_backend_override = ?12, active_whiteboard_id = ?13, auto_handoff_on_rate_limit = ?14
+             WHERE id = ?15",
             params![
                 current.title,
                 current.orchestrator_member,
@@ -429,6 +477,7 @@ impl Store {
                     .workspace_backend_override
                     .map(WorkspaceBackendKind::as_str),
                 current.active_whiteboard_id,
+                current.auto_handoff_on_rate_limit,
                 id,
             ],
         )?;
@@ -640,7 +689,7 @@ impl Store {
                        integration_branch, integration_wt_path, isolation_mode,
                        orchestrator_member, confirm_before_dispatch, max_hops,
                        permission_policy, working_summary, archived_at, created_at, updated_at,
-                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq",
+                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit",
         )?;
         let archived: Vec<Session> = stmt
             .query_map([], map_session_row)?
@@ -1107,7 +1156,7 @@ fn read_session(conn: &rusqlite::Connection, id: &str) -> Result<Session, StoreE
                 integration_branch, integration_wt_path, isolation_mode,
                 orchestrator_member, confirm_before_dispatch, max_hops,
                 permission_policy, working_summary, archived_at, created_at, updated_at,
-                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq, auto_handoff_on_rate_limit
          FROM sessions WHERE id = ?1",
         [id],
         map_session_row,
@@ -1150,6 +1199,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         active_whiteboard_id: row.get(22)?,
         side_chat_parent_id: row.get(23)?,
         side_chat_anchor_seq: row.get(24)?,
+        auto_handoff_on_rate_limit: row.get(25)?,
     })
 }
 

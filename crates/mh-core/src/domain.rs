@@ -148,6 +148,10 @@ impl PermissionPolicy {
     }
 }
 
+/// Session hop limit that never pauses a chain. Counters only advance while
+/// `hops_used < max_hops`, so the ordinary limit checks need no special case.
+pub const UNLIMITED_HOPS: u32 = u32::MAX;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -160,6 +164,9 @@ pub struct Session {
     pub isolation_mode: IsolationMode,
     pub orchestrator_member: Option<String>,
     pub confirm_before_dispatch: bool,
+    #[serde(default)]
+    pub auto_handoff_on_rate_limit: bool,
+    /// Agent hops before the chain pauses for confirmation. [`UNLIMITED_HOPS`] never pauses.
     pub max_hops: u32,
     pub permission_policy: PermissionPolicy,
     pub working_summary: String,
@@ -190,6 +197,10 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCheckStatus {
     pub commit_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_sha256: Option<String>,
     pub status: GitCheckOutcome,
     pub summary: String,
     pub output_excerpt: String,
@@ -264,6 +275,7 @@ pub enum MemberStatus {
     RunningTool,
     Consulting,
     WaitingPermission,
+    WaitingBackground,
     Error,
 }
 
@@ -805,6 +817,8 @@ pub struct SessionActivity {
     pub pending_question_count: usize,
     pub hop_paused: bool,
     pub latest_msg_seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_msg_seq: Option<i64>,
 }
 
 /// Multiplexed WebSocket event envelope broadcast from `mh-server` to web clients.
@@ -875,6 +889,8 @@ pub enum WsEvent {
         active_model: Option<String>,
         active_effort: Option<String>,
         turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chain_id: Option<String>,
     },
     #[serde(rename = "trajectory.event")]
     TrajectoryEvent {

@@ -206,9 +206,9 @@ pub async fn recover(
                     let merged = apply_recovered_commit(&state, &session, &repo, &integration, branch, &commit).await?;
                     drop(_merge);
                     drop(_checkouts);
-                    if let Some(merged) = merged {
+                    if let Some((merged, previous_head)) = merged {
                         state.switch.after_integration_commit(
-                            &session, &turn, &integration, branch, merged, "git-broker",
+                            &session, &turn, &integration, branch, merged, Some(&previous_head), "git-broker",
                         ).await;
                     }
                 }
@@ -224,7 +224,7 @@ pub async fn recover(
                     kind: mh_core::MessageKind::MergeNotice,
                     content: format!("Recovered Git work was {decision}. The recovery branch is available for review."),
                     turn_id: Some(turn.clone()),
-                    metadata: json!({"off_branch_decision_for": turn, "off_branch_decision": decision}),
+                    metadata: json!({"off_branch_decision_for": turn, "off_branch_decision": decision, "resolved_recovery_turn": turn}),
                 }).map_err(SwitchError::from).map_err(map_switch_err)?;
                 let _ = state.switch.events_tx.send(WsEvent::ChatMessageCreated { message: notice.clone() });
                 Ok(Json(json!({"recovered": true, "message": notice})))
@@ -263,7 +263,15 @@ pub async fn recover(
                         diff_stat: diff.diff_stat,
                     });
                 }
-                Ok(Json(json!({"recovered": true})))
+                let message = state.switch.store.append_message(mh_store::NewMessageParams {
+                    id: None, session_id: id.clone(), chain_id: format!("ch_{turn}"), parent_msg_id: None,
+                    sender_kind: mh_core::SenderKind::System, sender_id: "git-broker".into(),
+                    recipients: Vec::new(), kind: mh_core::MessageKind::MergeNotice,
+                    content: if apply { "Applied interrupted Git work." } else { "Discarded interrupted Git work." }.into(),
+                    turn_id: Some(turn.clone()), metadata: json!({"resolved_recovery_turn": turn}),
+                }).map_err(SwitchError::from).map_err(map_switch_err)?;
+                let _ = state.switch.events_tx.send(WsEvent::ChatMessageCreated { message: message.clone() });
+                Ok(Json(json!({"recovered": true,"message":message})))
             }
         }
     })
@@ -278,13 +286,17 @@ async fn apply_recovered_commit(
     integration: &FsPath,
     branch: &str,
     commit: &str,
-) -> Result<Option<String>, RouteError> {
+) -> Result<Option<(String, String)>, RouteError> {
     let merged = mh_acp::worktree::merge_published_member(integration, branch, commit, false)
         .await
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
     match merged {
-        mh_acp::MergeOutcome::Clean { merged_sha, .. } => {
+        mh_acp::MergeOutcome::Clean {
+            merged_sha,
+            previous_head,
+            ..
+        } => {
             if let Ok(diff) = mh_acp::get_session_diff_summary(
                 repo,
                 integration,
@@ -301,7 +313,7 @@ async fn apply_recovered_commit(
                     diff_stat: diff.diff_stat,
                 });
             }
-            Ok(Some(merged_sha))
+            Ok(Some((merged_sha, previous_head)))
         }
         mh_acp::MergeOutcome::NoChanges => Ok(None),
         mh_acp::MergeOutcome::Conflict {

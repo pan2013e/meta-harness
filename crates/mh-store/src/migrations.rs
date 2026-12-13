@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 45;
+pub const LATEST_SCHEMA_VERSION: i64 = 54;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -895,6 +895,153 @@ pub(crate) fn apply_migrations_through(
             COMMIT;",
         )?;
     }
+    if current_ver < 46 && latest_version >= 46 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE inbox_marks (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                snoozed_until INTEGER,
+                PRIMARY KEY (session_id, request_id)
+            );
+            CREATE INDEX idx_messages_inbox ON messages(session_id, kind)
+            WHERE kind IN ('permission_card', 'user_question', 'dispatch_card');
+            INSERT INTO schema_migrations(version) VALUES (46);
+            COMMIT;",
+        )?;
+    }
+    if current_ver < 47 && latest_version >= 47 {
+        use crate::inbox::{AWAITING_DISPATCH, RECOVERY_CANDIDATE};
+        conn.execute_batch(&format!(
+            "BEGIN;
+            CREATE INDEX idx_messages_inbox_recovery ON messages(session_id, seq DESC)
+            WHERE {RECOVERY_CANDIDATE};
+            CREATE INDEX idx_messages_inbox_awaiting_dispatch ON messages(session_id)
+            WHERE {AWAITING_DISPATCH};
+            CREATE INDEX idx_trajectories_inbox_results ON turn_trajectories(finished_at, session_id)
+            WHERE status = 'completed';
+            INSERT INTO schema_migrations(version) VALUES (47);
+            COMMIT;",
+        ))?;
+    }
+    if current_ver < 48 && latest_version >= 48 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE inbox_progress (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                seen_seq INTEGER NOT NULL DEFAULT 0,
+                reviewed_base TEXT,
+                reviewed_head TEXT,
+                applied_as_patch INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO inbox_progress(session_id, seen_seq)
+                SELECT id, COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0) FROM sessions;
+            CREATE TABLE inbox_dismissed_follow_ups (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                follow_up TEXT NOT NULL,
+                PRIMARY KEY(session_id, follow_up)
+            );
+            INSERT INTO schema_migrations(version) VALUES (48);
+            COMMIT;",
+        )?;
+    }
+    if current_ver < 49 && latest_version >= 49 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE chat_push_notices (
+                id TEXT PRIMARY KEY,
+                login_id TEXT NOT NULL REFERENCES job_push_devices(login_id) ON DELETE CASCADE,
+                event_key TEXT NOT NULL,
+                target_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                due_at INTEGER,
+                UNIQUE(login_id, event_key)
+            );
+            CREATE INDEX idx_chat_push_due ON chat_push_notices(due_at) WHERE due_at IS NOT NULL;
+            CREATE INDEX idx_chat_push_expiry ON chat_push_notices(created_at);
+            CREATE INDEX idx_scheduled_job_runs_session ON scheduled_job_runs(session_id);
+            INSERT INTO schema_migrations(version) VALUES (49);
+            COMMIT;",
+        )?;
+    }
+    if current_ver < 50 && latest_version >= 50 {
+        use crate::turn_recovery::OPEN_RECOVERY;
+        conn.execute_batch(&format!(
+            "BEGIN;
+             ALTER TABLE sessions ADD COLUMN auto_handoff_on_rate_limit INTEGER NOT NULL DEFAULT 0;
+             CREATE INDEX idx_messages_pending_turn_recovery ON messages(session_id, seq DESC)
+                 WHERE {OPEN_RECOVERY};
+             INSERT INTO schema_migrations(version) VALUES (50);
+             COMMIT;",
+        ))?;
+    }
+    if current_ver < 51 && latest_version >= 51 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE task_guidance (
+                id TEXT PRIMARY KEY,
+                session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                topic TEXT NOT NULL,
+                required INTEGER NOT NULL,
+                input_json TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                CHECK ((session_id IS NULL) != (project_id IS NULL))
+             );
+             CREATE UNIQUE INDEX idx_chat_guidance ON task_guidance(session_id, topic, required) WHERE session_id IS NOT NULL;
+             CREATE UNIQUE INDEX idx_project_guidance ON task_guidance(project_id, topic, required) WHERE project_id IS NOT NULL;
+             INSERT INTO schema_migrations(version) VALUES (51);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 52 && latest_version >= 52 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE sketchboard_plan_runs RENAME TO old_plan_runs;
+             CREATE TABLE sketchboard_plan_runs (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                board_id TEXT REFERENCES whiteboards(id) ON DELETE CASCADE,
+                active INTEGER NOT NULL,
+                state_json TEXT NOT NULL
+             );
+             INSERT INTO sketchboard_plan_runs SELECT * FROM old_plan_runs ORDER BY rowid;
+             DROP TABLE old_plan_runs;
+             CREATE UNIQUE INDEX idx_active_sketchboard_plan_session ON sketchboard_plan_runs(session_id) WHERE active = 1;
+             CREATE INDEX idx_sketchboard_plan_board ON sketchboard_plan_runs(board_id);
+             INSERT INTO schema_migrations(version) VALUES (52);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 53 && latest_version >= 53 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE session_versions (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                commit_sha TEXT NOT NULL,
+                name TEXT,
+                chain_id TEXT,
+                PRIMARY KEY(session_id, commit_sha)
+             );
+             INSERT INTO schema_migrations(version) VALUES (53);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 54 && latest_version >= 54 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE session_versions ADD COLUMN previous_head TEXT;
+             ALTER TABLE session_versions ADD COLUMN integrated_at INTEGER;
+             UPDATE session_versions SET integrated_at = 0 WHERE chain_id IS NOT NULL;
+             CREATE INDEX idx_session_versions_recent ON session_versions(session_id, integrated_at DESC)
+                 WHERE integrated_at IS NOT NULL;
+             CREATE INDEX idx_session_versions_named ON session_versions(session_id, commit_sha)
+                 WHERE name IS NOT NULL;
+             INSERT INTO schema_migrations(version) VALUES (54);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1168,6 +1315,8 @@ mod tests {
             .set_last_git_check(
                 "s",
                 &GitCheckStatus {
+                    chain_id: None,
+                    command_sha256: None,
                     commit_sha: "oid".into(),
                     status: GitCheckOutcome::Passed,
                     summary: "passed".into(),

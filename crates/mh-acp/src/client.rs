@@ -16,6 +16,7 @@ use mh_core::{
     ChatImage, DiscoveredConfigOption, PermissionPolicy, PermissionRule, TrajectoryEventKind,
 };
 
+use crate::background_work::{self, BackgroundWork};
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, WorkspaceBroker};
 use crate::platform::resolve_command;
 use crate::protocol::{
@@ -52,6 +53,24 @@ pub trait TurnStreamListener: Send + Sync {
     async fn on_thought_delta(&self, turn_id: &str, delta: String);
     async fn on_trajectory_event(&self, turn_id: &str, kind: TrajectoryEventKind, payload: Value);
     async fn on_config_options_updated(&self, options: Vec<DiscoveredConfigOption>);
+    async fn on_background_wait(&self, _turn_id: &str) {}
+}
+
+#[derive(Clone, Copy)]
+pub struct BackgroundWaitOptions {
+    pub cap: Duration,
+    pub quiet: Duration,
+    pub(crate) claude_legacy_hints: bool,
+}
+
+impl BackgroundWaitOptions {
+    pub fn new(cap: Duration, quiet: Duration) -> Self {
+        Self {
+            cap,
+            quiet,
+            claude_legacy_hints: false,
+        }
+    }
 }
 
 struct TurnStreamAccumulator {
@@ -67,6 +86,65 @@ struct TurnStreamAccumulator {
     subagent_sessions: HashMap<String, String>,
     network_deadline: watch::Sender<Option<tokio::time::Instant>>,
     activity: Arc<TurnActivity>,
+    background: Option<BackgroundWork>,
+    claude_legacy_hints: bool,
+}
+
+fn background_activity(method: &str, frame: &Value) -> bool {
+    if frame.get("id").is_some() {
+        // The reader has already limited these to brokered turn requests.
+        return true;
+    }
+    method == "session/update"
+        && matches!(
+            frame["params"]["update"]["sessionUpdate"]
+                .as_str()
+                .or_else(|| frame["params"]["update"]["kind"].as_str()),
+            Some(
+                "agent_message_chunk"
+                    | "agent_thought_chunk"
+                    | "message"
+                    | "thought"
+                    | "plan"
+                    | "tool_call"
+                    | "tool_call_update"
+                    | "async_task_spawned"
+                    | "async_task_progress"
+                    | "async_task_state_update"
+            )
+        )
+}
+
+fn initialize_params(
+    provider: Option<&str>,
+    supports_questions: bool,
+) -> Result<Value, serde_json::Error> {
+    let params = InitializeParams {
+        protocol_version: 1,
+        client_info: ClientInfo {
+            name: "meta-harness".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        },
+        client_capabilities: ClientCapabilities {
+            fs: FsCapabilities {
+                read_text_file: true,
+                write_text_file: true,
+            },
+            terminal: true,
+            elicitation: supports_questions.then(|| json!({"form": {}})),
+        },
+    };
+    let mut value = serde_json::to_value(params)?;
+    if matches!(provider, Some("claude_local" | "codex_local")) {
+        // In Claude ACP 0.117.1 and Codex ACP 2.14.1 the AIR envelope also
+        // selects AIR metadata and report shapes (tools, subagent capability,
+        // and model/question metadata). Request only asyncTasks. Native child
+        // sessions, diff patches and other negotiated features stay unrequested.
+        value["clientCapabilities"]["_meta"] = json!({
+            "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
+        });
+    }
+    Ok(value)
 }
 
 fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
@@ -88,6 +166,32 @@ fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn initialize_advertises_only_async_tasks_to_claude_and_codex() {
+        for (command, expected_air) in [
+            ("claude-agent-acp", true),
+            ("codex-acp", true),
+            ("agy", false),
+            ("gemini", false),
+            ("mock-agent", false),
+        ] {
+            let provider = crate::approval::acp_provider("", command, &[]);
+            let params = initialize_params(provider, true).unwrap();
+            let capabilities = &params["clientCapabilities"];
+            assert_eq!(capabilities["elicitation"], json!({"form": {}}));
+            if expected_air {
+                assert_eq!(
+                    capabilities["_meta"],
+                    json!({
+                        "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}
+                    })
+                );
+            } else {
+                assert!(capabilities.get("_meta").is_none(), "{command}");
+            }
+        }
+    }
 
     #[test]
     fn correlates_structured_codex_switch_calls_without_matching_shell_requests() {
@@ -113,6 +217,7 @@ struct PendingRequests {
 }
 
 struct PendingRequest {
+    is_prompt: bool,
     waiter: oneshot::Sender<Result<JsonRpcResponse, AcpError>>,
     config_change: Option<(String, String, Option<String>)>,
 }
@@ -135,6 +240,7 @@ pub struct AcpClient {
     adapter: String,
     is_agy: bool,
     is_codex: bool,
+    provider: Option<&'static str>,
     process: Mutex<WorkerProcess>,
     stdin: Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
     next_id: AtomicI64,
@@ -300,6 +406,7 @@ impl AcpClient {
             }
         });
 
+        let provider = crate::approval::acp_provider("", command, args);
         let client = Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
             let weak_for_reader = weak.clone();
             let pending_for_reader = Arc::clone(&pending);
@@ -357,6 +464,11 @@ impl AcpClient {
                             ))
                         && let Some(this) = weak_for_reader.upgrade()
                         && let Some(stream) = this.active_stream.lock().await.as_ref()
+                        && (!stream
+                            .background
+                            .as_ref()
+                            .is_some_and(BackgroundWork::response_received)
+                            || (method != "session/update" && background_activity(method, &val)))
                     {
                         stream.activity.record();
                     }
@@ -397,6 +509,17 @@ impl AcpClient {
                                         option.current_value = Some(value);
                                     }
                                 }
+                                if request.is_prompt
+                                    && resp.error.is_none()
+                                    && let Some(this) = weak_for_reader.upgrade()
+                                    && let Some(stream) = this.active_stream.lock().await.as_mut()
+                                    && let Some(work) = &mut stream.background
+                                    && work.mark_response()
+                                {
+                                    // The reader sees the response before any later frames.
+                                    stream.after_step_boundary = true;
+                                    stream.activity.record();
+                                }
                                 let _ = request.waiter.send(Ok(resp));
                             }
                         }
@@ -406,11 +529,10 @@ impl AcpClient {
             });
 
             Self {
-                adapter: crate::approval::acp_provider("", command, args)
-                    .unwrap_or(command)
-                    .to_owned(),
+                adapter: provider.unwrap_or(command).to_owned(),
                 is_agy: crate::profile::is_agy(command),
-                is_codex: crate::approval::acp_provider("", command, args) == Some("codex_local"),
+                is_codex: provider == Some("codex_local"),
+                provider,
                 process: Mutex::new(process),
                 stdin: Mutex::new(stdin),
                 next_id: AtomicI64::new(1),
@@ -433,28 +555,8 @@ impl AcpClient {
     }
 
     pub async fn initialize(&self) -> Result<InitializeResult, AcpError> {
-        let params = InitializeParams {
-            protocol_version: 1,
-            client_info: ClientInfo {
-                name: "meta-harness".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-            },
-            client_capabilities: ClientCapabilities {
-                fs: FsCapabilities {
-                    read_text_file: true,
-                    write_text_file: true,
-                },
-                terminal: true,
-                elicitation: self
-                    .broker
-                    .supports_questions()
-                    .await
-                    .then(|| json!({"form": {}})),
-            },
-        };
-        let raw = self
-            .request("initialize", serde_json::to_value(params)?)
-            .await?;
+        let params = initialize_params(self.provider, self.broker.supports_questions().await)?;
+        let raw = self.request("initialize", params).await?;
         let init = decode_initialize(&self.adapter, raw)?;
         *self.agent_capabilities.write().await = init.clone();
         Ok(init)
@@ -709,6 +811,7 @@ impl AcpClient {
             &[],
             listener,
             Arc::new(TurnActivity::default()),
+            None,
         )
         .await
     }
@@ -720,6 +823,7 @@ impl AcpClient {
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
         activity: Arc<TurnActivity>,
+        background_wait: Option<BackgroundWaitOptions>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if !images.is_empty()
             && self
@@ -758,7 +862,10 @@ impl AcpClient {
                 codex_switch_calls: HashMap::new(),
                 subagent_sessions: HashMap::new(),
                 network_deadline,
-                activity,
+                activity: Arc::clone(&activity),
+                background: background_wait.map(|_| BackgroundWork::default()),
+                claude_legacy_hints: background_wait
+                    .is_some_and(|options| options.claude_legacy_hints),
             });
         }
 
@@ -770,12 +877,12 @@ impl AcpClient {
             data: image.encode(),
         }));
         let params = PromptParams {
-            session_id: sid,
+            session_id: sid.clone(),
             prompt,
         };
 
         let request = self.request("session/prompt", serde_json::to_value(params)?);
-        let rpc_res = tokio::select! {
+        let mut rpc_res = tokio::select! {
             biased;
             result = request => result,
             () = wait_for_network_recovery(network_recovery.clone()) => Err(AcpError::Network(
@@ -783,11 +890,29 @@ impl AcpClient {
             )),
         };
 
+        let mut drained_stream = None;
+        if let Some(options) = background_wait
+            && rpc_res.as_ref().is_ok_and(|result| {
+                result["stopReason"]
+                    .as_str()
+                    .is_some_and(|reason| reason != "cancelled")
+            })
+        {
+            let _observation = activity.pause();
+            match self
+                .drain_background(&sid, &activity, turn_id, &*listener, options)
+                .await
+            {
+                Ok(stream) => drained_stream = stream,
+                Err(error) => rpc_res = Err(error),
+            }
+        }
+
         // Flush any remaining buffered deltas before returning
         let _flush = self.stream_flush.lock().await;
         let (final_text_tail, final_thought_tail, output, trajectory) = {
             let mut guard = self.active_stream.lock().await;
-            if let Some(mut acc) = guard.take() {
+            if let Some(mut acc) = drained_stream.or_else(|| guard.take()) {
                 (
                     std::mem::take(&mut acc.text_buf),
                     std::mem::take(&mut acc.thought_buf),
@@ -828,12 +953,108 @@ impl AcpClient {
                         "Codex ended the turn while reconnecting.".into(),
                     ));
                 }
+                if self.is_codex && is_codex_workspace_connection_error(&output.final_text) {
+                    return Err(AcpError::Network(output.final_text));
+                }
                 if self.is_agy && crate::is_antigravity_model_error(&output.final_text) {
                     return Err(AcpError::ModelUnavailable(output.final_text));
                 }
                 Ok((res, output))
             }
             Err(err) => Err(err),
+        }
+    }
+
+    async fn drain_background(
+        &self,
+        session_id: &str,
+        activity: &TurnActivity,
+        turn_id: &str,
+        listener: &dyn TurnStreamListener,
+        options: BackgroundWaitOptions,
+    ) -> Result<Option<TurnStreamAccumulator>, AcpError> {
+        let deadline = tokio::time::Instant::now() + options.cap;
+        let mut continued = false;
+        let mut announced = false;
+        loop {
+            let now = tokio::time::Instant::now();
+            let (outstanding, legacy, visible, can_finish, quiet) = self
+                .active_stream
+                .lock()
+                .await
+                .as_ref()
+                .and_then(|stream| stream.background.as_ref())
+                .map_or((false, false, false, true, Duration::ZERO), |work| {
+                    (
+                        work.outstanding(),
+                        work.legacy_only(),
+                        work.visible_wait(),
+                        work.can_finish(continued),
+                        work.quiet_period(options.quiet),
+                    )
+                });
+            if can_finish && activity.background_is_quiet(quiet) {
+                let _flush = self.stream_flush.lock().await;
+                let mut stream = self.active_stream.lock().await;
+                if let Some(work) = stream.as_ref().and_then(|acc| acc.background.as_ref()) {
+                    if !work.can_finish(continued)
+                        || !activity.background_is_quiet(work.quiet_period(options.quiet))
+                    {
+                        continue;
+                    }
+                    if work.outstanding() {
+                        return Err(AcpError::BackgroundWorkUnconfirmed);
+                    }
+                }
+                return Ok(stream.take());
+            }
+            if visible && !announced {
+                activity.mark_background_wait();
+                listener.on_background_wait(turn_id).await;
+                announced = true;
+            }
+            if now >= deadline {
+                return if visible {
+                    Err(AcpError::BackgroundWorkTimedOut)
+                } else {
+                    Ok(None)
+                };
+            }
+            if self.pending.lock().await.closed {
+                // A short-lived adapter can exit cleanly after its final response.
+                return if outstanding {
+                    Err(AcpError::ProcessExited(
+                        "ACP connection closed with background work outstanding".into(),
+                    ))
+                } else {
+                    Ok(None)
+                };
+            }
+            if legacy
+                && !continued
+                && activity.background_is_quiet(background_work::CONTINUATION_AFTER)
+            {
+                continued = true;
+                activity.record();
+                if let Some(stream) = self.active_stream.lock().await.as_mut() {
+                    stream.after_step_boundary = true;
+                }
+                let request = self.request(
+                    "session/prompt",
+                    json!({
+                        "sessionId": session_id,
+                        "prompt": [{"type": "text", "text": background_work::CONTINUATION}],
+                    }),
+                );
+                let response = tokio::time::timeout_at(deadline, request)
+                    .await
+                    .map_err(|_| AcpError::BackgroundWorkTimedOut)??;
+                if response["stopReason"] == "cancelled" {
+                    return Err(AcpError::Cancelled);
+                }
+                activity.record();
+            }
+            tokio::time::sleep_until((now + Duration::from_millis(250)).min(deadline)).await;
         }
     }
 
@@ -905,6 +1126,7 @@ impl AcpClient {
             pending.calls.insert(
                 id,
                 PendingRequest {
+                    is_prompt: method == "session/prompt",
                     waiter: tx,
                     config_change,
                 },
@@ -926,6 +1148,9 @@ impl AcpClient {
                 return Err(AcpError::AuthenticationRequired);
             }
             let lower = err.message.to_ascii_lowercase();
+            if self.is_codex && is_codex_workspace_connection_error(&err.message) {
+                return Err(AcpError::Network(err.message));
+            }
             if err.code == 429
                 || lower.contains("429")
                 || lower.contains("rate limit")
@@ -1152,10 +1377,14 @@ impl AcpClient {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
 
-        if let Some(reported_id) = params.get("sessionId").and_then(Value::as_str)
-            && let Some(active_id) = self.acp_session_id.read().await.as_deref()
-            && reported_id != active_id
-        {
+        let reported_id = params.get("sessionId").and_then(Value::as_str);
+        let session_match = {
+            let active_id = self.acp_session_id.read().await;
+            reported_id
+                .zip(active_id.as_deref())
+                .map(|(reported, active)| reported == active)
+        };
+        if let Some(reported_id) = reported_id.filter(|_| session_match == Some(false)) {
             let linked = [
                 params,
                 update,
@@ -1193,6 +1422,13 @@ impl AcpClient {
                 "plan" => vec![(TrajectoryEventKind::Plan, update.clone())],
                 _ => return,
             };
+            if !updates.is_empty()
+                && let Some(work) = &mut acc.background
+                && work.response_received()
+            {
+                acc.activity.record();
+                work.observe_late_update();
+            }
             for (event_kind, payload) in updates {
                 acc.trajectory_buf.push((TrajectoryEventKind::ToolCall, json!({
                     "toolCallId": parent,
@@ -1200,6 +1436,17 @@ impl AcpClient {
                 })));
             }
             return;
+        }
+
+        if session_match == Some(true)
+            && let Some(stream) = self.active_stream.lock().await.as_mut()
+            && let Some(work) = &mut stream.background
+        {
+            if work.response_received() && background_activity(method, &msg) {
+                stream.activity.record();
+                work.observe_late_update();
+            }
+            work.observe(kind, update, stream.claude_legacy_hints);
         }
 
         match kind {
@@ -1376,6 +1623,12 @@ impl AcpClient {
             _ => {}
         }
     }
+}
+
+fn is_codex_workspace_connection_error(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("Codex can't reach chatgpt.com to look up your ChatGPT workspace.")
+        && text.ends_with("(workspace routing discovery failed)")
 }
 
 async fn wait_for_network_recovery(mut signal: watch::Receiver<Option<tokio::time::Instant>>) {

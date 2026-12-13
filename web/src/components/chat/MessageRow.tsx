@@ -1,3 +1,4 @@
+import { SessionReference } from "../common/SessionReference";
 import { IconButton } from "../common/IconButton";
 import { LongPressArea } from "../common/LongPressArea";
 import { Badge } from "../common/Badge";
@@ -9,6 +10,7 @@ import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  BookmarkPlus,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -43,7 +45,10 @@ import { useAppStore } from "../../store/useAppStore";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
 import { AccessScopeBadges } from "../common/AccessScopeFields";
 import type { AgentActionProposal } from "./AgentActionCard";
+import { isConnectionFailure } from "./connectionNotices";
+import { TurnRecoveryCard } from "./TurnRecoveryCard";
 
+const TaskGuidanceDialog = lazy(() => import("./TaskGuidanceDialog").then(module => ({ default: module.TaskGuidanceDialog })));
 const AgentActionCard = lazy(() => import("./AgentActionCard").then(module => ({ default: module.AgentActionCard })));
 
 interface Props {
@@ -52,6 +57,8 @@ interface Props {
   onQuote?: (sessionId: string, text: string, author: string) => void;
   legacySkills?: string[];
   showTimeline?: boolean;
+  quiet?: boolean;
+  allowResume?: boolean;
   onViewSourceTurn?: (turnId: string) => void;
   onReply?: (handle: string) => void;
   onForkPoint?: (seq: number) => void;
@@ -102,6 +109,9 @@ function readTurnOutcome(message: ChatMessage) {
   if (message.sender_kind === "user") return null;
   const { metadata, content } = message;
   if (metadata.cancelled === true) return { title: "Turn cancelled", cancelled: true };
+  if (metadata.error !== true && isConnectionFailure(message)) {
+    return { title: "Connection interrupted", message: "The harness lost its connection.", detail: content.trim() };
+  }
 
   // Profile data created before ACP model diagnostics were classified as failures.
   const legacyModelError = metadata.turn_complete === true && message.turn_id &&
@@ -129,7 +139,7 @@ function readTurnOutcome(message: ChatMessage) {
 
 const messageActionClass = "inline-flex size-7 items-center justify-center hover:bg-hover hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
-export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
+export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, quiet = false, allowResume = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
   const members = useChatStore((state) => state.members);
   const catalogs = useChatStore((state) => state.adapterCatalogs);
@@ -147,6 +157,13 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const member = state.members.find((m) => m.handle === message.sender_id);
     return (member && state.adapters[member.adapter_id]?.accent_color);
   });
+  const [remember, setRemember] = useState<string | undefined>();
+  const guidanceSession = useChatStore(state => state.activeSession?.id === message.session_id ? state.activeSession : null);
+  function rememberText(text: string) {
+    setRemember(text.split(/\r?\n/).filter(line => !line.trimStart().startsWith(">")).join("\n").trim());
+  }
+  const guidanceDialog = guidanceSession && remember !== undefined && <Suspense fallback={null}><TaskGuidanceDialog sessionId={guidanceSession.id}
+    project={!!guidanceSession.project_id} seed={remember} recipients={[]} onClose={() => setRemember(undefined)} /></Suspense>;
   const [resuming, setResuming] = useState(false);
   const consultKey = `consult:${message.id}`;
   const [copied, setCopied] = useState(false);
@@ -162,6 +179,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
     openMenu(location, [
       { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
+      ...(guidanceSession ? [{ label: "Remember this", icon: BookmarkPlus, action: () => rememberText(text) }] : []),
       ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
     ]);
   };
@@ -177,9 +195,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     openContentMenu(contextMenuLocation(event, event.currentTarget), source, text);
   };
   const messageMenuButton = message.content.trim() && (
-    <span className="pointer-fine:hidden">
+    <span>
       <IconButton size="sm" icon={MoreHorizontal} label="Message options" aria-haspopup="menu" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-        onClick={(event) => openContentMenu(contextMenuLocation(event, event.currentTarget))} />
+        onClick={(event) => openContentMenu({ ...contextMenuLocation(event, event.currentTarget), followAnchor: true })} />
     </span>
   );
   const streaming = message.metadata.streaming === true;
@@ -191,10 +209,11 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const branchError = oldBranchFailure || message.metadata.error_reason === "worker_branch";
   const restoreBranch = oldBranchFailure || message.metadata.restore_managed_branch === true;
   const canResume = useChatStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
-    message.metadata.forked_history !== true && (!branchError || restoreBranch) &&
+    message.metadata.forked_history !== true && message.metadata.workflow_step !== true && (!branchError || restoreBranch) &&
     state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
     !state.messages.some((item) => item.session_id === message.session_id && (
-      (item.sender_kind === "user" && item.seq > resumeSeq) || item.metadata.resumed_turn_id === message.turn_id
+      (item.sender_kind === "user" && item.seq > resumeSeq) || item.metadata.resumed_turn_id === message.turn_id ||
+      (item.sender_id === "git-broker" && item.metadata.resolved_recovery_turn === message.turn_id)
     )));
   const resume = async () => {
     setResuming(true);
@@ -212,8 +231,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     app.setSettingsSection("storage");
     app.setSettingsOpen(true);
   };
-  const outcomeCard = outcome && (
-    <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined}
+  const outcomeCard = message.metadata.turn_recovery && !message.metadata.forked_history
+    ? <TurnRecoveryCard message={message} actionsEnabled={allowResume} />
+    : outcome && (
+    <TurnOutcome {...outcome} onResume={allowResume && canResume ? () => void resume() : undefined}
       resuming={resuming} restoreBranch={restoreBranch} onReview={branchError ? reviewGit : undefined} />
   );
   const turnRunning = !outcome && streaming;
@@ -270,6 +291,13 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           </section>
         </div>
       );
+    }
+    if (typeof message.metadata.historical_source_session === "string") {
+      return <aside className="mx-auto my-2 max-w-[48rem] space-y-1 rounded-lg border border-line bg-elevated px-3 py-2 text-xs">
+        <p>{message.content}</p>
+        <SessionReference id={message.metadata.historical_source_session} />
+        {typeof message.metadata.historical_task === "string" && <p className="text-ink-muted">{message.metadata.historical_task}</p>}
+      </aside>;
     }
     if (message.metadata.git_handoff_report) {
       return <GitHandoffReport message={message} />;
@@ -441,6 +469,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     minute: "2-digit",
   });
 
+  const mode = message.metadata.task_mode;
   if (isUser) {
     const attachments = (Array.isArray(message.metadata.attachments) ? message.metadata.attachments : []).flatMap((item: unknown) => {
       if (!item || typeof item !== "object" || !("id" in item) || !("filename" in item) ||
@@ -484,10 +513,12 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               </Button>}
             </div>}
             {messageMenuButton}
+            {(mode === "ask" || mode === "review" || mode === "plan") && <span className="capitalize">{mode} · read only</span>}
             <span>{time}</span>
           </div>
         </div>
         {contextMenu}
+        {guidanceDialog}
       </article>
     );
   }
@@ -546,6 +577,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               intermediateNotes={intermediateNotes}
               legacySkills={legacySkills}
               compact={!!outcome}
+              quiet={quiet}
               actor={message.sender_kind === "orchestrator" ? "Orchestrator" : `@${message.sender_id}`}
             />
           )}
@@ -566,7 +598,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 onClick={copyMessage}>
                 {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
               </Button>
-              {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here"
+              {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here (uses current files)"
                 className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
                 <GitFork className="h-4 w-4" />
               </Button>}
@@ -587,6 +619,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         </div>
       </div>
       {contextMenu}
+      {guidanceDialog}
     </article>
   );
 });

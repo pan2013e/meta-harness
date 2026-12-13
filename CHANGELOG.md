@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+### Fixed
+
+- Retry Git staging-directory removal briefly on Windows, where a just-exited Git process can still hold handles. Abandoned workspace checkpoints are now cleaned up reliably.
+- Run check and terminal commands with double quotes correctly on Windows. cmd.exe now receives the command line verbatim instead of with backslash-escaped quotes.
+- Compare saved-version file contents independently of Windows CRLF checkouts in browser tests, and give those multi-integration tests and their checks more time on slow runners.
+- Stabilize the requested-changes workflow and Inbox browser tests on slower macOS runners.
+- Keep turns open for linked subagent updates and late tool calls whose status is omitted. Respect the configured Gemini home environment when detecting Gemini CLI and Antigravity sign-in.
+- Update browser fixtures for the current Mobile push section and session defaults.
+
+- Read account labels through aliases of the selected profile directory, including macOS system paths, while protecting the profile files against symlink substitution.
+- Make WebSocket tests handle asynchronous Inbox activity updates when checking pong and subscription ordering.
+
+- Finish ordinary replies after a short grace period. Ignore stale foreground tool reports and end an unconfirmed Claude background wait after one continuation.
+
+- Tell agents that their final reply ends the turn, so they wait for background commands instead of replying with work still running. Output after a turn ends is not recorded.
+
+### Added
+
+- Keep interactive turns open for late updates from any harness. Late replies and chat actions stay in the same turn, and Git integration waits for reported background work and a configurable quiet window.
+
+- Add an **Unlimited hops** option to the session and draft hop limit for long-running agent chains.
+
+- Browse and name saved Git revisions, open independent historical chats, and preview a selective reversal without changing the primary checkout.
+
+- Add Ask, Review, Plan, and Build task modes, editable chat and project guidance, and workflow previews with revision-bound review and test gates.
+
+- Show request-level progress for parallel work, with linked assignments, check results, and replies. Add a device-local Quiet toggle for routine chat updates.
+
+- Pause interactive rate-limited chat work with recovery in Inbox, an opt-in wait, and a revision-bound handoff preview. A session setting enables one automatic handoff after verified read-only activity.
+
+- Extend HTTPS Docker mobile push to chat blockers, failures, review-ready changes, and replies, with per-device quiet hours and authenticated tap-through.
+
+- Show a deterministic chat recap and a Ready to review Inbox group. Review decisions apply to the exact integration revision.
+
+- Open the workspace Inbox to find pending permissions, questions, dispatch confirmations, and paused handoffs across projects.
+- Import Codex, Claude Code, and Antigravity JSONL trajectories as transcript copies. Hide internal harness sessions from local import.
+- Switch signed-in harness accounts from Settings and sign out of supported CLI profiles after confirmation.
+
+### Changed
+
+- **Settings → Appearance → Code editor → Code ligatures** turns on JetBrains Mono programming ligatures in code, diffs and the editor (off by default). The file editor, diff viewer and terminal now use the app's code font.
+- The default agent hop limit is 12 (was 6), and sessions can raise it to 32 (was 16). Existing sessions keep their saved limit.
+- Replying to a message still shows the longer excerpt in chat, but agents now receive only the source and the first 150 characters, with a pointer to the full message. This saves tokens on every reply.
+- Non-image chat attachments can be up to 20 MiB each and 40 MiB combined (was 5 MiB and 15 MiB). Images stay at 5 MiB each.
+
+### Fixed
+
+- Reverse the full range of a recorded fast-forward integration, mark the current saved version, and limit the timeline to recent and named versions.
+
+- Accept formatted workflow verdicts and pause on conflicting verdicts. Keep task mode with its chat, put task controls in the composer toolbar, and allow read-only tasks to collaborate on the Sketchboard.
+
+- Increase touch targets in chat progress and use a mobile Quiet switch. Keep single routine updates visible.
+
+- Keep authorized quota waits queued and let verified read-only activity qualify for automatic handoff in writable chats.
+
+- Keep mobile chat alert intake responsive during slow push delivery. Send one finished-reply alert after a request's queued turns and handoffs settle.
+- Limit Inbox review inspections to recent work, add per-revision dismissal, and keep pinned file diffs tied to their reviewed commits.
+
+- Move snoozed Inbox requests out of the waiting badge and queue. Refresh the Inbox on live activity and cap recent results at ten chats from the past day.
+
+- Group repeated harness connection failures and saved-work notices into one chat status per member, with recovery details available on demand.
+- A Claude Code credential refresh is no longer interrupted when a turn is stopped or its startup times out. Interrupting it could discard a rotated refresh token and force a new sign-in.
+- Keep Sketchboard cards and arrows proportional when zoomed out.
+- Close the orchestrator menu when its trigger is tapped again. Align the mobile Settings header and make composer actions easier to tap.
+- Report upload progress and show completion feedback for long workspace actions.
+
 ## 2.7.0
 
 ### Added

@@ -21,6 +21,8 @@ pub struct NativeSession {
     pub message_count: usize,
     pub step_count: usize,
     pub size_bytes: u64,
+    #[serde(skip)]
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone)]

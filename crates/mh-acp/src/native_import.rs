@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::profile::profile_home;
 
-const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_TRANSCRIPT_BYTES: usize = 64 * 1024 * 1024;
 
 fn transcript_directories(
     adapter_id: &str,
@@ -261,7 +261,7 @@ fn collect_files(
 fn read_index(path: &Path, mut visit: impl FnMut(Value)) -> io::Result<()> {
     match scoped_file::open_read(path) {
         Ok(file) => {
-            for line in BufReader::new(file.take(MAX_TRANSCRIPT_BYTES)).lines() {
+            for line in BufReader::new(file.take(MAX_TRANSCRIPT_BYTES as u64)).lines() {
                 if let Ok(row) = serde_json::from_str(&line?) {
                     visit(row);
                 }
@@ -284,12 +284,62 @@ fn parse_file(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if file.metadata()?.len() > MAX_TRANSCRIPT_BYTES {
+    if file.metadata()?.len() > MAX_TRANSCRIPT_BYTES as u64 {
         return Ok(None);
     }
-    // Read only complete records, even if the source CLI is appending concurrently.
+    parse_records(
+        BufReader::new(file.take(MAX_TRANSCRIPT_BYTES as u64 + 1)),
+        adapter,
+        id,
+        fallback,
+        false,
+    )
+}
+
+pub fn parse_upload(
+    bytes: &[u8],
+    now: i64,
+) -> io::Result<Option<(&'static str, NativeTranscript)>> {
+    if bytes.len() > MAX_TRANSCRIPT_BYTES {
+        return Ok(None);
+    }
+    let Some(adapter) = bytes.split(|byte| *byte == b'\n').find_map(|line| {
+        let row: Value = serde_json::from_slice(line).ok()?;
+        match row["type"].as_str()? {
+            "session_meta" | "response_item" | "event_msg" if row["payload"].is_object() => {
+                Some("codex")
+            }
+            "user" | "assistant"
+                if row["isSidechain"].as_bool() != Some(true) && row["message"].is_object() =>
+            {
+                Some("claude")
+            }
+            "USER_INPUT" | "PLANNER_RESPONSE" if row["step_index"].is_number() => {
+                Some("antigravity")
+            }
+            _ => None,
+        }
+    }) else {
+        return Ok(None);
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut transcript = parse_records(bytes, adapter, &id, now, true)?;
+    if let Some(record) = &mut transcript {
+        record.session.size_bytes = bytes.len() as u64;
+    }
+    Ok(transcript.map(|transcript| (adapter, transcript)))
+}
+
+fn parse_records(
+    reader: impl BufRead,
+    adapter: &str,
+    id: &str,
+    fallback: i64,
+    uploaded: bool,
+) -> io::Result<Option<NativeTranscript>> {
     let mut parser = Parser::new(id);
-    for line in BufReader::new(file.take(MAX_TRANSCRIPT_BYTES + 1)).split(b'\n') {
+    let mut claude_session = None;
+    for line in reader.split(b'\n') {
         let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
             continue;
         };
@@ -298,7 +348,17 @@ fn parse_file(
             .unwrap_or(fallback);
         match adapter {
             "codex" => parser.codex(&row, timestamp),
-            "claude" => parser.claude(&row, timestamp),
+            "claude" => {
+                if uploaded
+                    && row["isSidechain"].as_bool() != Some(true)
+                    && let Some(session) = row["sessionId"].as_str()
+                    && claude_session.is_none()
+                {
+                    claude_session = Some(session.to_owned());
+                }
+                let native_id = claude_session.as_deref().unwrap_or(id);
+                parser.claude(&row, timestamp, native_id);
+            }
             _ => parser.antigravity(&row, timestamp),
         }
     }
@@ -349,6 +409,7 @@ impl Parser {
                     message_count: 0,
                     step_count: 0,
                     size_bytes: 0,
+                    internal: false,
                 },
                 entries: Vec::new(),
             },
@@ -436,7 +497,12 @@ impl Parser {
         let payload = &row["payload"];
         let kind = payload["type"].as_str();
         match row["type"].as_str() {
-            Some("session_meta" | "turn_context") => self.cwd(&payload["cwd"]),
+            Some("session_meta") => {
+                self.cwd(&payload["cwd"]);
+                let source = &payload["source"];
+                self.transcript.session.internal |= source["subagent"].as_str() == Some("review");
+            }
+            Some("turn_context") => self.cwd(&payload["cwd"]),
             Some("event_msg") => match kind {
                 Some("user_message") => {
                     self.codex_user_events = true;
@@ -513,11 +579,9 @@ impl Parser {
         }
     }
 
-    fn claude(&mut self, row: &Value, at: i64) {
+    fn claude(&mut self, row: &Value, at: i64, native_id: &str) {
         if row["isSidechain"].as_bool() == Some(true)
-            || row["sessionId"]
-                .as_str()
-                .is_some_and(|id| id != self.transcript.session.native_id)
+            || row["sessionId"].as_str().is_some_and(|id| id != native_id)
             || row["uuid"]
                 .as_str()
                 .is_some_and(|id| !self.parsed_ids.insert(id.to_owned()))
@@ -605,6 +669,25 @@ impl Parser {
             }
         }
         let session = &mut self.transcript.session;
+        if let Some(first_prompt) =
+            self.transcript
+                .entries
+                .iter()
+                .find_map(|entry| match &entry.content {
+                    NativeContent::User(text) => Some(text.trim_start()),
+                    _ => None,
+                })
+        {
+            let first_prompt = first_prompt.to_ascii_lowercase();
+            session.internal |= [
+                "<meta_harness_context>",
+                "<session_title_request>",
+                "guardian review",
+                "approval reviewer",
+            ]
+            .iter()
+            .any(|prefix| first_prompt.starts_with(prefix));
+        }
         for entry in &self.transcript.entries {
             session.updated_at = session.updated_at.max(entry.created_at);
             match &entry.content {
@@ -635,6 +718,52 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_uploaded_harnesses_and_preserves_the_main_claude_session() {
+        let examples = [
+            (
+                "codex",
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Review the change"}}"#,
+            ),
+            (
+                "claude",
+                concat!(
+                    r#"{"type":"user","sessionId":"fork","isSidechain":true,"message":{"content":"Skip this"}}"#,
+                    "\n",
+                    r#"{"type":"user","sessionId":"original","message":{"content":"Review the change"}}"#,
+                    "\n",
+                    r#"{"type":"user","sessionId":"unrelated","message":{"content":"Skip this too"}}"#,
+                ),
+            ),
+            (
+                "antigravity",
+                r#"{"type":"USER_INPUT","step_index":1,"content":"Review the change"}"#,
+            ),
+        ];
+        for (expected, bytes) in examples {
+            let (format, transcript) = parse_upload(bytes.as_bytes(), 123).unwrap().unwrap();
+            assert_eq!(format, expected);
+            assert_eq!(transcript.session.title, "Review the change");
+            assert_eq!(transcript.session.message_count, 1);
+        }
+    }
+
+    #[test]
+    fn labels_internal_prompt_and_guardian_history() {
+        for message in [
+            "<meta_harness_context>\nInternal",
+            "<session_title_request>\nTitle",
+            "Guardian review",
+        ] {
+            let input =
+                json!({"type":"event_msg","payload":{"type":"user_message","message":message}});
+            let (_, transcript) = parse_upload(input.to_string().as_bytes(), 123)
+                .unwrap()
+                .unwrap();
+            assert!(transcript.session.internal);
+        }
+    }
 
     #[test]
     fn reports_managed_sizes_without_parsing_or_reporting_unowned_transcripts() {
@@ -697,7 +826,7 @@ mod tests {
                 json!({"type":"assistant","isSidechain":true,"message":{"content":"Unrelated sidechain"}}),
             ),
         ] {
-            parser.claude(&row, at);
+            parser.claude(&row, at, "fixture");
         }
         let transcript = parser.finish().unwrap();
         assert_eq!(transcript.session.title, "Read this file");

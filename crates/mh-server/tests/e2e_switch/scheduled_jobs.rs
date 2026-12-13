@@ -247,13 +247,14 @@ async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {
                 },
                 approval_timeout_minutes: 480,
                 max_run_minutes: 120,
-                quota_reserve_percent: Default::default(),
+                quota_reserve_percent: [("codex".to_owned(), 20)].into(),
                 fetch_and_fast_forward: false,
                 draft_pull_request: false,
             },
             chrono::Utc::now() - chrono::TimeDelta::minutes(2),
         )
         .unwrap();
+    engine.quota.mark_rate_limited("codex", 60).await;
     let scheduler = mh_server::start_scheduled_jobs(
         AppState {
             switch: Arc::clone(&engine),
@@ -264,6 +265,26 @@ async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {
         },
         tokio_util::sync::CancellationToken::new(),
     );
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let runs = engine
+                .store
+                .scheduled_job_runs(&project.id, &job.id)
+                .unwrap();
+            if let Some(waiting) = runs
+                .iter()
+                .find(|run| run.status == JobRunStatus::WaitingForQuota)
+            {
+                assert!(waiting.session_id.is_none());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    engine.quota.clear_rate_limit("codex").await;
+    engine.scheduled_run_wake.notify_one();
     let run = tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             let runs = engine

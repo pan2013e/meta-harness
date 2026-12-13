@@ -1,4 +1,5 @@
 mod claude;
+mod profile_account;
 pub(crate) use claude::prepare_claude_turn;
 use claude::probe_claude_live;
 
@@ -38,6 +39,10 @@ pub struct AdapterProbeStatus {
     pub installed: bool,
     pub resolved_command: Option<String>,
     pub auth_detected: bool,
+    #[serde(default)]
+    pub profile_signed_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_email: Option<String>,
     #[serde(default)]
     pub auth_required: bool,
     pub auth_hint: String,
@@ -263,6 +268,20 @@ impl QuotaTracker {
     pub async fn snapshot(&self, adapter_id: &str, quota_provider: &str) -> QuotaSnapshot {
         self.snapshot_inner(adapter_id, quota_provider, QuotaLookup::Live)
             .await
+    }
+
+    /// Recovery must use an actual observation after the failed turn.
+    pub async fn observed_live_quota_since(&self, adapter: &str, since: i64) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.live_cache
+            .read()
+            .await
+            .get(adapter)
+            .is_some_and(|entry| {
+                entry.fetched_at_ms > since
+                    && now - entry.fetched_at_ms < entry.ttl_ms
+                    && entry.outcome.source == Some(QuotaSource::LiveProbe)
+            })
     }
 
     pub async fn refresh_all(
@@ -989,7 +1008,6 @@ async fn probe_google_live(
             let week = limiting(10_080);
             return (
                 LiveProbeOutcome {
-                    plan_label: Some("Google Account".into()),
                     window_5h_remaining_pct: five.map(|window| window.remaining_pct),
                     window_5h_resets_at: five.and_then(|window| window.resets_at),
                     weekly_remaining_pct: week.map(|window| window.remaining_pct),
@@ -1073,20 +1091,16 @@ async fn probe_google_live(
 
     let harness = executable.as_ref().map(|_| false);
 
-    let (plan, note) = if harness.is_some_and(|agy| has_google_cli_auth(profile, agy)) {
-        (
-            Some("Google Account".into()),
-            "Credentials detected · no public OAuth quota percentage",
-        )
+    let note = if harness.is_some_and(|agy| has_google_cli_auth(profile, agy)) {
+        "Credentials detected · no public OAuth quota percentage"
     } else if harness.is_some() {
-        (None, "CLI found · local sign-in status unavailable")
+        "CLI found · local sign-in status unavailable"
     } else {
-        (None, "CLI (`agy` / `gemini`) not installed")
+        "CLI (`agy` / `gemini`) not installed"
     };
 
     (
         LiveProbeOutcome {
-            plan_label: plan,
             status_note: Some(note.into()),
             source: Some(QuotaSource::Unavailable),
             ..Default::default()
@@ -1117,6 +1131,21 @@ fn codex_credentials_present(profile: Option<&Path>) -> bool {
     profile_home(profile, "CODEX_HOME", ".codex").is_some_and(|dir| dir.join("auth.json").is_file())
 }
 
+fn google_probe_profile(adapter: &AdapterConfig, agy: bool) -> Option<&Path> {
+    let key = if agy {
+        "GEMINI_HOME"
+    } else {
+        "GEMINI_CLI_HOME"
+    };
+    adapter.profile_dir.as_deref().or_else(|| {
+        adapter
+            .extra_env
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .map(Path::new)
+    })
+}
+
 pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
     let mut results = Vec::new();
 
@@ -1124,12 +1153,19 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
         let command = resolve_adapter_command(cfg);
         let agy = command.as_ref().is_ok_and(|(command, _)| is_agy(command));
         let profile = cfg.profile_dir.as_deref();
-        let (auth_detected, auth_hint) = match cfg.quota_provider.as_str() {
+        let codex_profile = profile.or_else(|| {
+            cfg.extra_env
+                .get("CODEX_HOME")
+                .filter(|value| !value.is_empty())
+                .map(Path::new)
+        });
+        let (auth_detected, profile_signed_in, auth_hint) = match cfg.quota_provider.as_str() {
             "codex_local" => {
-                let has_oauth = codex_credentials_present(profile);
+                let has_oauth = codex_credentials_present(codex_profile);
                 let has_key = codex_api_key_present();
                 (
                     has_oauth || has_key,
+                    has_oauth,
                     if has_oauth || has_key {
                         "Codex credentials detected"
                     } else {
@@ -1147,6 +1183,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                     .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
                 (
                     has_creds || has_key,
+                    has_creds,
                     if has_creds || has_key {
                         "Claude credentials detected"
                     } else {
@@ -1155,6 +1192,7 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                 )
             }
             "google_local" => {
+                let profile = google_probe_profile(cfg, agy);
                 let signed_in = has_google_cli_auth(profile, agy);
                 let has_key = std::env::var_os("GEMINI_API_KEY").is_some_and(|v| !v.is_empty())
                     || std::env::var_os("GOOGLE_API_KEY").is_some_and(|v| !v.is_empty());
@@ -1167,13 +1205,22 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                     }
                     _ => "CLI sign-in status unavailable",
                 };
-                (signed_in || has_key, hint)
+                (signed_in || has_key, signed_in, hint)
             }
-            _ => (true, "Custom ACP adapter"),
+            _ => (true, false, "Custom ACP adapter"),
         };
         let (resolved, auth_hint) = match command {
             Ok((command, _)) => (Some(command), auth_hint.into()),
             Err(error) => (None, error.to_string()),
+        };
+        let profile_email = if profile_signed_in {
+            match cfg.quota_provider.as_str() {
+                "codex_local" => profile_account::codex_email(codex_profile),
+                "claude_local" => profile_account::claude_email(claude::claude_profile(cfg)),
+                _ => None,
+            }
+        } else {
+            None
         };
         results.push(AdapterProbeStatus {
             adapter_id: id.clone(),
@@ -1182,6 +1229,8 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
             installed: resolved.is_some(),
             resolved_command: resolved,
             auth_detected,
+            profile_signed_in,
+            profile_email,
             auth_required: !auth_detected
                 && matches!(cfg.quota_provider.as_str(), "codex_local" | "claude_local"),
             auth_hint,
@@ -1195,6 +1244,65 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_google_probe_uses_the_configured_cli_profile_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let agy = root.path().join("agy");
+        let gemini = root.path().join("gemini");
+        let agy_token = agy.join("antigravity-cli/antigravity-oauth-token");
+        let gemini_token = gemini.join(".gemini/oauth_creds.json");
+        for token in [agy_token, gemini_token] {
+            std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+            std::fs::write(token, "{}").unwrap();
+        }
+        let mut adapter = AdapterConfig {
+            extra_env: [
+                ("GEMINI_HOME".into(), agy.to_string_lossy().into_owned()),
+                (
+                    "GEMINI_CLI_HOME".into(),
+                    gemini.to_string_lossy().into_owned(),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+
+        assert_eq!(google_probe_profile(&adapter, true), Some(agy.as_path()));
+        assert_eq!(
+            google_probe_profile(&adapter, false),
+            Some(gemini.as_path())
+        );
+        assert!(has_google_cli_auth(
+            google_probe_profile(&adapter, true),
+            true
+        ));
+        assert!(has_google_cli_auth(
+            google_probe_profile(&adapter, false),
+            false
+        ));
+
+        let unsigned = root.path().join("unsigned");
+        adapter.profile_dir = Some(unsigned.clone());
+        assert_eq!(
+            google_probe_profile(&adapter, true),
+            Some(unsigned.as_path())
+        );
+        assert!(!has_google_cli_auth(
+            google_probe_profile(&adapter, true),
+            true
+        ));
+        assert!(!has_google_cli_auth(
+            google_probe_profile(&adapter, false),
+            false
+        ));
+
+        adapter.profile_dir = None;
+        adapter
+            .extra_env
+            .insert("GEMINI_HOME".into(), String::new());
+        assert_eq!(google_probe_profile(&adapter, true), None);
+    }
 
     #[tokio::test]
     async fn shared_usage_respects_adapter_opt_out() {

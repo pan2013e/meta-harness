@@ -1,15 +1,21 @@
+import { Switch } from "./FormControls";
 import { OrchestratorPicker } from "./OrchestratorPicker";
 import { quotaWindows } from "./Badges";
 import { Button } from "./Button";
 import { useContextMenu } from "./ContextMenu";
 import { SessionActivityBadge } from "./SessionActivityBadge";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, Brain, Columns2, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
+import { Activity, BookOpen, Brain, Columns2, FileCode2, GitMerge, Globe, History, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, ListCollapse, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { PortPreview } from "./PortPreview";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import { sketchboardTitle } from "../../sketchboardLinks";
+import { Inbox } from "./Inbox";
+import { openSessionRecap } from "../../recapActions";
 
+import { OPEN_SESSION_VERSIONS, openSessionVersions, type SessionVersionsTarget } from "../../sessionVersionActions";
+
+const VersionHistory = lazy(() => import("../modals/VersionHistory").then((m) => ({ default: m.VersionHistory })));
 const FilePreview = lazy(() => import("../modals/FilePreviewModal").then(({ FilePreview }) => ({ default: FilePreview })));
 const DockedDiffReview = lazy(() => import("../modals/DiffReviewModal").then(({ DiffReviewModal }) => ({ default: DiffReviewModal })));
 const WhiteboardPane = lazy(() => import("../whiteboard/WhiteboardPane").then((m) => ({ default: m.WhiteboardPane })));
@@ -69,12 +75,22 @@ export function WorkspaceTabs({ children, navigation }: {
     dockedCollapsed: state.sidebarCollapsed,
     toggleSidebar: state.toggleSidebar,
   })));
+  const quietChat = useAppStore(state => state.quietChat);
+  const setQuietChat = useAppStore(state => state.setQuietChat);
   const active = tabs.find(({ id }) => id === activeId);
 
   const [portRefresh, setPortRefresh] = useState<{ id: string; request: number } | null>(null);
   const [wideViewport, setWideViewport] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
   const [compactHeader, setCompactHeader] = useState(() => (typeof window !== "undefined" ? window.innerWidth < 640 : false));
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [versionTarget, setVersionTarget] = useState<SessionVersionsTarget>();
+  useEffect(() => {
+    const open = (event: Event) => setVersionTarget((event as CustomEvent<SessionVersionsTarget>).detail);
+    window.addEventListener(OPEN_SESSION_VERSIONS, open);
+    return () => window.removeEventListener(OPEN_SESSION_VERSIONS, open);
+  }, []);
+  const versionsSessionId = sessionLoading || !activeSession?.integration_branch
+    ? undefined : activeSession.id;
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -110,6 +126,7 @@ export function WorkspaceTabs({ children, navigation }: {
   }, [mobileActionsOpen]);
   const [tabsOverflow, setTabsOverflow] = useState(false);
   const tabMenu = useContextMenu("Open workspace tabs");
+  const chatMenu = useContextMenu("Chat actions");
   useEffect(() => {
     const strip = tabStrip.current;
     if (!strip) return;
@@ -137,6 +154,7 @@ export function WorkspaceTabs({ children, navigation }: {
     return () => { strip.removeEventListener("scroll", update); observer?.disconnect(); };
   }, [active?.id, tabs.length]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
+  const recapSessionId = active?.kind === "side" ? active.sideId : chatVisible && !sessionLoading ? activeSession?.id : undefined;
   const sessionActionsVisible = chatVisible || active?.kind === "whiteboard";
   const availableUpdate = useAppStore((state) => state.availableUpdate);
   const showWhiteboardButton = activeProjectId != null || activeSession != null;
@@ -189,12 +207,16 @@ export function WorkspaceTabs({ children, navigation }: {
   const showMobileTabs = tabsOverflow || tabs.length > 1;
   const sketchboardLabel = whiteboardCardCount > 0 ? `Sketchboard ${whiteboardCardCount}` : "Sketchboard";
   const hasFoldedMobileActions = Boolean(
-    availableUpdate || showMobileTabs || chatVisible ||
+    availableUpdate || showMobileTabs || chatVisible || recapSessionId ||
     (sessionActionsVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
     collapsed
   );
 
   return <>
+    {versionTarget && <Suspense fallback={null}>
+      <VersionHistory key={`${versionTarget.sessionId}:${versionTarget.revision ?? ""}`}
+        target={versionTarget} onClose={() => setVersionTarget(undefined)} />
+    </Suspense>}
     <header role="banner" className="workspace-header relative z-40 gap-1.5 px-2">
       <h1 className="sr-only">Meta-Harness</h1>
       {(collapsed || navigation) && (
@@ -203,6 +225,8 @@ export function WorkspaceTabs({ children, navigation }: {
           <PanelLeftOpen className="h-4 w-4" />
         </Button>
       )}
+      <Inbox />
+      <span aria-hidden="true" className="hidden h-5 w-px shrink-0 bg-line sm:block" />
       <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
           <h2 className="shrink-0 truncate px-2 text-xs font-medium text-ink-muted">
@@ -263,6 +287,8 @@ export function WorkspaceTabs({ children, navigation }: {
           </Button>}
           {sessionActionsVisible && <>
             {!sessionLoading && <OrchestratorPicker className="inline-flex" />}
+            {versionsSessionId && <Button variant="plain" aria-label="Saved versions" tooltip="Saved versions" className={actionClass}
+              onClick={() => openSessionVersions(versionsSessionId)}><History className="size-3.5" /></Button>}
             {showDiff && (
               <Button variant="plain" type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
                 className={`${actionClass} text-pos`}
@@ -291,6 +317,21 @@ export function WorkspaceTabs({ children, navigation }: {
               </Button>
             )}
           </>}
+          {recapSessionId && <Button variant="plain" type="button" aria-label="Quiet" aria-pressed={quietChat}
+            tooltip="Quiet · Fold routine updates"
+            className={`${actionClass} ${quietChat ? "bg-brand-soft text-brand-ink" : ""}`}
+            onClick={() => setQuietChat(!quietChat)}>
+            <ListCollapse aria-hidden="true" className="h-4 w-4" />
+          </Button>}
+          {recapSessionId && <Button variant="plain" type="button"
+            aria-label="Chat actions" aria-haspopup="menu" className={actionClass} onClick={event => {
+              const anchor = event.currentTarget;
+              const rect = anchor.getBoundingClientRect();
+              chatMenu.openMenu({ x: rect.left, y: rect.bottom + 4, anchor }, [{
+                label: "Since you were away", icon: BookOpen, action: () => openSessionRecap(recapSessionId),
+              }]);
+            }}><MoreHorizontal aria-hidden="true" className="h-4 w-4" /></Button>}
+          {chatMenu.contextMenu}
         </div>}
         {sessionActionsVisible && activeSession && !sessionLoading && <Suspense fallback={null}>
           <SideChatsMenu
@@ -365,8 +406,20 @@ export function WorkspaceTabs({ children, navigation }: {
               className="absolute right-0 top-full z-40 mt-1.5 max-h-[min(70dvh,32rem)] w-56 space-y-0.5 overflow-y-auto overscroll-contain rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
               <MobileQuotas />
+              {recapSessionId && <Button variant="plain" type="button"
+                className={mobileActionClass} onClick={() => { setMobileActionsOpen(false); openSessionRecap(recapSessionId); }}>
+                <span className="flex items-center gap-2"><BookOpen aria-hidden="true" className="h-3.5 w-3.5" />Since you were away</span>
+              </Button>}
+              {recapSessionId && <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-2.5 hover:bg-hover">
+                <span className="flex items-center gap-2"><ListCollapse aria-hidden="true" className="size-3.5" />Quiet</span>
+                <Switch checked={quietChat} onChange={setQuietChat} />
+              </label>}
               {sessionActionsVisible && <>
                 {!sessionLoading && <OrchestratorPicker className="inline-flex w-full justify-between" />}
+                {versionsSessionId && <Button variant="plain" className={`${mobileActionClass} min-h-11`}
+                  onClick={() => { setMobileActionsOpen(false); openSessionVersions(versionsSessionId); }}>
+                  <span className="flex items-center gap-2"><History className="size-3.5" />Saved versions</span>
+                </Button>}
                 {showDiff && (
                   <Button variant="plain"
                     type="button"

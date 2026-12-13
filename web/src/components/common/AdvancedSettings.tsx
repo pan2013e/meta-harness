@@ -54,7 +54,7 @@ export function AdvancedSettings({ children, section, changed = 0, defaultOpen =
   };
 
   return <div ref={container}><Disclosure
-    label={<>{label}{changed > 0 && <span className="ml-2"><Badge>{changed} changed</Badge></span>}</>}
+    label={<>{label}{changed > 0 && <> <span className="ml-2"><Badge>{changed} changed</Badge></span></>}</>}
     open={expanded}
     onOpenChange={update}
     className="border-t border-line"

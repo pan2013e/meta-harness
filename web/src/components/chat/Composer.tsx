@@ -1,3 +1,6 @@
+import { Select } from "../common/FormControls";
+import { useContextMenu } from "../common/ContextMenu";
+import type { MessageOptions, TaskMode } from "../../types/api";
 import { Button } from "../common/Button";
 import { PromptCacheBanner } from "./PromptCacheBanner";
 import { InlineImage } from "../common/InlineImage";
@@ -6,12 +9,16 @@ import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  BookmarkPlus,
   Check,
   ChevronDown,
   CornerDownLeft,
   Cpu,
+  ListChecks,
   Loader2,
   Paperclip,
+  Plus,
   Quote,
   Send,
   Square,
@@ -53,6 +60,8 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 12;
 const MAX_FILES = 12;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 40 * 1024 * 1024;
 
 function encodeFile(file: File): Promise<ChatImageInput> {
   return new Promise((resolve, reject) => {
@@ -138,6 +147,9 @@ function quotaRemaining(quota?: QuotaSnapshot) {
 
 export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; author: string; sessionId: string };
 
+const TaskGuidanceDialog = lazy(() => import("./TaskGuidanceDialog").then(module => ({ default: module.TaskGuidanceDialog })));
+const WorkflowDialog = lazy(() => import("./WorkflowDialog").then(module => ({ default: module.WorkflowDialog })));
+
 export const Composer = memo(function Composer({
   draftPreset,
   onConsumePreset,
@@ -212,9 +224,12 @@ export const Composer = memo(function Composer({
   const sideChatAgent = useContext(SideChatAgentContext);
   const draftKey = useChatStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
   const pendingDraft = useChatStore(state => state.pendingDraftSessions.get(state.activeProjectId));
-  const { text, quotes, sending, images, settings, modelOverrides: draftOverrides } = useChatStore(
+  const { text, quotes, sending, images, settings, taskMode = "build", modelOverrides: draftOverrides } = useChatStore(
     (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
+  const draftProject = useChatStore(state => state.projects.find(project => project.id === state.activeProjectId));
+  const [taskDialog, setTaskDialog] = useState<{ key: string; kind: "guidance" | "workflow" } | null>(null);
+  const extraActions = useContextMenu("Composer actions", true);
   const savedOverrides = useMemo(() => readComposerModelOverrides(draftKey), [draftKey]);
   const modelOverrides = draftOverrides === EMPTY_COMPOSER_DRAFT.modelOverrides ? savedOverrides : draftOverrides;
   const updateComposerDraft = useChatStore((state) => state.updateComposerDraft);
@@ -264,12 +279,16 @@ export const Composer = memo(function Composer({
       setError(`Attach up to ${MAX_IMAGES} images and ${MAX_FILES} other files.`);
       return;
     }
-    if (files.some((file) => file.size > MAX_IMAGE_BYTES || (!file.size && IMAGE_TYPES.includes(file.type)))) {
-      setError("Each attachment must be at most 5 MiB.");
+    if (files.some((file) => IMAGE_TYPES.includes(file.type) && (!file.size || file.size > MAX_IMAGE_BYTES))) {
+      setError("Each image must be at most 5 MiB.");
       return;
     }
-    if (otherFiles.reduce((total, file) => total + file.size, 0) > 15 * 1024 * 1024) {
-      setError("File attachments can total up to 15 MiB.");
+    if (files.some((file) => !IMAGE_TYPES.includes(file.type) && file.size > MAX_FILE_BYTES)) {
+      setError("Each file must be at most 20 MiB.");
+      return;
+    }
+    if (otherFiles.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_FILE_BYTES) {
+      setError("Files can total up to 40 MiB.");
       return;
     }
     const added = files.map((file) => ({ file, url: URL.createObjectURL(file) }));
@@ -319,7 +338,8 @@ export const Composer = memo(function Composer({
       s.status === "running_tool" ||
       s.status === "spawning" ||
       s.status === "consulting" ||
-      s.status === "waiting_permission"
+      s.status === "waiting_permission" ||
+      s.status === "waiting_background"
   );
 
   useEffect(() => {
@@ -679,7 +699,10 @@ export const Composer = memo(function Composer({
       const selection = modelOverrides[recipientKey(member)];
       return selection?.model || selection?.effort ? [[member.handle, selection]] : [];
     }));
-    const opts = Object.keys(overrides).length ? { recipient_overrides: overrides } : undefined;
+    const opts: MessageOptions | undefined = taskMode !== "build" || Object.keys(overrides).length ? {
+      ...(taskMode !== "build" ? { task_mode: taskMode } : {}),
+      ...(Object.keys(overrides).length ? { recipient_overrides: overrides } : {}),
+    } : undefined;
     const checkSendTarget = () => {
       const { activeSession, activeProjectId, sessionLoading, workspaceLoadError } = chatStore.getState();
       if (sessionLoading || workspaceLoadError || composerDraftKey(activeSession?.id, activeProjectId) !== draftKey) {
@@ -791,7 +814,7 @@ export const Composer = memo(function Composer({
     }
 
     const retry = chatStore.getState().composerDrafts[draftKey]?.retry;
-    const overridesKey = JSON.stringify(overrides);
+    const overridesKey = JSON.stringify(taskMode === "build" ? overrides : [taskMode, overrides]);
     const imageUrls = images.map(({ url }) => url);
     const id = retry?.content === outgoing && retry.overrides === overridesKey &&
       retry.imageUrls.length === imageUrls.length &&
@@ -799,7 +822,7 @@ export const Composer = memo(function Composer({
       ? retry.id : crypto.randomUUID();
     updateComposerDraft(draftKey, () => ({
       text: "", sending: true,
-      pending: { id, content: raw, imageCount: images.length, preparing: !activeSession },
+      pending: { id, content: raw, attachmentCount: images.length, preparing: !activeSession },
       retry: { id, content: outgoing, overrides: overridesKey, imageUrls },
     }));
     try {
@@ -811,6 +834,8 @@ export const Composer = memo(function Composer({
       checkSendTarget();
       await sendMessage(outgoing, files.length ? {
         ...opts,
+        onUploadProgress: (percent) => updateComposerDraft(draftKey, ({ pending }) =>
+          pending?.id === id ? { pending: { ...pending, uploadProgress: percent } } : {}),
         ...(imageAttachments.length ? { images: imageAttachments.map(({ mime_type, data }) => ({ mime_type, data })) } : {}),
         ...(otherAttachments.length ? { attachments: otherAttachments } : {}),
       } : opts);
@@ -851,6 +876,12 @@ export const Composer = memo(function Composer({
   return (
     <div className="chat-composer relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
       <div className="relative mx-auto max-w-[52rem] @container">
+        {taskDialog?.key === draftKey && taskDialog.kind === "guidance" && activeSession && <Suspense fallback={null}><TaskGuidanceDialog sessionId={activeSession.id}
+          project={!!activeSession.project_id} recipients={recipients.map(member => member.handle)}
+          onClose={() => setTaskDialog(null)} /></Suspense>}
+        {taskDialog?.key === draftKey && taskDialog.kind === "workflow" && activeSession && <Suspense fallback={null}><WorkflowDialog session={activeSession} members={availableMembers}
+          preferred={recipients[0]?.handle} seed={raw} onClose={() => setTaskDialog(null)} /></Suspense>}
+
         {activeSession && !sideChat && !anyActive && canSend && !sessionAction && !projectAction && raw && (
           <PromptCacheBanner
             key={activeSession.id}
@@ -1114,6 +1145,7 @@ export const Composer = memo(function Composer({
                 editorRef.current?.focus();
               }
             }}
+            data-running={anyActive}
             className="composer-toolbar relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
             <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-xs">
               {(availableMembers.length > 0 || (sideChat && sideChatAgent && sideChatAgent.choices.length > 0)) && (
@@ -1337,6 +1369,16 @@ export const Composer = memo(function Composer({
               )}
 
               {/* Permissions Selector Pill */}
+              {!sideChat && <div className="shrink-0">
+                <Select size="sm" ariaLabel="Task mode" value={taskMode} disabled={sending}
+                  className="composer-mode w-auto! pointer-coarse:min-h-11"
+                  options={[{ value: "build", label: activeSession?.isolation_mode === "shared_cwd" ||
+                    (!activeSession && draftProject && !draftProject.is_git_repo) ? "Build · Shared folder" : "Build" },
+                    { value: "ask", label: "Ask · Read only" },
+                    { value: "review", label: "Review · Read only" },
+                    { value: "plan", label: "Plan · Read only" }]}
+                  onChange={value => updateComposerDraft(draftKey, () => ({ taskMode: value as TaskMode }))} />
+              </div>}
               {sideChat && (
                 <Tooltip asChild text="Read-only workspace"><span
 
@@ -1408,7 +1450,7 @@ export const Composer = memo(function Composer({
             <div className="composer-actions ml-auto flex max-w-full items-center justify-end gap-2 whitespace-nowrap sm:@max-[44rem]:w-full sm:@max-[44rem]:justify-start">
               {activeContextBreakdown && (
                 <div className="composer-secondary @min-[48rem]:relative">
-                  <Tooltip className="composer-meter" text={`@${activeContextBreakdown.handle} · ${usageLabel}`}>
+                  <Tooltip className={activeSession ? "composer-meter max-sm:hidden!" : "composer-meter"} text={`@${activeContextBreakdown.handle} · ${usageLabel}`}>
                   <Button variant="plain"
                     type="button"
                     aria-label={`Context usage for @${activeContextBreakdown.handle}, ${usageLabel}`}
@@ -1446,6 +1488,23 @@ export const Composer = memo(function Composer({
               )}
 
               <div className="composer-send-actions ml-auto flex shrink-0 items-center gap-2">
+              {activeSession && <Button variant="plain" type="button" aria-label="More composer actions" aria-haspopup="menu"
+                tooltip="Guidance and workflow actions"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
+                onClick={event => {
+                  const anchor = event.currentTarget;
+                  const rect = anchor.getBoundingClientRect();
+                  closeAllMenus();
+                  extraActions.openMenu({ x: rect.left, y: rect.top - 140, anchor, followAnchor: true }, [
+                    { label: "Guidance", icon: BookmarkPlus, action: () => setTaskDialog({ key: draftKey, kind: "guidance" }) },
+                    ...(!sideChat ? [{ label: "Workflow", icon: ListChecks, action: () => setTaskDialog({ key: draftKey, kind: "workflow" as const }) }] : []),
+                    ...(activeContextBreakdown && window.matchMedia("(max-width: 639px)").matches
+                      ? [{ label: `Context usage for @${activeContextBreakdown.handle}`, icon: Activity, action: () => setContextOpen(true) }] : []),
+                  ]);
+                }}>
+                <Plus aria-hidden="true" className="size-4" />
+              </Button>}
+              {extraActions.contextMenu}
               {anyActive && (
                 <Button variant="plain"
                   type="button"

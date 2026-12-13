@@ -4,6 +4,7 @@ import { fileLanguage } from "./monacoLanguages";
 import type { FileLocation } from "../../../store/useAppStore";
 import { useAppStore } from "../../../store/useAppStore";
 import { useEffectiveTheme } from "../../common/useEffectiveTheme";
+import { monacoFontOptions } from "../../common/codeFont";
 
 export default function CodePreview({ value, language: explicitLanguage, filename, location, onChange, readOnly }: {
   value: string;
@@ -21,8 +22,9 @@ export default function CodePreview({ value, language: explicitLanguage, filenam
   const code = useRef<editor.IStandaloneCodeEditor | null>(null);
   const theme = useEffectiveTheme();
   const editorFontSize = useAppStore((s) => s.editorFontSize);
-  const fontSizeRef = useRef(editorFontSize);
-  fontSizeRef.current = editorFontSize;
+  const codeLigatures = useAppStore((s) => s.codeLigatures);
+  const fontRef = useRef(monacoFontOptions(editorFontSize, codeLigatures));
+  fontRef.current = monacoFontOptions(editorFontSize, codeLigatures);
   useEffect(() => {
     if (!host.current) return;
     const model = editor.createModel(value, language);
@@ -35,7 +37,7 @@ export default function CodePreview({ value, language: explicitLanguage, filenam
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       wordWrap: "on",
-      fontSize: fontSizeRef.current,
+      ...fontRef.current,
     });
     const subscription = model.onDidChangeContent(() => change.current?.(model.getValue()));
     code.current = instance;
@@ -61,8 +63,8 @@ export default function CodePreview({ value, language: explicitLanguage, filenam
     instance.revealRangeInCenter(selection);
   }, [filename, language, location, value]);
   useEffect(() => {
-    code.current?.updateOptions({ fontSize: editorFontSize });
-  }, [editorFontSize]);
+    code.current?.updateOptions(monacoFontOptions(editorFontSize, codeLigatures));
+  }, [editorFontSize, codeLigatures]);
   useEffect(() => {
     editor.setTheme(theme === "daylight" ? "vs" : "vs-dark");
   }, [theme]);

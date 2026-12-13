@@ -65,6 +65,7 @@ struct PendingCheck {
 }
 
 impl SwitchEngine {
+    #[allow(clippy::too_many_arguments)]
     pub async fn after_integration_commit(
         self: &Arc<Self>,
         session: &Session,
@@ -72,10 +73,37 @@ impl SwitchEngine {
         checkout: &Path,
         branch: &str,
         commit: String,
+        previous_head: Option<&str>,
         member: &str,
     ) {
-        self.schedule_check(session, chain_id, checkout, branch, commit, member, false)
-            .await;
+        self.schedule_check(
+            session,
+            chain_id,
+            checkout,
+            branch,
+            commit,
+            previous_head,
+            member,
+            false,
+        )
+        .await;
+    }
+
+    async fn record_saved_revision(
+        &self,
+        session: &Session,
+        commit: &str,
+        previous_head: Option<&str>,
+        chain_id: &str,
+    ) -> Result<(), SwitchError> {
+        let repo = self.resolve_session_repo_root(session)?;
+        if mh_acp::ssh_worktrees::is_remote(&repo) || previous_head == Some(commit) {
+            return Ok(());
+        }
+        mh_acp::worktree::versions::retain_revision(&repo, &session.id, commit).await?;
+        self.store
+            .record_session_version(&session.id, commit, previous_head, chain_id)?;
+        Ok(())
     }
 
     // A recovered turn already owns the integration checkout. Finish checking
@@ -88,9 +116,16 @@ impl SwitchEngine {
         checkout: &Path,
         branch: &str,
         commit: String,
+        previous_head: Option<&str>,
         member: &str,
         holds_checkout: bool,
     ) {
+        if let Err(error) = self
+            .record_saved_revision(session, &commit, previous_head, chain_id)
+            .await
+        {
+            tracing::warn!(%error, "Could not retain the saved workspace revision");
+        }
         let decision = self.effective_check_command(&session.id);
         let Ok(command) = decision else {
             if let Err(error) = decision {
@@ -112,6 +147,10 @@ impl SwitchEngine {
                 .await;
             return;
         };
+        let command_sha256 = hex::encode(ring::digest::digest(
+            &ring::digest::SHA256,
+            command.as_bytes(),
+        ));
         let check = PendingCheck {
             session_id: session.id.clone(),
             chain_id: chain_id.to_owned(),
@@ -120,6 +159,8 @@ impl SwitchEngine {
             command,
             report: GitCheckStatus {
                 commit_sha: commit,
+                chain_id: Some(chain_id.to_owned()),
+                command_sha256: Some(command_sha256),
                 status: GitCheckOutcome::Running,
                 summary: "Running the post-merge check.".into(),
                 output_excerpt: String::new(),
@@ -144,7 +185,10 @@ impl SwitchEngine {
         }
     }
 
-    fn effective_check_command(&self, session_id: &str) -> Result<Option<String>, SwitchError> {
+    pub(super) fn effective_check_command(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<String>, SwitchError> {
         let session = self.store.get_session(session_id)?;
         let command = match session.check_command_override {
             Some(command) => Some(command),
@@ -233,6 +277,37 @@ impl SwitchEngine {
         controller.pending = None;
         controller.pending_chain_id = None;
         drop(controller);
+        let metadata = if status == GitCheckOutcome::Passed {
+            json!({
+                "kind":"post_merge_check_passed", "commit_sha":check.report.commit_sha,
+                "command_sha256":check.report.command_sha256, "last_member":check.report.last_member,
+            })
+        } else {
+            json!({
+                "kind":"post_merge_check_failed", "commit_sha":check.report.commit_sha,
+                "command_sha256":check.report.command_sha256,
+                "last_member":check.report.last_member, "command":check.command,
+                "output_excerpt":check.report.output_excerpt,
+            })
+        };
+        let notice = self.store.append_message(NewMessageParams {
+            id: None,
+            session_id: check.session_id.clone(),
+            chain_id: check.chain_id,
+            parent_msg_id: None,
+            sender_kind: SenderKind::System,
+            sender_id: "git-broker".into(),
+            recipients: Vec::new(),
+            kind: MessageKind::MergeNotice,
+            content: check.report.summary,
+            turn_id: None,
+            metadata,
+        });
+        if let Ok(message) = &notice {
+            let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+                message: message.clone(),
+            });
+        }
         if status == GitCheckOutcome::Passed {
             self.sync_idle_peers(
                 &check.session_id,
@@ -241,26 +316,8 @@ impl SwitchEngine {
                 &check.report.last_member,
             )
             .await;
-        } else {
-            let message = self.store.append_message(NewMessageParams {
-                id: None,
-                session_id: check.session_id,
-                chain_id: check.chain_id,
-                parent_msg_id: None,
-                sender_kind: SenderKind::System,
-                sender_id: "git-broker".into(),
-                recipients: Vec::new(),
-                kind: MessageKind::MergeNotice,
-                content: check.report.summary,
-                turn_id: None,
-                metadata: json!({
-                    "kind":"post_merge_check_failed", "commit_sha":check.report.commit_sha,
-                    "last_member":check.report.last_member, "command":check.command,
-                    "output_excerpt":check.report.output_excerpt,
-                }),
-            })?;
-            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
         }
+        notice?;
         Ok(())
     }
 

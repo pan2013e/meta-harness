@@ -1,7 +1,13 @@
+mod chat_push;
 mod job_push;
+mod task_guidance;
+mod turn_recovery;
+pub use chat_push::ChatPushNotice;
 pub use job_push::JobPushDevice;
 mod backups;
 pub mod conversation_cleanup;
+mod inbox;
+pub use inbox::InboxMark;
 mod devices;
 pub mod error;
 pub mod memory;
@@ -13,6 +19,7 @@ pub mod projects;
 mod prompt_state;
 pub use prompt_state::MemberPromptState;
 mod scheduled_jobs;
+pub mod session_versions;
 pub mod sessions;
 pub mod settings;
 mod sketchboard_plans;
@@ -803,6 +810,22 @@ mod tests {
             .unwrap();
         assert!(standalone.project_id.is_none());
         assert_eq!(store.list_sessions(None, false).unwrap().len(), 1);
+
+        // The unlimited hop sentinel survives SQLite storage.
+        let unlimited = store
+            .patch_session(
+                &standalone.id,
+                PatchSessionParams {
+                    max_hops: Some(mh_core::UNLIMITED_HOPS),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(unlimited.max_hops, mh_core::UNLIMITED_HOPS);
+        assert_eq!(
+            store.get_session(&standalone.id).unwrap().max_hops,
+            mh_core::UNLIMITED_HOPS
+        );
 
         store
             .patch_session(

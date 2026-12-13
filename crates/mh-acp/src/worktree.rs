@@ -2,6 +2,7 @@ mod base_update;
 mod build_outputs;
 mod integration;
 mod push;
+pub mod versions;
 pub use base_update::{
     BaseUpdateStatus, apply_base_update, base_update_status, clean_base_update_member,
 };
@@ -2247,7 +2248,7 @@ async fn update_checkout(
         &[
             "update-ref",
             "-m",
-            "Meta-Harness session promotion",
+            "Meta-Harness checkout update",
             "--stdin",
         ],
     )
@@ -2667,6 +2668,11 @@ pub async fn remove_session_git_refs(
         if let Err(error) = git_change(project_root, &["branch", "-D", "--", branch]).await {
             failures.push(format!("{branch}: {error}"));
         }
+    }
+    if !crate::ssh_worktrees::is_remote(project_root)
+        && let Err(error) = versions::drop_retained_revisions(project_root, session_id).await
+    {
+        failures.push(error.to_string());
     }
     if failures.is_empty() {
         Ok(())

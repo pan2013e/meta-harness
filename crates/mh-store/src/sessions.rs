@@ -84,6 +84,26 @@ impl Store {
         initial_members: Vec<CreateSessionMember>,
         import: Option<&crate::native_import::ImportHistory>,
     ) -> Result<(Session, Vec<SessionMember>), StoreError> {
+        self.create_session_seeded(params_in, initial_members, import, None)
+    }
+
+    pub fn create_historical_session(
+        &self,
+        params: CreateSessionParams,
+        members: Vec<CreateSessionMember>,
+        provenance: &crate::NewMessageParams,
+    ) -> Result<Session, StoreError> {
+        self.create_session_seeded(params, members, None, Some(provenance))
+            .map(|(session, _)| session)
+    }
+
+    fn create_session_seeded(
+        &self,
+        params_in: CreateSessionParams,
+        initial_members: Vec<CreateSessionMember>,
+        import: Option<&crate::native_import::ImportHistory>,
+        provenance: Option<&crate::NewMessageParams>,
+    ) -> Result<(Session, Vec<SessionMember>), StoreError> {
         let now = now_millis();
         let id = params_in
             .id
@@ -153,6 +173,20 @@ impl Store {
             {
                 *source = Self::read_member(&tx, &id, &source.handle)?;
             }
+        }
+        if let Some(provenance) = provenance {
+            tx.execute(
+                "UPDATE sessions SET workspace_backend_override = 'native' WHERE id = ?1",
+                [&id],
+            )?;
+            crate::messages::insert_message_record(
+                &tx,
+                &uuid::Uuid::new_v4().to_string(),
+                provenance,
+                "[]",
+                &provenance.metadata.to_string(),
+                now,
+            )?;
         }
         let session = read_session(&tx, &id)?;
         tx.commit()?;

@@ -19,6 +19,7 @@ pub mod projects;
 mod prompt_state;
 pub use prompt_state::MemberPromptState;
 mod scheduled_jobs;
+pub mod session_versions;
 pub mod sessions;
 pub mod settings;
 mod sketchboard_plans;

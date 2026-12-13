@@ -4,6 +4,8 @@
 
 ### Added
 
+- Browse and name saved Git revisions, open independent historical chats, and preview a selective reversal without changing the primary checkout.
+
 - Add Ask, Review, Plan, and Build task modes, editable chat and project guidance, and workflow previews with revision-bound review and test gates.
 
 - Show request-level progress for parallel work, with linked assignments, check results, and replies. Add a device-local Quiet toggle for routine chat updates.

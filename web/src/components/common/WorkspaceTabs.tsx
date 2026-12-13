@@ -5,7 +5,7 @@ import { Button } from "./Button";
 import { useContextMenu } from "./ContextMenu";
 import { SessionActivityBadge } from "./SessionActivityBadge";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, BookOpen, Brain, Columns2, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, ListCollapse, X } from "lucide-react";
+import { Activity, BookOpen, Brain, Columns2, FileCode2, GitMerge, Globe, History, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, ListCollapse, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { PortPreview } from "./PortPreview";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
@@ -13,6 +13,9 @@ import { sketchboardTitle } from "../../sketchboardLinks";
 import { Inbox } from "./Inbox";
 import { openSessionRecap } from "../../recapActions";
 
+import { OPEN_SESSION_VERSIONS, openSessionVersions, type SessionVersionsTarget } from "../../sessionVersionActions";
+
+const VersionHistory = lazy(() => import("../modals/VersionHistory").then((m) => ({ default: m.VersionHistory })));
 const FilePreview = lazy(() => import("../modals/FilePreviewModal").then(({ FilePreview }) => ({ default: FilePreview })));
 const DockedDiffReview = lazy(() => import("../modals/DiffReviewModal").then(({ DiffReviewModal }) => ({ default: DiffReviewModal })));
 const WhiteboardPane = lazy(() => import("../whiteboard/WhiteboardPane").then((m) => ({ default: m.WhiteboardPane })));
@@ -80,6 +83,14 @@ export function WorkspaceTabs({ children, navigation }: {
   const [wideViewport, setWideViewport] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
   const [compactHeader, setCompactHeader] = useState(() => (typeof window !== "undefined" ? window.innerWidth < 640 : false));
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [versionTarget, setVersionTarget] = useState<SessionVersionsTarget>();
+  useEffect(() => {
+    const open = (event: Event) => setVersionTarget((event as CustomEvent<SessionVersionsTarget>).detail);
+    window.addEventListener(OPEN_SESSION_VERSIONS, open);
+    return () => window.removeEventListener(OPEN_SESSION_VERSIONS, open);
+  }, []);
+  const versionsSessionId = sessionLoading || !activeSession?.integration_branch
+    ? undefined : activeSession.id;
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -202,6 +213,10 @@ export function WorkspaceTabs({ children, navigation }: {
   );
 
   return <>
+    {versionTarget && <Suspense fallback={null}>
+      <VersionHistory key={`${versionTarget.sessionId}:${versionTarget.revision ?? ""}`}
+        target={versionTarget} onClose={() => setVersionTarget(undefined)} />
+    </Suspense>}
     <header role="banner" className="workspace-header relative z-40 gap-1.5 px-2">
       <h1 className="sr-only">Meta-Harness</h1>
       {(collapsed || navigation) && (
@@ -272,6 +287,8 @@ export function WorkspaceTabs({ children, navigation }: {
           </Button>}
           {sessionActionsVisible && <>
             {!sessionLoading && <OrchestratorPicker className="inline-flex" />}
+            {versionsSessionId && <Button variant="plain" aria-label="Saved versions" tooltip="Saved versions" className={actionClass}
+              onClick={() => openSessionVersions(versionsSessionId)}><History className="size-3.5" /></Button>}
             {showDiff && (
               <Button variant="plain" type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
                 className={`${actionClass} text-pos`}
@@ -399,6 +416,10 @@ export function WorkspaceTabs({ children, navigation }: {
               </label>}
               {sessionActionsVisible && <>
                 {!sessionLoading && <OrchestratorPicker className="inline-flex w-full justify-between" />}
+                {versionsSessionId && <Button variant="plain" className={`${mobileActionClass} min-h-11`}
+                  onClick={() => { setMobileActionsOpen(false); openSessionVersions(versionsSessionId); }}>
+                  <span className="flex items-center gap-2"><History className="size-3.5" />Saved versions</span>
+                </Button>}
                 {showDiff && (
                   <Button variant="plain"
                     type="button"

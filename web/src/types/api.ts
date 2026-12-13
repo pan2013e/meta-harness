@@ -1231,3 +1231,17 @@ export interface WorkflowPromotion {
   head: string | null;
   issues: string[];
 }
+
+export interface SavedVersion {
+  sha: string;
+  subject: string;
+  committed_at: number;
+  name: string | null;
+  task: string | null;
+  can_undo: boolean;
+}
+
+export interface UndoVersionPreview {
+  expected_head: string;
+  unified_diff: string;
+}

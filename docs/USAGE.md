@@ -221,6 +221,15 @@ To recover a deleted turn from the host, open the saved `recovery.json` for the 
 In **Project defaults → Advanced**, use **Suggest seed directories** to fill in copy-on-write candidates based on the local project’s manifests. Review the list before saving it. Linux container projects can set **Dependency cache sharing** to this project, explicitly share across opted-in projects, or choose per-agent isolation.
 
 
+### Saved versions
+
+Open **Saved versions** from the chat header, **Workspace actions** on a phone, or the chat’s sidebar menu. Isolated local Git chats, including Git-backed Quick Sessions, show saved integration revisions and commits from tracked-file saves. A reply can arrive before its files are integrated. Save interrupted edits through **Interrupted Git work** when a checkpoint is available.
+
+- Select a revision and choose **Name version** to label it. **Try this version** opens an independent chat with those tracked files and fresh agent context. The new chat links back to the source and includes the task when recorded. **Fork chat (uses current files)** copies conversation history with the current checkout.
+- **Undo this change** previews the reversal of one Git commit. Confirm the preview while the session is idle and clean. Meta-Harness refuses a stale preview, later edits to the same paths, or history it cannot verify. Use **Try this version** in those cases. Local virtual workspaces support historical copies with native Git checkouts. Undo requires a native worktree.
+- A reversal creates a commit in the session and runs configured checks. If a check fails, choose **Request fix** or **Undo reversal**. A previously promoted change can be reversed in the session when the saved revision and later paths still pass the same checks. Promotion and pushing are separate actions.
+- The version timeline and copies cover tracked Git files. Chat history, ignored files, shared folders, external services, and the primary checkout stay outside these actions. Archived chats retain their saved versions. Deleting a chat removes its saved versions, and historical copies survive independently.
+
 ### Review & Promote Changes
 
 After a merge or squash promotion, choose **Push** in the promotion notification, or use **Push to upstream** in the **Files** toolbar later. Set a remote upstream for the project branch first. The notification pushes the commit created by the promotion. If the checkout has moved, review it and push from **Files**.

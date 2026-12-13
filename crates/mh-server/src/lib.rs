@@ -20,6 +20,7 @@ pub mod release;
 pub mod routes;
 mod scheduled_job_runner;
 mod scheduled_jobs;
+mod session_versions;
 mod task_guidance;
 mod turn_recovery;
 mod workflows;
@@ -522,6 +523,19 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/compact",
             post(routes::compact_session_handler),
+        )
+        .route("/api/sessions/{id}/versions", get(session_versions::list))
+        .route(
+            "/api/sessions/{id}/versions/{sha}/name",
+            put(session_versions::name),
+        )
+        .route(
+            "/api/sessions/{id}/versions/{sha}/copy",
+            post(session_versions::copy),
+        )
+        .route(
+            "/api/sessions/{id}/versions/{sha}/undo",
+            get(session_versions::preview).post(session_versions::undo),
         )
         .route("/api/sessions/{id}/fork", post(routes::fork_session))
         .route(

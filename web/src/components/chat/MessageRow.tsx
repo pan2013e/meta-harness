@@ -1,3 +1,4 @@
+import { SessionReference } from "../common/SessionReference";
 import { IconButton } from "../common/IconButton";
 import { LongPressArea } from "../common/LongPressArea";
 import { Badge } from "../common/Badge";
@@ -290,6 +291,13 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           </section>
         </div>
       );
+    }
+    if (typeof message.metadata.historical_source_session === "string") {
+      return <aside className="mx-auto my-2 max-w-[48rem] space-y-1 rounded-lg border border-line bg-elevated px-3 py-2 text-xs">
+        <p>{message.content}</p>
+        <SessionReference id={message.metadata.historical_source_session} />
+        {typeof message.metadata.historical_task === "string" && <p className="text-ink-muted">{message.metadata.historical_task}</p>}
+      </aside>;
     }
     if (message.metadata.git_handoff_report) {
       return <GitHandoffReport message={message} />;
@@ -590,7 +598,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 onClick={copyMessage}>
                 {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
               </Button>
-              {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here"
+              {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here (uses current files)"
                 className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
                 <GitFork className="h-4 w-4" />
               </Button>}

@@ -1,3 +1,4 @@
+import { openSessionVersions } from "../../sessionVersionActions";
 import { History } from "lucide-react";
 import { Badge } from "../common/Badge";
 import { confirm } from "../common/confirm";
@@ -163,7 +164,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
   const confirmDelete = async ({ id, title }: Session) => {
     const approved = await confirm({
       title: "Delete session?",
-      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses.`,
+      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses. Any named versions in this session will be lost. Chats created from those versions are independent.`,
       confirmLabel: "Delete session",
       tone: "danger",
     });
@@ -603,6 +604,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
               label: "Copy session ID", icon: Copy,
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
             },
+            ...(contextTarget.integration_branch ? [{
+              label: "Saved versions", icon: History,
+              action: () => {
+                onNavigate?.();
+                openSessionVersions(contextTarget.id);
+              },
+            }] : []),
             ...(contextTarget.isolation_mode === "worktree_per_member" && onOpenInterruptedGit ? [{
               label: "Interrupted Git work", icon: History,
               action: () => {
@@ -612,7 +620,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
             }] : []),
             { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
             ...(contextTarget.archived_at == null && contextTarget.project_id && contextTarget.isolation_mode === "worktree_per_member" ? [{
-              label: "Fork chat",
+              label: "Fork chat (uses current files)",
               icon: GitFork,
               action: () => runSessionAction(forkSession(contextTarget.id)),
             }] : []),

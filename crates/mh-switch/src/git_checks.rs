@@ -78,6 +78,25 @@ impl SwitchEngine {
             .await;
     }
 
+    async fn record_saved_revision(
+        &self,
+        session: &Session,
+        checkout: &Path,
+        commit: &str,
+        chain_id: &str,
+    ) -> Result<(), SwitchError> {
+        let repo = self.resolve_session_repo_root(session)?;
+        if mh_acp::ssh_worktrees::is_remote(&repo)
+            || mh_acp::get_head_sha(checkout).await.as_deref() != Some(commit)
+        {
+            return Ok(());
+        }
+        mh_acp::worktree::versions::retain_revision(&repo, &session.id, commit).await?;
+        self.store
+            .record_session_version(&session.id, commit, chain_id)?;
+        Ok(())
+    }
+
     // A recovered turn already owns the integration checkout. Finish checking
     // its published files before the next prompt can modify the same checkout.
     #[allow(clippy::too_many_arguments)]
@@ -91,6 +110,12 @@ impl SwitchEngine {
         member: &str,
         holds_checkout: bool,
     ) {
+        if let Err(error) = self
+            .record_saved_revision(session, checkout, &commit, chain_id)
+            .await
+        {
+            tracing::warn!(%error, "Could not retain the saved workspace revision");
+        }
         let decision = self.effective_check_command(&session.id);
         let Ok(command) = decision else {
             if let Err(error) = decision {

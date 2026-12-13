@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 52;
+pub const LATEST_SCHEMA_VERSION: i64 = 53;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1011,6 +1011,20 @@ pub(crate) fn apply_migrations_through(
              CREATE UNIQUE INDEX idx_active_sketchboard_plan_session ON sketchboard_plan_runs(session_id) WHERE active = 1;
              CREATE INDEX idx_sketchboard_plan_board ON sketchboard_plan_runs(board_id);
              INSERT INTO schema_migrations(version) VALUES (52);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 53 && latest_version >= 53 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE session_versions (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                commit_sha TEXT NOT NULL,
+                name TEXT,
+                chain_id TEXT,
+                PRIMARY KEY(session_id, commit_sha)
+             );
+             INSERT INTO schema_migrations(version) VALUES (53);
              COMMIT;",
         )?;
     }

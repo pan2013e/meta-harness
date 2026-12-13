@@ -392,6 +392,11 @@ export interface PackageStatus {
   error: string | null;
 }
 
+function versionsPath(sessionId: string, sha?: string) {
+  const base = `/api/sessions/${encodeURIComponent(sessionId)}/versions`;
+  return sha ? `${base}/${encodeURIComponent(sha)}` : base;
+}
+
 export const api = {
   inbox: (signal?: AbortSignal, details = false) => apiFetch<InboxSnapshot>(details ? "/api/inbox?details=true" : "/api/inbox", { signal }),
   inboxRecap: (session: string, query: { since?: number; before?: number }, signal?: AbortSignal) => {
@@ -921,6 +926,20 @@ export const api = {
   requestCheckFix: (sessionId: string, commitSha: string) =>
     apiFetch<{ message: ChatMessage }>(`/api/sessions/${encodeURIComponent(sessionId)}/check-fix`, {
       method: "POST", body: JSON.stringify({ commit_sha: commitSha }),
+    }),
+  sessionVersions: (sessionId: string) =>
+    apiFetch<{ versions: import("../types/api").SavedVersion[] }>(versionsPath(sessionId)),
+  nameSessionVersion: (sessionId: string, sha: string, name: string) =>
+    apiFetch<{ name: string | null }>(`${versionsPath(sessionId, sha)}/name`, {
+      method: "PUT", body: JSON.stringify({ name }),
+    }),
+  copySessionVersion: (sessionId: string, sha: string) =>
+    apiFetch<{ session: Session }>(`${versionsPath(sessionId, sha)}/copy`, { method: "POST" }),
+  previewSessionUndo: (sessionId: string, sha: string) =>
+    apiFetch<import("../types/api").UndoVersionPreview>(`${versionsPath(sessionId, sha)}/undo`),
+  undoSessionVersion: (sessionId: string, sha: string, expectedHead: string) =>
+    apiFetch<{ commit: string }>(`${versionsPath(sessionId, sha)}/undo`, {
+      method: "POST", body: JSON.stringify({ expected_head: expectedHead }),
     }),
   forkSession: (sessionId: string, throughSeq?: number) =>
     apiFetch<{ session: Session }>(

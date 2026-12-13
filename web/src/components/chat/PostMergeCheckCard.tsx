@@ -1,3 +1,4 @@
+import { openSessionVersions } from "../../sessionVersionActions";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
@@ -25,6 +26,9 @@ export function PostMergeCheckCard({ message, currentCommit }: { message: ChatMe
         disabled={fix !== "idle"} onClick={() => void request()}>
         {fix === "requested" ? "Fix requested" : fix === "requesting" ? "Requesting fix…" : "Request fix"}
       </button>}
+      {typeof commit === "string" && currentCommit === commit && message.chain_id.startsWith("undo-") &&
+        <button type="button" className="rounded-md border border-line bg-panel px-3 py-1.5 font-medium text-ink"
+          onClick={() => openSessionVersions(message.session_id, commit)}>Undo reversal</button>}
     </div>
     {typeof command === "string" && <code className="block break-all select-text text-ink-soft">{command}</code>}
     {typeof output === "string" && output.length > 0 && <details className="text-ink-muted">

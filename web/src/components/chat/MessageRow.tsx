@@ -194,9 +194,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     openContentMenu(contextMenuLocation(event, event.currentTarget), source, text);
   };
   const messageMenuButton = message.content.trim() && (
-    <span className="pointer-fine:hidden">
+    <span>
       <IconButton size="sm" icon={MoreHorizontal} label="Message options" aria-haspopup="menu" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-        onClick={(event) => openContentMenu(contextMenuLocation(event, event.currentTarget))} />
+        onClick={(event) => openContentMenu({ ...contextMenuLocation(event, event.currentTarget), followAnchor: true })} />
     </span>
   );
   const streaming = message.metadata.streaming === true;
@@ -504,8 +504,6 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 <RotateCcw size={16} />
               </Button>}
             </div>}
-            {guidanceSession && !!message.content.trim() && <IconButton size="sm" icon={BookmarkPlus} label="Remember this"
-              className={messageActionClass} onClick={() => rememberText(message.content)} />}
             {messageMenuButton}
             {(mode === "ask" || mode === "review" || mode === "plan") && <span className="capitalize">{mode} · read only</span>}
             <span>{time}</span>
@@ -587,8 +585,6 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           )}
           {finalResponse && (
             <div role="group" aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
-              {guidanceSession && <IconButton size="sm" icon={BookmarkPlus} label="Remember this"
-                className={messageActionClass} onClick={() => rememberText(message.content)} />}
               <Button variant="plain" type="button" aria-label="Copy message as Markdown" tooltip="Copy Markdown"
                 className={messageActionClass}
                 onClick={copyMessage}>

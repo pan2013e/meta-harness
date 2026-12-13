@@ -1,4 +1,5 @@
 import { Select } from "../common/FormControls";
+import { useContextMenu } from "../common/ContextMenu";
 import type { MessageOptions, TaskMode } from "../../types/api";
 import { Button } from "../common/Button";
 import { PromptCacheBanner } from "./PromptCacheBanner";
@@ -8,12 +9,16 @@ import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  BookmarkPlus,
   Check,
   ChevronDown,
   CornerDownLeft,
   Cpu,
+  ListChecks,
   Loader2,
   Paperclip,
+  Plus,
   Quote,
   Send,
   Square,
@@ -219,13 +224,12 @@ export const Composer = memo(function Composer({
   const sideChatAgent = useContext(SideChatAgentContext);
   const draftKey = useChatStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
   const pendingDraft = useChatStore(state => state.pendingDraftSessions.get(state.activeProjectId));
-  const { text, quotes, sending, images, settings, modelOverrides: draftOverrides } = useChatStore(
+  const { text, quotes, sending, images, settings, taskMode = "build", modelOverrides: draftOverrides } = useChatStore(
     (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
   const draftProject = useChatStore(state => state.projects.find(project => project.id === state.activeProjectId));
-  const [taskMode, setTaskMode] = useState<TaskMode>("build");
-  const [guidanceOpen, setGuidanceOpen] = useState(false);
-  const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [taskDialog, setTaskDialog] = useState<{ key: string; kind: "guidance" | "workflow" } | null>(null);
+  const extraActions = useContextMenu("Composer actions", true);
   const savedOverrides = useMemo(() => readComposerModelOverrides(draftKey), [draftKey]);
   const modelOverrides = draftOverrides === EMPTY_COMPOSER_DRAFT.modelOverrides ? savedOverrides : draftOverrides;
   const updateComposerDraft = useChatStore((state) => state.updateComposerDraft);
@@ -871,11 +875,11 @@ export const Composer = memo(function Composer({
   return (
     <div className="chat-composer relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
       <div className="relative mx-auto max-w-[52rem] @container">
-        {guidanceOpen && activeSession && <Suspense fallback={null}><TaskGuidanceDialog sessionId={activeSession.id}
+        {taskDialog?.key === draftKey && taskDialog.kind === "guidance" && activeSession && <Suspense fallback={null}><TaskGuidanceDialog sessionId={activeSession.id}
           project={!!activeSession.project_id} recipients={recipients.map(member => member.handle)}
-          onClose={() => setGuidanceOpen(false)} /></Suspense>}
-        {workflowOpen && activeSession && <Suspense fallback={null}><WorkflowDialog session={activeSession} members={availableMembers}
-          preferred={recipients[0]?.handle} seed={raw} onClose={() => setWorkflowOpen(false)} /></Suspense>}
+          onClose={() => setTaskDialog(null)} /></Suspense>}
+        {taskDialog?.key === draftKey && taskDialog.kind === "workflow" && activeSession && <Suspense fallback={null}><WorkflowDialog session={activeSession} members={availableMembers}
+          preferred={recipients[0]?.handle} seed={raw} onClose={() => setTaskDialog(null)} /></Suspense>}
 
         {activeSession && !sideChat && !anyActive && canSend && !sessionAction && !projectAction && raw && (
           <PromptCacheBanner
@@ -961,20 +965,6 @@ export const Composer = memo(function Composer({
           </div>
         )}
 
-        <div className="mb-1 flex flex-wrap items-center gap-2 px-1 text-xs">
-          {!sideChat && <Select size="sm" ariaLabel="Task mode" value={taskMode} disabled={sending}
-            options={[{ value: "build", label: "Build" }, { value: "ask", label: "Ask" },
-              { value: "review", label: "Review" }, { value: "plan", label: "Plan" }]}
-            onChange={value => setTaskMode(value as TaskMode)} />}
-          {sideChat || taskMode !== "build" ? <span className="text-ink-muted">Read only</span>
-            : (activeSession?.isolation_mode === "shared_cwd" || (!activeSession && draftProject && !draftProject.is_git_repo)) && <span className="text-warn">Writes use the shared folder</span>}
-          {!sideChat && taskMode !== "build" && <Button type="button" size="sm" variant="ghost"
-            onClick={() => setTaskMode("build")}>Switch to Build</Button>}
-          {activeSession && <Button type="button" size="sm" variant="ghost"
-            onClick={() => setGuidanceOpen(true)}>Guidance</Button>}
-          {activeSession && !sideChat && <Button type="button" size="sm" variant="ghost"
-            onClick={() => setWorkflowOpen(true)}>Workflow</Button>}
-        </div>
         <div className="composer-field space-y-2 border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand/60">
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
@@ -1154,6 +1144,7 @@ export const Composer = memo(function Composer({
                 editorRef.current?.focus();
               }
             }}
+            data-running={anyActive}
             className="composer-toolbar relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
             <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-xs">
               {(availableMembers.length > 0 || (sideChat && sideChatAgent && sideChatAgent.choices.length > 0)) && (
@@ -1377,6 +1368,16 @@ export const Composer = memo(function Composer({
               )}
 
               {/* Permissions Selector Pill */}
+              {!sideChat && <div className="shrink-0">
+                <Select size="sm" ariaLabel="Task mode" value={taskMode} disabled={sending}
+                  className="composer-mode w-auto! pointer-coarse:min-h-11"
+                  options={[{ value: "build", label: activeSession?.isolation_mode === "shared_cwd" ||
+                    (!activeSession && draftProject && !draftProject.is_git_repo) ? "Build · Shared folder" : "Build" },
+                    { value: "ask", label: "Ask · Read only" },
+                    { value: "review", label: "Review · Read only" },
+                    { value: "plan", label: "Plan · Read only" }]}
+                  onChange={value => updateComposerDraft(draftKey, () => ({ taskMode: value as TaskMode }))} />
+              </div>}
               {sideChat && (
                 <Tooltip asChild text="Read-only workspace"><span
 
@@ -1448,7 +1449,7 @@ export const Composer = memo(function Composer({
             <div className="composer-actions ml-auto flex max-w-full items-center justify-end gap-2 whitespace-nowrap sm:@max-[44rem]:w-full sm:@max-[44rem]:justify-start">
               {activeContextBreakdown && (
                 <div className="composer-secondary @min-[48rem]:relative">
-                  <Tooltip className="composer-meter" text={`@${activeContextBreakdown.handle} · ${usageLabel}`}>
+                  <Tooltip className={activeSession ? "composer-meter max-sm:hidden!" : "composer-meter"} text={`@${activeContextBreakdown.handle} · ${usageLabel}`}>
                   <Button variant="plain"
                     type="button"
                     aria-label={`Context usage for @${activeContextBreakdown.handle}, ${usageLabel}`}
@@ -1486,6 +1487,23 @@ export const Composer = memo(function Composer({
               )}
 
               <div className="composer-send-actions ml-auto flex shrink-0 items-center gap-2">
+              {activeSession && <Button variant="plain" type="button" aria-label="More composer actions" aria-haspopup="menu"
+                tooltip="Guidance and workflow actions"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
+                onClick={event => {
+                  const anchor = event.currentTarget;
+                  const rect = anchor.getBoundingClientRect();
+                  closeAllMenus();
+                  extraActions.openMenu({ x: rect.left, y: rect.top - 140, anchor, followAnchor: true }, [
+                    { label: "Guidance", icon: BookmarkPlus, action: () => setTaskDialog({ key: draftKey, kind: "guidance" }) },
+                    ...(!sideChat ? [{ label: "Workflow", icon: ListChecks, action: () => setTaskDialog({ key: draftKey, kind: "workflow" as const }) }] : []),
+                    ...(activeContextBreakdown && window.matchMedia("(max-width: 639px)").matches
+                      ? [{ label: `Context usage for @${activeContextBreakdown.handle}`, icon: Activity, action: () => setContextOpen(true) }] : []),
+                  ]);
+                }}>
+                <Plus aria-hidden="true" className="size-4" />
+              </Button>}
+              {extraActions.contextMenu}
               {anyActive && (
                 <Button variant="plain"
                   type="button"

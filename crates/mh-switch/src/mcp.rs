@@ -54,8 +54,6 @@ impl SwitchToolScope {
                     | "git_publish_pr"
                     | "memory_record_fact"
                     | "memory_curate_job"
-                    | "whiteboard_mutate"
-                    | "whiteboard_create_board"
             ) || matches!(
                 tool,
                 "job_create" | "job_update" | "job_delete" | "job_run_now" | "job_cancel_run"

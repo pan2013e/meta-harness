@@ -89,7 +89,7 @@ export function WorkflowDialog({ session, members, preferred, seed, onClose }: {
             setSteps(makeSteps(next));
           }} />
         <label className="block space-y-1 text-sm">Task
-          <textarea className="mh-input min-h-20" maxLength={12000} value={task} onChange={event => setTask(event.target.value)} />
+          <textarea className="mh-input min-h-20! py-2!" maxLength={12000} value={task} onChange={event => setTask(event.target.value)} />
         </label>
         <ol className="divide-y divide-line rounded-md border border-line">
           {steps.map((step, index) => <li key={step.role} className="space-y-2 p-3">
@@ -107,7 +107,7 @@ export function WorkflowDialog({ session, members, preferred, seed, onClose }: {
                   .filter(member => step.role === "implement" ? !member.read_only : step.role !== "review" || member.handle !== builder)
                   .map(member => ({ value: member.handle, label: `@${member.handle}` }))]}
                 onChange={assignee => change(step.role, { assignee: assignee || null })} />
-              <textarea aria-label={`${stepLabels[step.role]} instructions`} className="mh-input min-h-14"
+              <textarea aria-label={`${stepLabels[step.role]} instructions`} className="mh-input min-h-20! py-2!"
                 maxLength={8000} value={step.instruction} onChange={event => change(step.role, { instruction: event.target.value })} />
             </>}
             {step.role === "explain" && <label className="flex items-center justify-between gap-2 text-sm">Optional step

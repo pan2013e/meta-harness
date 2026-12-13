@@ -27,6 +27,8 @@
 
 ### Fixed
 
+- Accept formatted workflow verdicts and pause on conflicting verdicts. Keep task mode with its chat, put task controls in the composer toolbar, and allow read-only tasks to collaborate on the Sketchboard.
+
 - Increase touch targets in chat progress and use a mobile Quiet switch. Keep single routine updates visible.
 
 - Keep authorized quota waits queued and let verified read-only activity qualify for automatic handoff in writable chats.

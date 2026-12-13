@@ -1,13 +1,30 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
 
+async function chooseTaskMode(page: Page, name: string) {
+  await page.getByRole("combobox", { name: "Task mode" }).click();
+  await page.getByRole("option", { name, exact: true }).click();
+}
+
+async function openWorkflowPreview(page: Page) {
+  await page.getByRole("button", { name: "More composer actions" }).click();
+  await page.getByRole("menuitem", { name: "Workflow", exact: true }).click();
+}
+
 test("Ask keeps a handed-off request read only and Remember this saves editable guidance", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
-  await page.getByRole("combobox", { name: "Task mode" }).click();
-  await page.getByRole("option", { name: "Ask", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Switch to Build" })).toBeVisible();
+  await chooseTaskMode(page, "Ask · Read only");
+  const mode = page.getByRole("combobox", { name: "Task mode" });
+  await expect(mode).toHaveText("Ask · Read only");
+  if (hasTouch) {
+    const modeBox = await mode.boundingBox();
+    const sendBox = await page.getByRole("button", { name: "Send", exact: true }).boundingBox();
+    expect(modeBox).not.toBeNull();
+    expect(sendBox).not.toBeNull();
+    expect(Math.abs(modeBox!.y - sendBox!.y)).toBeLessThanOrEqual(4);
+  }
   const handoff = JSON.stringify({
     to: ["claude"],
     content: '[MOCK:WRITE path="blocked.txt" content="should never write"] [MOCK:REPLY text="Read-only inspection finished."]',
@@ -21,7 +38,11 @@ test("Ask keeps a handed-off request read only and Remember this saves editable 
   expect(peer.metadata.task_mode).toBe("ask");
   expect(existsSync(join(snapshot.session.integration_wt_path, "blocked.txt"))).toBe(false);
 
-  await page.getByRole("article", { name: "Message from @claude" }).getByRole("button", { name: "Remember this" }).click();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  const options = page.getByRole("article", { name: "Message from @claude" }).getByRole("button", { name: "Message options" });
+  await options.scrollIntoViewIfNeeded();
+  await options.click();
+  await page.getByRole("menuitem", { name: "Remember this" }).click();
   const remember = page.getByRole("dialog", { name: "Task guidance" });
   await expect(remember.getByRole("textbox", { name: "Guidance" })).toHaveValue("Read-only inspection finished.");
   await remember.getByRole("textbox", { name: "Topic" }).fill("Verification");
@@ -39,7 +60,7 @@ test("Ask keeps a handed-off request read only and Remember this saves editable 
   await expect(remember.getByText("Chat · Applies", { exact: true })).toBeVisible();
   await remember.getByRole("button", { name: "Close", exact: true }).click();
 
-  await page.getByRole("button", { name: "Switch to Build" }).click();
+  await chooseTaskMode(page, "Build");
   await sendChatMessage(page, '@codex [MOCK:PROGRESS text="Ready for permission change"] [MOCK:SLEEP ms="30000"]', hasTouch);
   await expect(page.getByText("Ready for permission change", { exact: true })).toBeVisible();
   const loaded = await (await request.get(`/api/sessions/${workspace.sessionId}/messages`)).json();
@@ -57,11 +78,11 @@ test("Ask keeps a handed-off request read only and Remember this saves editable 
 test("runs an editable workflow with a separate reviewer and a revision-bound check", async ({ page, request, workspace, hasTouch }) => {
   await expect(await request.patch(`/api/sessions/${workspace.sessionId}`, { data: { check_command_override: "exit 0" } })).toBeOK();
   await openWorkspace(page, workspace, hasTouch);
-  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  await openWorkflowPreview(page);
   const preview = page.getByRole("dialog", { name: "Workflow preview" });
   await preview.getByRole("textbox", { name: "Task", exact: true }).fill("Document the migration check.");
   await preview.getByRole("textbox", { name: "Implement instructions" }).fill('[MOCK:WRITE path="migration-note.txt" content="ready"]');
-  await preview.getByRole("textbox", { name: "Review instructions" }).fill('[MOCK:REPLY text="Verdict: APPROVE"]');
+  await preview.getByRole("textbox", { name: "Review instructions" }).fill('[MOCK:REPLY text="**Verdict: APPROVE**"]');
   await preview.getByRole("textbox", { name: "Check command" }).fill("exit 0");
   await preview.getByRole("combobox", { name: "Review assignee" }).click();
   await preview.getByRole("option", { name: "Unassigned · wait for a member" }).click();
@@ -125,7 +146,7 @@ test("requested changes pause the check and Fix starts a distinct review attempt
 
 test("Investigate and Explain run in read-only mode and keep their dependency", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
-  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  await openWorkflowPreview(page);
   const preview = page.getByRole("dialog", { name: "Workflow preview" });
   await preview.getByRole("combobox", { name: "Workflow template" }).click();
   await page.getByRole("option", { name: "Investigate → Explain", exact: true }).click();
@@ -140,4 +161,36 @@ test("Investigate and Explain run in read-only mode and keep their dependency", 
   expect(replies).toHaveLength(2);
   expect(replies.every((message: { metadata: { task_mode: string; resume_access: { read_only: boolean } } }) =>
     message.metadata.task_mode === "ask" && message.metadata.resume_access.read_only)).toBe(true);
+});
+
+test("Plan can update the Sketchboard and its mode stays with its chat", async ({ page, request, workspace, hasTouch }) => {
+  const { session }: { session: { project_id: string } } = await (
+    await request.get(`/api/sessions/${workspace.sessionId}?view=chat`)
+  ).json();
+  const other = "Independent chat";
+  await expect(await request.post(`/api/projects/${session.project_id}/sessions`, {
+    data: { title: other, orchestrator_member: "codex" },
+  })).toBeOK();
+  const { whiteboards: [board] }: { whiteboards: { id: string; revision: number }[] } = await (
+    await request.get(`/api/projects/${session.project_id}/whiteboards`)
+  ).json();
+  await openWorkspace(page, workspace, hasTouch);
+  await chooseTaskMode(page, "Plan · Read only");
+  const args = JSON.stringify({
+    board_id: board.id,
+    expected_revision: board.revision,
+    ops: [{ op: "add_node", kind: "checklist", title: "Plan output", checklist: [{ text: "Review fixture" }] }],
+  });
+  await sendChatMessage(page, `@codex [MOCK:MCP tool="whiteboard_mutate" args=${args}]`, hasTouch);
+  await expect.poll(async () => {
+    const { whiteboard } = await (await request.get(`/api/whiteboards/${board.id}`)).json();
+    return whiteboard.document.nodes.map((node: { title: string }) => node.title);
+  }).toContain("Plan output");
+
+  if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await page.getByRole("complementary", { name: "Workspace navigation" }).getByRole("button", { name: other, exact: true }).click();
+  const mode = page.getByRole("combobox", { name: "Task mode" });
+  await expect(mode).toHaveText("Build");
+  await page.getByRole("navigation", { name: "Open tabs" }).getByRole("button", { name: workspace.title, exact: true }).click();
+  await expect(mode).toHaveText("Plan · Read only");
 });

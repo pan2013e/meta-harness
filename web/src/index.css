@@ -497,7 +497,12 @@ details[open] > summary .details-chevron {
   .composer-field [contenteditable], .composer-field .mention-editor { min-height: 36px; }
   .composer-field .mention-editor { max-height: min(180px, max(36px, calc(var(--workspace-height, 100dvh) * .35))); }
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
-  .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; }
+  .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; min-width: 0; }
+  .composer-toolbar[data-running="true"] { flex-wrap: wrap; }
+  .composer-mode > svg { display: none; }
+  .composer-routing:has(.composer-mode) .composer-model-trigger > svg { display: none; }
+  .composer-routing:has(.composer-mode) .composer-model-trigger,
+  .composer-mode { padding-inline: 6px; }
   .composer-routing > div:first-child { min-width: 0; }
   .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 3px; }
   .composer-model-trigger {

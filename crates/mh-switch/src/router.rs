@@ -3208,7 +3208,25 @@ impl SwitchEngine {
                 .insert(member.handle.clone(), chain_id.to_string());
 
             if self.store.get_member(session_id, &member.handle)?.access != member.access {
-                return Err(SwitchError::Cancelled);
+                let content = format!(
+                    "@{}'s permissions changed while the turn was starting. Send the request again.",
+                    member.handle,
+                );
+                let message = self.store.append_message(NewMessageParams {
+                    id: None,
+                    session_id: session_id.to_owned(),
+                    chain_id: chain_id.to_owned(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::System,
+                    sender_id: "switch".into(),
+                    recipients: vec![member.handle.clone()],
+                    kind: MessageKind::SystemNotice,
+                    content: content.clone(),
+                    turn_id: None,
+                    metadata: json!({"warning": true}),
+                })?;
+                let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                return Err(SwitchError::Validation(content));
             }
 
             // The harness can request tools while establishing its ACP session.
@@ -3267,9 +3285,10 @@ impl SwitchEngine {
                     .as_str()
                     != expected
             {
-                return Err(SwitchError::Validation(
-                    "Integration changed before the review started.".into(),
-                ));
+                return Err(SwitchError::Validation(format!(
+                    "@{}'s checkout does not match the integration revision for this review.",
+                    member.handle,
+                )));
             }
 
             let scope_cwd = verified
@@ -3616,10 +3635,21 @@ impl SwitchEngine {
             }
             if !task_settings.task_guidance.is_empty() {
                 brief.push_str("\n\nOwner guidance follows. Keep all requirements. Current task instructions take precedence over saved advice.\n");
-                brief.push_str(
-                    &serde_json::to_string(&task_settings.task_guidance)
-                        .map_err(mh_store::StoreError::from)?,
-                );
+                for guidance in &task_settings.task_guidance {
+                    brief.push_str("- ");
+                    if guidance.input.required {
+                        brief.push_str("[Required] ");
+                    }
+                    brief.push_str(&guidance.input.topic);
+                    brief.push_str(": ");
+                    for (index, line) in guidance.input.text.lines().enumerate() {
+                        if index != 0 {
+                            brief.push_str("\n  ");
+                        }
+                        brief.push_str(line);
+                    }
+                    brief.push('\n');
+                }
             }
             let browser_time_zone = self
                 .store

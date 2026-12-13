@@ -29,6 +29,41 @@ fn check_sha(command: &str) -> String {
     ))
 }
 
+fn review_verdict(reply: &str) -> Option<&'static str> {
+    let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`');
+    let mut verdicts = reply
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(3)
+        .filter_map(|line| {
+            let (label, value) = line.trim_matches(decoration).split_once(':')?;
+            if !label
+                .trim_matches(decoration)
+                .eq_ignore_ascii_case("verdict")
+            {
+                return None;
+            }
+            let value = value
+                .trim_start_matches(decoration)
+                .trim_end_matches(|c| {
+                    decoration(c) || matches!(c, '.' | '!' | '?' | ',' | ';' | ':')
+                })
+                .to_ascii_lowercase()
+                .replace('_', " ");
+            let mut words = value.split_whitespace();
+            Some(match (words.next(), words.next(), words.next()) {
+                (Some("approve"), None, None) => Some("approve"),
+                (Some("request"), Some("changes"), None) => Some("request_changes"),
+                _ => None,
+            })
+        });
+    let first = verdicts.next()??;
+    verdicts
+        .all(|verdict| verdict == Some(first))
+        .then_some(first)
+}
+
 pub(super) struct WorkflowTurn {
     pub(super) cancel: watch::Sender<u64>,
     pub(super) turn_id: String,
@@ -627,18 +662,12 @@ impl SwitchEngine {
                     )?;
                     return Ok(());
                 }
-                let last = note
-                    .lines()
-                    .rev()
-                    .find(|line| !line.trim().is_empty())
-                    .map(str::trim);
-                let verdict = match last {
-                    Some("Verdict: APPROVE") => "approve",
-                    Some("Verdict: REQUEST_CHANGES") => "request_changes",
-                    _ => {
-                        self.pause_workflow_step(session_id, id, Some(&task.spec.card_id), "The reviewer did not return a structured verdict. Read the reply and retry the review.")?;
-                        return Ok(());
-                    }
+                let Some(verdict) = review_verdict(&note) else {
+                    self.pause_workflow_step(
+                        session_id, id, Some(&task.spec.card_id),
+                        "The reviewer did not return an unambiguous verdict. Read the reply and retry the review.",
+                    )?;
+                    return Ok(());
                 };
                 self.record_workflow_verdict(
                     session_id,
@@ -860,5 +889,43 @@ impl SwitchEngine {
             .events_tx
             .send(WsEvent::ChatMessageCompleted { message });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::review_verdict;
+
+    #[test]
+    fn accepts_formatted_verdicts_near_the_end() {
+        for reply in [
+            "Verdict: APPROVE",
+            "Review looks sound.\n**Verdict: APPROVE**\nThanks.",
+            "Verdict: Approve.\n\nBest,\nReviewer",
+            "`Verdict`: _APPROVE!_",
+        ] {
+            assert_eq!(review_verdict(reply), Some("approve"), "{reply}");
+        }
+        assert_eq!(
+            review_verdict("**Verdict: REQUEST_CHANGES**"),
+            Some("request_changes")
+        );
+        assert_eq!(
+            review_verdict("Verdict: Request changes."),
+            Some("request_changes")
+        );
+    }
+
+    #[test]
+    fn pauses_on_conflicting_or_unstructured_verdicts() {
+        for reply in [
+            "Verdict: APPROVE\n**Verdict: Request changes.**\nThanks.",
+            "Verdict: APPROVE or REQUEST_CHANGES",
+            "Verdict: APPROVE\nVerdict: APPROVE or REQUEST_CHANGES",
+            "I could say Verdict: APPROVE if the check passes.",
+            "Verdict: APPROVE\nExplanation\nThanks\nReviewer",
+        ] {
+            assert_eq!(review_verdict(reply), None, "{reply}");
+        }
     }
 }

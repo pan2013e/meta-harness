@@ -14,11 +14,16 @@ The owner authorized merging PR #32 and publishing v1.4.0 on December 7, 2026. C
 
 The owner authorized merging PR #33 and publishing v1.5.0 on December 8, 2026, subject to passing verification. Candidate checks cover the read-only command allowlist and workspace file operations. Live provider timing and clean-machine upgrades remain unverified. [Candidate checks](https://github.com/pan2013e/meta-harness/pull/33/checks)
 
+## Version 2.19.1
+
+The [offline gallery](media/screenshots/v2.19.1/README.md) covers the workspace, drawer, Settings, bottom sheet, and connection status in the iPhone WebKit profile with simulated insets. Pixel assertions check all four themes, and the workspace and Settings checks cover the opaque surfaces used for native tint sampling.
+
+- [ ] After upgrading and re-adding the Home Screen icon, verify the native status-bar tint, clock contrast, and header clarity on a physical iPhone in Obsidian and Daylight. Check the resting workspace, open drawer, Settings, and a bottom sheet. Close and reopen the app if the native tint retains the previous theme.
+
 ## Version 2.19.0
 
-The release candidate includes the eleven reviewed UI fixes and a new [offline gallery](media/screenshots/v2.19.0/README.md) for all four themes. Local executor verification, the Rust workspace suite, and the Chromium and iPhone WebKit cases passed. The final Inbox and base-update revisions also passed focused tests on both engines.
+The release includes the eleven reviewed UI fixes and an [offline gallery](https://github.com/pan2013e/meta-harness/blob/v2.19.0/docs/media/screenshots/v2.19.0/README.md) for all four themes. Local executor verification, the Rust workspace suite, and the Chromium and iPhone WebKit cases passed. The final Inbox and base-update revisions also passed focused tests on both engines. A physical iPhone check found that the sidebar and backdrop still left gaps at the top and bottom, addressed in 2.19.1.
 
-- [ ] Verify the status bar on a physical iPhone from the installed Home Screen app in a dark theme and Daylight.
 - [ ] Verify live account sign-in and run a clean-machine package upgrade and a deployment soak.
 
 ## Version 2.18.7

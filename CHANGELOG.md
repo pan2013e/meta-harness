@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+## 2.19.1
+
 ### Fixed
 
-- Extend the iPhone sidebar drawer and its backdrop across both safe areas. Let the workspace header, chat background, and Settings paint their own edges so the inset bands match the surrounding surfaces.
+- Extend the iPhone sidebar drawer and its backdrop across the safe areas. The workspace header, composer area, Settings, and sheets paint their own edges.
+- Use opaque headers for the iOS Home Screen status-bar tint, including while live updates are disconnected.
+
+After updating on iPhone, delete and re-add the Meta-Harness Home Screen icon to pick up the new status-bar settings. Close and reopen the app if the status-bar tint persists after a theme change. [2.19.1 screenshot gallery](https://github.com/pan2013e/meta-harness/blob/v2.19.1/docs/media/screenshots/v2.19.1/README.md)
 
 ## 2.19.0
 

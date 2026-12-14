@@ -1549,6 +1549,8 @@ pub use files::{
     mutate_workspace_tree, open_workspace_file, prepare_file_edit, replace_workspace_file,
     workspace_directory, workspace_file_index,
 };
+mod discard;
+pub use discard::{DiscardOutcome, DiscardWarning, revert_workspace_file_to_base};
 mod recovery;
 pub(crate) use archive::preserve_upper;
 pub use archive::{
@@ -1637,9 +1639,25 @@ pub async fn commit_worktree_if_dirty(
     handle: &str,
     summary: &str,
 ) -> Result<Option<(String, DiffStat, Vec<String>)>, AcpError> {
+    commit_dirty_worktree(wt_path, &turn_commit_message(handle, summary)).await
+}
+
+/// Commits uncommitted changes with the message exactly as the user wrote it.
+/// [`commit_worktree_if_dirty`] shortens agent task briefs instead.
+pub async fn commit_worktree_with_message(
+    wt_path: &Path,
+    message: &str,
+) -> Result<Option<(String, DiffStat, Vec<String>)>, AcpError> {
+    commit_dirty_worktree(wt_path, message).await
+}
+
+async fn commit_dirty_worktree(
+    wt_path: &Path,
+    message: &str,
+) -> Result<Option<(String, DiffStat, Vec<String>)>, AcpError> {
     verify_managed_head_if_owned(wt_path).await?;
     if let Some(remote) = crate::ssh_worktrees::lookup(wt_path) {
-        return remote.commit(wt_path, handle, summary).await;
+        return remote.commit(wt_path, message).await;
     }
     if worktree_has_merge(wt_path).await? {
         return Err(AcpError::Git(
@@ -1670,24 +1688,24 @@ pub async fn commit_worktree_if_dirty(
     let prev_sha = get_head_sha(wt_path).await;
 
     let staged = if let Some(workspace) = &virtual_workspace {
-        let paths = stage_virtual_changes(wt_path, workspace).await?;
-        if git_output(wt_path, &["diff", "--cached", "--quiet"])
-            .await?
-            .status
-            .success()
-        {
-            return Ok(None);
-        }
-        paths
+        stage_virtual_changes(wt_path, workspace).await?
     } else {
-        git_change(wt_path, &["add", "-A"]).await?;
+        // Recovery files stay visible to status and cleanup checks. Never pick
+        // them up as new content in a bulk workspace commit.
+        let exclude = format!(":(exclude,glob)**/.mh-discard-{}", "[0-9a-f]".repeat(32));
+        git_change(wt_path, &["add", "-A", "--", ".", &exclude]).await?;
         Vec::new()
     };
-
-    let commit_msg = turn_commit_message(handle, summary);
+    if git_output(wt_path, &["diff", "--cached", "--quiet"])
+        .await?
+        .status
+        .success()
+    {
+        return Ok(None);
+    }
 
     let (commit_ok, _, commit_err) =
-        run_git_with_author(wt_path, &["commit", "-m", &commit_msg]).await?;
+        run_git_with_author(wt_path, &["commit", "-m", message]).await?;
     if !commit_ok {
         if commit_err.contains("nothing to commit") {
             return Ok(None);
@@ -1732,6 +1750,7 @@ async fn stage_virtual_changes(
     let paths = workspace
         .dirty_paths()
         .into_iter()
+        .filter(|path| !discard::is_recovery_path(path.as_str()))
         .filter(|path| {
             !workspace
                 .lookup(path)
@@ -2135,17 +2154,25 @@ struct PromotionIndex {
 }
 
 impl PromotionIndex {
-    async fn lock(root: &Path) -> Result<Self, AcpError> {
-        let directory =
-            review::git_path(workspace_git(root, &["rev-parse", "--absolute-git-dir"])).await?;
+    async fn lock(root: &Path, verified: Option<&VerifiedCheckout>) -> Result<Self, AcpError> {
+        let directory = review::git_path(checkout_git(
+            root,
+            verified,
+            &[],
+            &["rev-parse", "--absolute-git-dir"],
+        ))
+        .await?;
         let lock = tempfile::Builder::new().prefix("index.lock").rand_bytes(0).tempfile_in(&directory)
             .map_err(|error| AcpError::Git(format!("Could not lock the Git index. Wait for any active Git operation, then retry: {error}")))?;
+        let (shared, _) = review::git_prefix(
+            checkout_git(root, verified, &[], &["rev-parse", "--shared-index-path"]),
+            64 * 1024,
+        )
+        .await?;
         Ok(Self {
             _lock: lock,
             directory,
-            split: !git_value(root, &["rev-parse", "--shared-index-path"])
-                .await?
-                .is_empty(),
+            split: !shared.trim().is_empty(),
         })
     }
 
@@ -2155,9 +2182,14 @@ impl PromotionIndex {
         Ok(candidate)
     }
 
-    async fn publish(&self, root: &Path, index: tempfile::TempPath) -> Result<(), AcpError> {
+    async fn publish(
+        &self,
+        root: &Path,
+        verified: Option<&VerifiedCheckout>,
+        index: tempfile::TempPath,
+    ) -> Result<(), AcpError> {
         if self.split {
-            let res = workspace_git(root, &["update-index", "--split-index"])
+            let res = checkout_git(root, verified, &[], &["update-index", "--split-index"])
                 .env("GIT_INDEX_FILE", dunce::simplified(&index))
                 .output()
                 .await?;
@@ -2244,7 +2276,7 @@ async fn update_checkout(
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let index = PromotionIndex::lock(root).await?;
+    let index = PromotionIndex::lock(root, None).await?;
     let mut transaction = workspace_git(
         root,
         &[
@@ -2285,7 +2317,7 @@ async fn update_checkout(
             let staged = index.copy().await?;
             checkout_candidate(root, old, candidate, &staged).await?;
             if new_head.is_some() {
-                index.publish(root, staged).await?;
+                index.publish(root, None, staged).await?;
             }
         }
         input.write_all(b"commit\n").await?;
@@ -2826,7 +2858,7 @@ mod tests {
         git_change(root, &["update-index", "--split-index"])
             .await
             .unwrap();
-        let index = PromotionIndex::lock(root).await.unwrap();
+        let index = PromotionIndex::lock(root, None).await.unwrap();
         let staged = index.copy().await.unwrap();
         checkout_candidate(root, &session.base_commit_sha, &source, &staged)
             .await
@@ -2838,7 +2870,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        index.publish(root, staged).await.unwrap();
+        index.publish(root, None, staged).await.unwrap();
         assert!(!run_git(root, &["switch", "external"]).await.unwrap().0);
         git_change(
             root,
@@ -3933,5 +3965,591 @@ async fn reverting_new_integration_also_removes_its_managed_upper() {
     assert_eq!(
         std::fs::read(root.join("tracked.txt")).unwrap(),
         b"project content"
+    );
+}
+
+/// A session checkout whose base holds `files`, plus helpers to review and discard.
+#[cfg(test)]
+struct DiscardFixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    checkout: IntegrationWorktree,
+}
+
+#[cfg(test)]
+impl DiscardFixture {
+    async fn new(session: &str, files: &[(&str, &str)]) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        for (path, content) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        init_git_repo(&root).await.unwrap();
+        let checkout = create_session_integration_worktree(&root, session)
+            .await
+            .unwrap();
+        Self {
+            _temp: temp,
+            root,
+            checkout,
+        }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.checkout.path.join(relative)
+    }
+
+    fn read(&self, relative: &str) -> String {
+        std::fs::read_to_string(self.path(relative)).unwrap()
+    }
+
+    async fn commit(&self) {
+        commit_worktree_if_dirty(&self.checkout.path, "codex", "change files")
+            .await
+            .unwrap();
+    }
+
+    async fn git(&self, args: &[&str]) -> String {
+        git_value(&self.checkout.path, args).await.unwrap()
+    }
+
+    /// Git cannot move the branch while its lock exists, so a discard fails last.
+    async fn lock_branch(&self) -> PathBuf {
+        let lock = self
+            .git(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                &format!("refs/heads/{}.lock", self.checkout.branch),
+            ])
+            .await;
+        let lock = PathBuf::from(lock);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, "").unwrap();
+        lock
+    }
+
+    /// Temporary files a discard left in the top folder.
+    fn leftovers(&self) -> Vec<String> {
+        std::fs::read_dir(&self.checkout.path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(".mh-discard-"))
+            .collect()
+    }
+
+    async fn review(&self) -> Vec<ChangedFile> {
+        get_session_diff(
+            &self.root,
+            &self.checkout.path,
+            self.checkout.base_branch.as_deref(),
+            Some(&self.checkout.base_commit_sha),
+            &self.checkout.branch,
+        )
+        .await
+        .unwrap()
+        .files
+    }
+
+    async fn reviewed(&self, path: &str) -> ChangedFile {
+        let files = self.review().await;
+        files.into_iter().find(|file| file.path == path).unwrap()
+    }
+
+    async fn discard(&self, file: &ChangedFile) -> Result<DiscardOutcome, AcpError> {
+        revert_workspace_file_to_base(
+            &self.root,
+            &self.checkout.path,
+            self.checkout.base_branch.as_deref(),
+            Some(&self.checkout.base_commit_sha),
+            &file.path,
+            file.old_path.as_deref().filter(|_| file.status == 'R'),
+            file.fingerprint.as_deref().unwrap(),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn discarding_restores_modified_and_deletes_added_files() {
+    let fixture = DiscardFixture::new("discard", &[("tracked.txt", "original\n")]).await;
+    std::fs::write(fixture.path("tracked.txt"), "modified\n").unwrap();
+    std::fs::create_dir(fixture.path("docs")).unwrap();
+    std::fs::write(fixture.path("docs/added.txt"), "new file\n").unwrap();
+    fixture.commit().await;
+
+    let file = fixture.reviewed("tracked.txt").await;
+    assert!(fixture.discard(&file).await.unwrap().commit.is_some());
+    assert_eq!(fixture.read("tracked.txt"), "original\n");
+
+    let file = fixture.reviewed("docs/added.txt").await;
+    assert!(fixture.discard(&file).await.unwrap().commit.is_some());
+    assert!(!fixture.path("docs").exists());
+
+    assert!(fixture.review().await.is_empty());
+    assert_eq!(fixture.git(&["status", "--porcelain"]).await, "");
+}
+
+#[tokio::test]
+async fn discarding_a_rename_restores_the_original_in_one_commit() {
+    let original = "fn a() {}\nfn b() {}\nfn c() {}\n";
+    let fixture = DiscardFixture::new("discard-rename", &[("src/a.rs", original)]).await;
+    std::fs::rename(fixture.path("src/a.rs"), fixture.path("src/b.rs")).unwrap();
+    fixture.commit().await;
+    let file = fixture.reviewed("src/b.rs").await;
+    assert_eq!(file.old_path.as_deref(), Some("src/a.rs"));
+
+    // A file that reappeared at the original path is never overwritten.
+    std::fs::write(fixture.path("src/a.rs"), "new work\n").unwrap();
+    assert!(fixture.discard(&file).await.is_err());
+    assert_eq!(fixture.read("src/a.rs"), "new work\n");
+    assert_eq!(fixture.read("src/b.rs"), original);
+    std::fs::remove_file(fixture.path("src/a.rs")).unwrap();
+
+    let (head, previous) = fixture.discard(&file).await.unwrap().commit.unwrap();
+    assert_eq!(fixture.read("src/a.rs"), original);
+    assert!(!fixture.path("src/b.rs").exists());
+    assert_eq!(
+        fixture.git(&["rev-parse", &format!("{head}^")]).await,
+        previous
+    );
+    assert!(fixture.review().await.is_empty());
+    assert_eq!(fixture.git(&["status", "--porcelain"]).await, "");
+}
+
+#[tokio::test]
+async fn discarding_rejects_edits_made_after_the_review() {
+    let fixture = DiscardFixture::new("discard-stale", &[("a.txt", "one\ntwo\nthree\n")]).await;
+    std::fs::rename(fixture.path("a.txt"), fixture.path("b.txt")).unwrap();
+    fixture.commit().await;
+    let stale = fixture.reviewed("b.txt").await;
+
+    std::fs::write(fixture.path("b.txt"), "unsaved elsewhere\n").unwrap();
+    let error = fixture.discard(&stale).await.unwrap_err().to_string();
+    assert!(error.contains("changed since you reviewed it"), "{error}");
+    assert_eq!(fixture.read("b.txt"), "unsaved elsewhere\n");
+    assert!(!fixture.path("a.txt").exists());
+
+    // A pinned review shows the commit, so an edit on disk leaves it without a fingerprint.
+    let head = fixture.git(&["rev-parse", "HEAD"]).await;
+    let base = &fixture.checkout.base_commit_sha;
+    let pinned = async || {
+        get_committed_session_diff(
+            &fixture.root,
+            &fixture.checkout.path,
+            None,
+            base,
+            &head,
+            &fixture.checkout.branch,
+        )
+        .await
+        .unwrap()
+        .files
+        .remove(0)
+    };
+    assert_eq!(pinned().await.fingerprint, None);
+    fixture.git(&["checkout", "--", "b.txt"]).await;
+    let file = pinned().await;
+    assert_eq!(file.fingerprint, stale.fingerprint);
+
+    // A new commit also needs a new review.
+    std::fs::write(fixture.path("other.txt"), "more\n").unwrap();
+    fixture.commit().await;
+    assert!(fixture.discard(&file).await.is_err());
+    let file = fixture.reviewed("b.txt").await;
+    assert!(fixture.discard(&file).await.unwrap().commit.is_some());
+}
+
+#[tokio::test]
+async fn discarding_never_replaces_folders_or_their_contents() {
+    let fixture = DiscardFixture::new(
+        "discard-kinds",
+        &[("README.md", "readme\n"), ("docs/guide.md", "guide\n")],
+    )
+    .await;
+    // A folder now has the deleted file's name, and a file has the folder's name.
+    std::fs::remove_file(fixture.path("README.md")).unwrap();
+    std::fs::create_dir(fixture.path("README.md")).unwrap();
+    std::fs::write(fixture.path("README.md/new.txt"), "untracked work\n").unwrap();
+    std::fs::remove_dir_all(fixture.path("docs")).unwrap();
+    std::fs::write(fixture.path("docs"), "untracked notes\n").unwrap();
+
+    for path in ["README.md", "docs/guide.md"] {
+        let file = fixture.reviewed(path).await;
+        assert_eq!(file.status, 'D');
+        assert!(fixture.discard(&file).await.is_err(), "{path}");
+        assert_eq!(fixture.read("README.md/new.txt"), "untracked work\n");
+        assert_eq!(fixture.read("docs"), "untracked notes\n");
+    }
+    // Discarding the file itself never checks out the folder the base had there.
+    let file = fixture.reviewed("docs").await;
+    assert!(fixture.discard(&file).await.unwrap().commit.is_none());
+    assert!(!fixture.path("docs").exists());
+    let file = fixture.reviewed("docs/guide.md").await;
+    assert!(fixture.discard(&file).await.unwrap().commit.is_none());
+    assert_eq!(fixture.read("docs/guide.md"), "guide\n");
+}
+
+#[tokio::test]
+async fn a_failed_discard_restores_the_files_and_the_index() {
+    let fixture = DiscardFixture::new(
+        "discard-rollback",
+        &[("old/a.txt", "one\ntwo\nthree\n"), ("b.txt", "base\n")],
+    )
+    .await;
+    std::fs::create_dir(fixture.path("new")).unwrap();
+    std::fs::rename(fixture.path("old/a.txt"), fixture.path("new/a.txt")).unwrap();
+    let _ = std::fs::remove_dir(fixture.path("old"));
+    std::fs::write(fixture.path("b.txt"), "staged\n").unwrap();
+    fixture.commit().await;
+    std::fs::write(fixture.path("b.txt"), "staged again\n").unwrap();
+    fixture.git(&["add", "b.txt"]).await;
+    let state = async || {
+        (
+            fixture.git(&["rev-parse", "HEAD"]).await,
+            fixture.git(&["ls-files", "--stage"]).await,
+            fixture.git(&["status", "--porcelain"]).await,
+        )
+    };
+    let before = state().await;
+
+    let reference = fixture.lock_branch().await;
+    for path in ["new/a.txt", "b.txt"] {
+        let file = fixture.reviewed(path).await;
+        assert!(fixture.discard(&file).await.is_err(), "{path}");
+        assert_eq!(state().await, before, "{path}");
+        assert_eq!(fixture.read("new/a.txt"), "one\ntwo\nthree\n");
+        assert_eq!(fixture.read("b.txt"), "staged again\n");
+        assert!(!fixture.path("old").exists());
+        assert_eq!(fixture.leftovers(), Vec::<String>::new());
+    }
+    std::fs::remove_file(&reference).unwrap();
+    for path in ["new/a.txt", "b.txt"] {
+        let file = fixture.reviewed(path).await;
+        fixture.discard(&file).await.unwrap();
+    }
+    assert_eq!(fixture.read("old/a.txt"), "one\ntwo\nthree\n");
+    assert_eq!(fixture.read("b.txt"), "base\n");
+    assert!(!fixture.path("new").exists());
+    assert!(fixture.review().await.is_empty());
+}
+
+#[tokio::test]
+async fn discarding_never_drops_staged_work() {
+    let fixture = DiscardFixture::new(
+        "discard-staged",
+        &[("README.md", "base\n"), ("a.txt", "one\ntwo\nthree\n")],
+    )
+    .await;
+    std::fs::write(fixture.path("README.md"), "reviewed\n").unwrap();
+    std::fs::rename(fixture.path("a.txt"), fixture.path("b.txt")).unwrap();
+    fixture.commit().await;
+    let stage = async |path: &str, content: &str| {
+        std::fs::write(fixture.path(path), content).unwrap();
+        fixture.git(&["add", path]).await;
+    };
+
+    // The file on disk reads as it did in the review, but other work is staged.
+    let reviewed = fixture.reviewed("README.md").await;
+    stage("README.md", "staged later\n").await;
+    std::fs::write(fixture.path("README.md"), "reviewed\n").unwrap();
+    let error = fixture.discard(&reviewed).await.unwrap_err().to_string();
+    assert!(error.contains("changed since you reviewed it"), "{error}");
+    // A new review shows the file on disk, so it cannot cover the staged version.
+    let reviewed = fixture.reviewed("README.md").await;
+    let error = fixture.discard(&reviewed).await.unwrap_err().to_string();
+    assert!(error.contains("staged changes that differ"), "{error}");
+    assert_eq!(fixture.git(&["show", ":README.md"]).await, "staged later");
+    assert_eq!(fixture.read("README.md"), "reviewed\n");
+
+    // The same holds for a rename's original path, where nothing is on disk.
+    let reviewed = fixture.reviewed("b.txt").await;
+    assert_eq!(reviewed.old_path.as_deref(), Some("a.txt"));
+    stage("a.txt", "staged original\n").await;
+    std::fs::remove_file(fixture.path("a.txt")).unwrap();
+    assert!(fixture.discard(&reviewed).await.is_err());
+    let reviewed = fixture.reviewed("b.txt").await;
+    let error = fixture.discard(&reviewed).await.unwrap_err().to_string();
+    assert!(error.contains("staged changes that differ"), "{error}");
+    assert_eq!(fixture.git(&["show", ":a.txt"]).await, "staged original");
+
+    // Staged work the review did show can go, and other staged files stay staged.
+    stage("README.md", "reviewed and staged\n").await;
+    let reviewed = fixture.reviewed("README.md").await;
+    assert!(fixture.discard(&reviewed).await.unwrap().commit.is_some());
+    assert_eq!(fixture.read("README.md"), "base\n");
+    assert_eq!(fixture.git(&["show", ":README.md"]).await, "base");
+    assert_eq!(fixture.git(&["show", ":a.txt"]).await, "staged original");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_discard_keeps_edits_made_meanwhile() {
+    let fixture = DiscardFixture::new("discard-late-edit", &[("README.md", "base\n")]).await;
+    std::fs::write(fixture.path("README.md"), "reviewed\n").unwrap();
+    fixture.commit().await;
+    let head = fixture.git(&["rev-parse", "HEAD"]).await;
+    let reviewed = fixture.reviewed("README.md").await;
+    // Give the edit below time to land while Git waits for the branch.
+    fixture
+        .git(&["config", "core.filesRefLockTimeout", "3000"])
+        .await;
+    let lock = fixture.lock_branch().await;
+    let path = fixture.path("README.md");
+    let editor = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(&path).is_ok_and(|content| content == "base\n") {
+                std::fs::write(&path, "new edit during discard\n").unwrap();
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        false
+    });
+    let error = fixture.discard(&reviewed).await.unwrap_err().to_string();
+    assert!(editor.join().unwrap());
+    assert_eq!(fixture.read("README.md"), "new edit during discard\n");
+    let leftovers = fixture.leftovers();
+    assert_eq!(leftovers.len(), 1);
+    assert_eq!(fixture.read(&leftovers[0]), "reviewed\n");
+    let kept = format!(
+        "git command failed: README.md was edited while it was being discarded. That edit is still in place, and the version you reviewed is kept as {}.",
+        leftovers[0]
+    );
+    assert!(error.starts_with(&kept), "{error}");
+    assert_eq!(fixture.git(&["rev-parse", "HEAD"]).await, head);
+    assert_eq!(fixture.git(&["show", ":README.md"]).await, "reviewed");
+    std::fs::remove_file(lock).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discard_never_commits_edits_made_meanwhile() {
+    let fixture = DiscardFixture::new("discard-commit", &[("README.md", "base\n")]).await;
+    std::fs::write(fixture.path("README.md"), "reviewed\n").unwrap();
+    fixture.commit().await;
+    let reviewed = fixture.reviewed("README.md").await;
+    fixture
+        .git(&["config", "core.filesRefLockTimeout", "30000"])
+        .await;
+    // Git waits for the branch until the edit has landed, then commits.
+    let lock = fixture.lock_branch().await;
+    let path = fixture.path("README.md");
+    let editor = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut edited = false;
+        while !edited && std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(&path).is_ok_and(|content| content == "base\n") {
+                std::fs::write(&path, "unreviewed edit\n").unwrap();
+                edited = true;
+            }
+            std::thread::yield_now();
+        }
+        std::fs::remove_file(lock).unwrap();
+        edited
+    });
+    assert!(fixture.discard(&reviewed).await.unwrap().commit.is_some());
+    assert!(editor.join().unwrap());
+    assert_eq!(fixture.git(&["show", "HEAD:README.md"]).await, "base");
+    assert_eq!(fixture.git(&["show", ":README.md"]).await, "base");
+    assert_eq!(fixture.read("README.md"), "unreviewed edit\n");
+    assert_eq!(fixture.leftovers(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discarding_never_replaces_a_file_that_appears_meanwhile() {
+    let fixture = DiscardFixture::new("discard-appears", &[("a.txt", "one\ntwo\nthree\n")]).await;
+    std::fs::rename(fixture.path("a.txt"), fixture.path("b.txt")).unwrap();
+    fixture.commit().await;
+    let reviewed = fixture.reviewed("b.txt").await;
+    // Git runs this filter after the checks and before any file moves.
+    let filter = async |script: &str| {
+        fixture.git(&["config", "filter.late.smudge", script]).await;
+    };
+    std::fs::write(
+        fixture.root.join(".git/info/attributes"),
+        "a.txt filter=late\n",
+    )
+    .unwrap();
+
+    filter("echo late > a.txt; cat").await;
+    let error = fixture.discard(&reviewed).await.unwrap_err().to_string();
+    assert!(error.contains("a.txt exists again"), "{error}");
+    assert_eq!(fixture.read("a.txt"), "late\n");
+    assert_eq!(fixture.read("b.txt"), "one\ntwo\nthree\n");
+    std::fs::remove_file(fixture.path("a.txt")).unwrap();
+
+    filter("echo late > b.txt; cat").await;
+    let error = fixture.discard(&reviewed).await.unwrap_err().to_string();
+    assert!(error.contains("changed since you reviewed it"), "{error}");
+    assert_eq!(fixture.read("b.txt"), "late\n");
+    assert!(!fixture.path("a.txt").exists());
+    std::fs::write(fixture.path("b.txt"), "one\ntwo\nthree\n").unwrap();
+
+    // Staging waits its turn, and the restored file passes through the filter.
+    filter("git add b.txt 2>/dev/null && echo staged > b.txt; tr a-z A-Z").await;
+    assert!(fixture.discard(&reviewed).await.unwrap().commit.is_some());
+    assert_eq!(fixture.read("a.txt"), "ONE\nTWO\nTHREE\n");
+    assert!(!fixture.path("b.txt").exists());
+    assert_eq!(fixture.leftovers(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discarding_restores_links_and_executables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = DiscardFixture::new("discard-modes", &[("run.sh", "echo\n")]).await;
+    for (path, target) in [("near", "../outside"), ("far", "/nonexistent/target")] {
+        std::os::unix::fs::symlink(target, fixture.path(path)).unwrap();
+    }
+    let allow = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(fixture.path("run.sh"), permissions).unwrap();
+    };
+    allow(0o755);
+    fixture.commit().await;
+    let base = fixture.git(&["rev-parse", "HEAD"]).await;
+    for path in ["near", "far"] {
+        std::fs::remove_file(fixture.path(path)).unwrap();
+        std::fs::write(fixture.path(path), "file\n").unwrap();
+    }
+    allow(0o644);
+    fixture.commit().await;
+
+    fixture.checkout.base_commit_sha = base;
+    for path in ["near", "far", "run.sh"] {
+        let file = fixture.reviewed(path).await;
+        assert!(
+            fixture.discard(&file).await.unwrap().commit.is_some(),
+            "{path}"
+        );
+    }
+    let link = |path: &str| std::fs::read_link(fixture.path(path)).unwrap();
+    assert_eq!(link("near"), Path::new("../outside"));
+    assert_eq!(link("far"), Path::new("/nonexistent/target"));
+    let mode = fixture.path("run.sh").metadata().unwrap().permissions();
+    assert_eq!(mode.mode() & 0o100, 0o100);
+    assert_eq!(fixture.git(&["status", "--porcelain"]).await, "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn discarding_works_in_a_virtual_worktree() {
+    use crate::virtual_worktrees::{VfsWorktreeOptions, probe_vfs_driver, unmount};
+    if !probe_vfs_driver().available_for_test().unwrap() {
+        return;
+    }
+    let mut fixture = DiscardFixture::new(
+        "discard-native",
+        &[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "base\n")],
+    )
+    .await;
+    let data = tempfile::tempdir().unwrap();
+    let options = VfsWorktreeOptions {
+        data_dir: dunce::canonicalize(data.path()).unwrap(),
+        self_exe: which::which("git").unwrap(),
+        monitor_url: "http://127.0.0.1:1".into(),
+        secret: "fixture".into(),
+        seed_dirs: Vec::new(),
+    };
+    fixture.checkout = create_integration_with_backend(
+        &fixture.root,
+        "discard-virtual",
+        WorkspaceBackend::Vfs(&options),
+    )
+    .await
+    .unwrap();
+    let fixture = fixture;
+    let workspace = crate::virtual_worktrees::workspace(&fixture.checkout.path).unwrap();
+    let path = |path: &str| mh_vfs::RelPath::try_from(path.to_owned()).unwrap();
+    workspace
+        .rename(&path("a.txt"), &path("c.txt"), false)
+        .await
+        .unwrap();
+    fixture.commit().await;
+    workspace
+        .replace_file(&path("b.txt"), b"edited\n")
+        .await
+        .unwrap();
+    let stale = fixture.reviewed("b.txt").await;
+    workspace
+        .replace_file(&path("b.txt"), b"edited again\n")
+        .await
+        .unwrap();
+    let read = async |name: &str| tokio::fs::read_to_string(fixture.path(name)).await.unwrap();
+    assert!(fixture.discard(&stale).await.is_err());
+    assert_eq!(read("b.txt").await, "edited again\n");
+
+    for name in ["b.txt", "c.txt"] {
+        let file = fixture.reviewed(name).await;
+        fixture.discard(&file).await.unwrap();
+    }
+    assert_eq!(read("a.txt").await, "one\ntwo\nthree\n");
+    assert_eq!(read("b.txt").await, "base\n");
+    assert!(fixture.review().await.is_empty());
+    assert_eq!(fixture.git(&["status", "--porcelain"]).await, "");
+    assert!(unmount(&fixture.checkout.path).await.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn discarding_from_a_read_only_folder_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture =
+        DiscardFixture::new("discard-locked", &[("README.md", "one\ntwo\nthree\n")]).await;
+    let folder = fixture.path("locked");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::rename(fixture.path("README.md"), folder.join("old.md")).unwrap();
+    fixture.commit().await;
+    std::fs::write(folder.join("new.txt"), "draft\n").unwrap();
+    let lock = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o555);
+    // Root ignores directory permissions.
+    let enforced = std::fs::write(folder.join("probe"), "").is_err();
+    if enforced {
+        for path in ["locked/old.md", "locked/new.txt"] {
+            let file = fixture.reviewed(path).await;
+            let error = fixture.discard(&file).await.unwrap_err().to_string();
+            assert!(error.contains("Could not delete"), "{error}");
+        }
+        assert!(!fixture.path("README.md").exists());
+        assert_eq!(fixture.read("locked/old.md"), "one\ntwo\nthree\n");
+        assert_eq!(fixture.read("locked/new.txt"), "draft\n");
+        assert_eq!(
+            fixture.git(&["status", "--porcelain"]).await,
+            "?? locked/new.txt"
+        );
+    }
+    lock(0o755);
+    let _ = std::fs::remove_file(folder.join("probe"));
+
+    let file = fixture.reviewed("locked/new.txt").await;
+    assert!(fixture.discard(&file).await.unwrap().commit.is_none());
+    assert!(!folder.join("new.txt").exists());
+}
+
+#[tokio::test]
+async fn user_commit_messages_are_kept_verbatim() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    std::fs::write(root.join("tracked.txt"), "one\n").unwrap();
+    init_git_repo(&root).await.unwrap();
+    std::fs::write(root.join("tracked.txt"), "two\n").unwrap();
+    let message = "Fix parser. Handle empty input and add regression tests for nested blocks\n\nExplain the body.";
+    commit_worktree_with_message(&root, message)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        git_value(&root, &["log", "-1", "--format=%B"])
+            .await
+            .unwrap()
+            .trim(),
+        message
     );
 }

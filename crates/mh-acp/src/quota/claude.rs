@@ -1,8 +1,169 @@
 use super::*;
 
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
+use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, watch};
+
+// Proactively rotate before Claude Code's own internal refresh window (~5-10 min)
+// so concurrent ACP workers do not enter native rotation at the same instant.
+const PROACTIVE_REFRESH_MARGIN_MS: i64 = 15 * 60 * 1000;
+// Passive quota probes wait briefly before returning unavailable; turn startup
+// waits until the in-flight rotation finishes (bounded by the turn deadline)
+// so claude-agent-acp is never launched on top of an active native refresh.
+const PASSIVE_REFRESH_WAIT: Duration = Duration::from_secs(10);
+// Hard stop for a refresh that never exits. A rotation that has started
+// normally completes well before this, so termination here is a last resort.
+const REFRESH_LIMIT: Duration = Duration::from_secs(90);
+// Avoid hammering Claude Code in a tight loop when a refresh finishes without
+// rotating an unchanged token (for example, after a revoked refresh token).
+const REFRESH_FAILURE_COOLDOWN: Duration = Duration::from_secs(60);
+const MAX_REFRESH_STDERR_BYTES: usize = 4096;
+const REFRESH_LOCK_POLL: Duration = Duration::from_millis(200);
+
+#[derive(Default)]
+struct RefreshState {
+    in_flight: Option<watch::Receiver<bool>>,
+    last_failed: Option<([u8; 32], Instant)>,
+}
+
+#[derive(Default)]
+struct ProfileCoordinator {
+    active_workers: AtomicUsize,
+    turn_refresh_gate: Mutex<()>,
+    refresh: Mutex<RefreshState>,
+}
+
+impl ProfileCoordinator {
+    fn has_active_workers(&self) -> bool {
+        self.active_workers.load(Ordering::Acquire) > 0
+    }
+}
+
+/// RAII lease tracking a live or starting `claude_local` ACP worker on a profile.
+/// While any lease is held, passive quota probes and parallel turn startups will
+/// never spawn an out-of-band `claude` refresh process that could race on the
+/// single-use OAuth refresh token.
+pub(crate) struct ClaudeWorkerLease {
+    coordinator: Arc<ProfileCoordinator>,
+}
+
+impl Drop for ClaudeWorkerLease {
+    fn drop(&mut self) {
+        self.coordinator
+            .active_workers
+            .fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+type Coordinators = Mutex<HashMap<PathBuf, Arc<ProfileCoordinator>>>;
+static COORDINATORS: LazyLock<Coordinators> = LazyLock::new(Mutex::default);
+
+async fn coordinator_for(profile: Option<&Path>) -> Option<(PathBuf, Arc<ProfileCoordinator>)> {
+    let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude")?;
+    let key = profile_key(dir).await;
+    let coordinator = COORDINATORS
+        .lock()
+        .await
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    Some((key, coordinator))
+}
+
+fn claude_uses_static_env_auth(adapter: &AdapterConfig) -> bool {
+    adapter.quota_provider != "claude_local"
+        || [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ]
+        .iter()
+        .any(|key| adapter.extra_env.get(*key).is_some_and(|v| !v.is_empty()))
+}
+
+pub(crate) async fn acquire_claude_worker_lease(
+    adapter: &AdapterConfig,
+) -> Option<ClaudeWorkerLease> {
+    if claude_uses_static_env_auth(adapter) {
+        return None;
+    }
+    let (_, coordinator) = coordinator_for(claude_profile(adapter)).await?;
+    coordinator.active_workers.fetch_add(1, Ordering::AcqRel);
+    Some(ClaudeWorkerLease { coordinator })
+}
+
+pub(crate) async fn claude_needs_refresh(adapter: &AdapterConfig) -> bool {
+    if claude_uses_static_env_auth(adapter) {
+        return false;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let Some(current) = read_claude_oauth_credentials(claude_profile(adapter)).await else {
+        return false;
+    };
+    current.can_refresh(now)
+        && current
+            .access_expires_at
+            .is_some_and(|expiry| expiry <= now + PROACTIVE_REFRESH_MARGIN_MS)
+}
+
+enum ProfileLock {
+    /// Holds the lock, or `None` on filesystems without advisory locks.
+    Ready(Option<std::fs::File>),
+    Busy,
+}
+
+// Never block here. Another Meta-Harness process can hold this lock for as long
+// as REFRESH_LIMIT, which would outlast the caller's own wait limit.
+async fn try_profile_refresh_lock(profile_dir: &Path) -> ProfileLock {
+    let lock_path = profile_dir.join(".mh-oauth-refresh.lock");
+    tokio::task::spawn_blocking(move || {
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+        else {
+            return ProfileLock::Ready(None);
+        };
+        match file.try_lock() {
+            Ok(()) => ProfileLock::Ready(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => ProfileLock::Busy,
+            Err(std::fs::TryLockError::Error(_)) => ProfileLock::Ready(None),
+        }
+    })
+    .await
+    .unwrap_or(ProfileLock::Ready(None))
+}
+
+fn redact_refresh_diagnostic(raw: &str) -> String {
+    let mut sanitized = Vec::new();
+    for token in raw.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let sensitive = lower.contains("sk-ant-")
+            || lower.contains("bearer")
+            || lower.contains("refresh_token")
+            || lower.contains("access_token")
+            || (token.len() >= 32
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')));
+        if sensitive {
+            sanitized.push("[redacted]");
+        } else {
+            sanitized.push(token);
+        }
+    }
+    let joined = sanitized.join(" ");
+    if joined.len() > 400 {
+        format!("{}…", &joined[..joined.floor_char_boundary(400)])
+    } else {
+        joined
+    }
+}
 
 // Claude Code owns rotation. "auth status" can exit before a refresh finishes.
 // Start the restricted CLI with an empty input stream so it completes startup
@@ -40,7 +201,7 @@ fn spawn_native_refresh(
         .envs(env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         // The detached owner below reaps the child. Dropping it must not kill
         // a refresh between token rotation and the credential write.
         .kill_on_drop(false);
@@ -53,11 +214,23 @@ fn spawn_native_refresh(
     Ok((cmd.spawn()?, scratch))
 }
 
-// How long a caller waits before continuing with the current credentials.
-const REFRESH_WAIT: Duration = Duration::from_secs(10);
-// Hard stop for a refresh that never exits. A rotation that has started
-// normally completes well before this, so termination here is a last resort.
-const REFRESH_LIMIT: Duration = Duration::from_secs(90);
+async fn drain_bounded_stderr(stderr: Option<tokio::process::ChildStderr>) -> String {
+    let Some(mut pipe) = stderr else {
+        return String::new();
+    };
+    let mut captured = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while let Ok(read) = pipe.read(&mut chunk).await {
+        if read == 0 {
+            break;
+        }
+        let remaining = MAX_REFRESH_STDERR_BYTES.saturating_sub(captured.len());
+        if remaining > 0 {
+            captured.extend_from_slice(&chunk[..read.min(remaining)]);
+        }
+    }
+    String::from_utf8_lossy(&captured).trim().to_string()
+}
 
 // Run the refresh in a task that outlives its callers. A turn startup deadline,
 // Stop, or a dropped quota request only stops waiting. Killing Claude Code after
@@ -66,26 +239,50 @@ const REFRESH_LIMIT: Duration = Duration::from_secs(90);
 fn supervise_refresh(
     mut child: tokio::process::Child,
     scratch: tempfile::TempDir,
+    file_lock: Option<std::fs::File>,
+    coordinator: Arc<ProfileCoordinator>,
+    profile: Option<PathBuf>,
+    previous_fingerprint: Option<[u8; 32]>,
     done: watch::Sender<bool>,
 ) {
     tokio::spawn(async move {
         let guard = ProcessTreeGuard::attach(&child);
-        match tokio::time::timeout(REFRESH_LIMIT, child.wait()).await {
-            Ok(Ok(status)) if status.success() => {}
-            Ok(Ok(status)) => {
-                tracing::debug!(%status, "Claude Code credential refresh exited unsuccessfully");
-            }
+        let stderr_task = tokio::spawn(drain_bounded_stderr(child.stderr.take()));
+        let exit_status = match tokio::time::timeout(REFRESH_LIMIT, child.wait()).await {
+            Ok(Ok(status)) => Some(status),
             Ok(Err(error)) => {
-                tracing::debug!(%error, "Could not wait for Claude Code credential refresh")
+                tracing::warn!(%error, "Could not wait for Claude Code credential refresh");
+                None
             }
             Err(_) => {
                 tracing::warn!("Claude Code credential refresh did not exit. Stopping it");
                 let _ = child.start_kill();
                 let _ = child.wait().await;
+                None
             }
-        }
+        };
+        let stderr_text = stderr_task.await.unwrap_or_default();
         drop(guard);
         drop(scratch);
+
+        let updated_fingerprint = read_claude_oauth_credentials(profile.as_deref())
+            .await
+            .and_then(|cred| cred.fingerprint());
+        let rotated = updated_fingerprint.is_some() && updated_fingerprint != previous_fingerprint;
+        if !rotated {
+            let diagnostic = redact_refresh_diagnostic(&stderr_text);
+            tracing::warn!(
+                status = ?exit_status.map(|s| s.to_string()),
+                stderr = %diagnostic,
+                "Claude Code credential refresh finished without rotating the OAuth token"
+            );
+            if let Some(fp) = previous_fingerprint {
+                coordinator.refresh.lock().await.last_failed = Some((fp, Instant::now()));
+            }
+        } else {
+            coordinator.refresh.lock().await.last_failed = None;
+        }
+        drop(file_lock);
         // Even a nonzero exit can have rotated the profile before termination.
         let _ = done.send(true);
     });
@@ -98,49 +295,92 @@ async fn profile_key(dir: PathBuf) -> PathBuf {
     }
 }
 
-// A quota request and several members can all notice the same expiry. Share
-// just the in-flight refresh, never the credentials or a failed result. The
-// supervising task holds the only sender, so an entry lives exactly as long as
-// its Claude Code process.
-type Refreshes = Mutex<HashMap<PathBuf, watch::Receiver<bool>>>;
-static REFRESHES: LazyLock<Refreshes> = LazyLock::new(Mutex::default);
-
 async fn renew(
     previous: &ClaudeOAuth,
     now: i64,
     profile: Option<&Path>,
     env: &[(String, String)],
+    wait_full: bool,
     resolve_cli: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<Option<ClaudeOAuth>, ErrorKind> {
-    let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude").ok_or(ErrorKind::NotFound)?;
-    let key = profile_key(dir).await;
-    let mut done = {
-        let mut active = REFRESHES.lock().await;
-        active.retain(|_, done| !*done.borrow() && done.has_changed().is_ok());
-        if let Some(done) = active.get(&key) {
-            Some(done.clone())
+    let (key, coordinator) = coordinator_for(profile).await.ok_or(ErrorKind::NotFound)?;
+    if coordinator.has_active_workers() {
+        tracing::debug!(
+            "Skipping out-of-band Claude Code OAuth refresh while a Claude ACP worker is active"
+        );
+        return Ok(read_claude_oauth_credentials(profile).await);
+    }
+
+    let previous_fp = previous.fingerprint();
+    let deadline = tokio::time::Instant::now()
+        + if wait_full {
+            REFRESH_LIMIT
         } else {
-            // A native session may already have rotated the token or signed out.
-            match read_claude_oauth_credentials(profile).await {
-                Some(current) if current.token == previous.token && current.can_refresh(now) => {
-                    let cli = resolve_cli().ok_or(ErrorKind::NotFound)?;
-                    let (child, scratch) =
-                        spawn_native_refresh(&cli, profile, env).map_err(|error| error.kind())?;
-                    let (sender, done) = watch::channel(false);
-                    supervise_refresh(child, scratch, sender);
-                    active.insert(key, done.clone());
-                    Some(done)
-                }
-                _ => None,
+            PASSIVE_REFRESH_WAIT
+        };
+    let mut done = loop {
+        {
+            let mut state = coordinator.refresh.lock().await;
+            if let Some(existing) = &state.in_flight
+                && !*existing.borrow()
+                && existing.has_changed().is_ok()
+            {
+                break Some(existing.clone());
+            }
+            state.in_flight = None;
+            if let (Some(fp), Some((failed_fp, failed_at))) = (previous_fp, state.last_failed)
+                && fp == failed_fp
+                && failed_at.elapsed() < REFRESH_FAILURE_COOLDOWN
+            {
+                tracing::debug!(
+                    "Skipping Claude Code OAuth refresh during failure cooldown for unchanged token"
+                );
+                break None;
+            }
+            // Re-check inside the advisory cross-process file lock so external
+            // instances never rotate the same single-use refresh token concurrently.
+            let lock = try_profile_refresh_lock(&key).await;
+            let still_current = read_claude_oauth_credentials(profile)
+                .await
+                .is_some_and(|current| current.token == previous.token && current.can_refresh(now));
+            if !still_current || coordinator.has_active_workers() {
+                break None;
+            }
+            if let ProfileLock::Ready(file_lock) = lock {
+                let cli = resolve_cli().ok_or(ErrorKind::NotFound)?;
+                let (child, scratch) =
+                    spawn_native_refresh(&cli, profile, env).map_err(|error| error.kind())?;
+                let (sender, done) = watch::channel(false);
+                supervise_refresh(
+                    child,
+                    scratch,
+                    file_lock,
+                    Arc::clone(&coordinator),
+                    profile.map(Path::to_path_buf),
+                    previous_fp,
+                    sender,
+                );
+                state.in_flight = Some(done.clone());
+                break Some(done);
             }
         }
+        // Another process is refreshing. Wait without holding the in-process lock.
+        if tokio::time::Instant::now() >= deadline {
+            tracing::debug!(
+                wait_full,
+                "Another process is still refreshing Claude Code credentials. Continuing without waiting"
+            );
+            break None;
+        }
+        tokio::time::sleep(REFRESH_LOCK_POLL).await;
     };
     if let Some(done) = done.as_mut()
-        && tokio::time::timeout(REFRESH_WAIT, done.wait_for(|finished| *finished))
+        && tokio::time::timeout_at(deadline, done.wait_for(|finished| *finished))
             .await
             .is_err()
     {
         tracing::debug!(
+            wait_full,
             "Claude Code credential refresh is still running. Continuing without waiting"
         );
     }
@@ -157,27 +397,22 @@ async fn prepare_turn_with(
     adapter: &AdapterConfig,
     resolve_cli: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<[u8; 32]> {
-    if adapter.quota_provider != "claude_local"
-        || [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-        ]
-        .iter()
-        .any(|key| adapter.extra_env.get(*key).is_some_and(|v| !v.is_empty()))
-    {
+    if claude_uses_static_env_auth(adapter) {
         return None;
     }
     let profile = claude_profile(adapter);
+    let (_, coordinator) = coordinator_for(profile).await?;
+    let _gate = coordinator.turn_refresh_gate.lock().await;
     let now = chrono::Utc::now().timestamp_millis();
     let mut current = read_claude_oauth_credentials(profile).await?;
-    if current.can_refresh(now)
+    if !coordinator.has_active_workers()
+        && current.can_refresh(now)
         && current
             .access_expires_at
-            .is_some_and(|expiry| expiry <= now + 5 * 60 * 1000)
+            .is_some_and(|expiry| expiry <= now + PROACTIVE_REFRESH_MARGIN_MS)
     {
         let env = crate::profile::adapter_network_and_identity_env(adapter);
-        match renew(&current, now, profile, &env, resolve_cli).await {
+        match renew(&current, now, profile, &env, true, resolve_cli).await {
             Ok(updated) => current = updated?,
             Err(reason) => {
                 tracing::warn!(%reason, "Could not start Claude Code refresh. Continuing with the current profile")
@@ -399,7 +634,30 @@ pub(super) async fn probe_claude_live(
             let Some(resolve_cli) = resolve_cli.take() else {
                 return credentials.unavailable(now);
             };
-            match renew(&credentials, now, profile, env, resolve_cli).await {
+            if let Some((_, coordinator)) = coordinator_for(profile).await
+                && coordinator.has_active_workers()
+            {
+                if let Some(updated) = read_claude_oauth_credentials(profile).await
+                    && updated.token != credentials.token
+                {
+                    credentials = updated;
+                    continue;
+                }
+                return (
+                    LiveProbeOutcome {
+                        plan_label: credentials.plan.as_deref().map(format_plan_label),
+                        waiting_for_cli_refresh: true,
+                        status_note: Some(
+                            "Claude Code is active; usage will update after the current turn."
+                                .into(),
+                        ),
+                        source: Some(QuotaSource::Unavailable),
+                        ..Default::default()
+                    },
+                    30_000,
+                );
+            }
+            match renew(&credentials, now, profile, env, false, resolve_cli).await {
                 Ok(Some(updated)) if updated.token != credentials.token => credentials = updated,
                 Ok(_) => return credentials.unavailable(now),
                 Err(reason) => {
@@ -1042,5 +1300,170 @@ move /Y replacement .credentials.json
         assert_eq!(parsed.weekly_remaining_pct, Some(34.5));
         assert_eq!(parsed.windows.len(), 3);
         assert!(parsed.window_5h_resets_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn active_claude_worker_lease_blocks_out_of_band_quota_and_turn_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".credentials.json");
+        std::fs::write(
+            &file,
+            r#"{"claudeAiOauth":{"accessToken":"expiring","expiresAt":1,"refreshToken":"single-use"}}"#,
+        )
+        .unwrap();
+        let adapter = AdapterConfig {
+            quota_provider: "claude_local".into(),
+            profile_dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let lease = acquire_claude_worker_lease(&adapter)
+            .await
+            .expect("claude_local profile acquires a worker lease");
+
+        // Neither quota probing nor a concurrent turn preflight may spawn `claude`
+        // while a worker lease is active on this profile.
+        let (outcome, _) = probe_claude_live(
+            &UsageCache::default(),
+            &reqwest::Client::new(),
+            "http://127.0.0.1:1",
+            20_000,
+            Some(dir.path()),
+            &[],
+            || panic!("quota probe must not spawn refresh while worker is active"),
+        )
+        .await;
+        assert!(outcome.waiting_for_cli_refresh);
+        assert!(
+            outcome
+                .status_note
+                .unwrap()
+                .contains("Claude Code is active")
+        );
+
+        let fp = prepare_turn_with(&adapter, || {
+            panic!("turn preflight must not spawn refresh while another worker is active")
+        })
+        .await;
+        assert_eq!(
+            fp,
+            read_claude_oauth_credentials(Some(dir.path()))
+                .await
+                .unwrap()
+                .fingerprint()
+        );
+
+        drop(lease);
+        let (_, coordinator) = coordinator_for(Some(dir.path())).await.unwrap();
+        assert!(!coordinator.has_active_workers());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_refresh_cooldown_avoids_repeated_cli_spawns_until_credentials_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        std::fs::create_dir(&dir).unwrap();
+        let cred = dir.join(".credentials.json");
+        std::fs::write(
+            &cred,
+            r#"{"claudeAiOauth":{"accessToken":"revoked-token","expiresAt":1,"refreshToken":"revoked"}}"#,
+        )
+        .unwrap();
+        let cli = root.path().join("claude");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\ncd \"$CLAUDE_CONFIG_DIR\"\necho called >> calls\necho 'OAuth refresh failed: 400' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter = AdapterConfig {
+            quota_provider: "claude_local".into(),
+            profile_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+
+        let _ = prepare_turn_with(&adapter, || Some(cli.clone())).await;
+        // Second call within cooldown with the same unchanged token must skip spawning.
+        let _ =
+            prepare_turn_with(&adapter, || panic!("cooldown should suppress repeat spawn")).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+
+        // Once the user signs in again and writes a different token, cooldown no longer applies.
+        std::fs::write(
+            &cred,
+            r#"{"claudeAiOauth":{"accessToken":"fresh-login-token","expiresAt":1,"refreshToken":"fresh-refresh"}}"#,
+        )
+        .unwrap();
+        let _ = prepare_turn_with(&adapter, || Some(cli.clone())).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn redact_refresh_diagnostic_strips_tokens() {
+        let out = redact_refresh_diagnostic(
+            "Error Bearer sk-ant-oat01-secret123456789012345678901234567890 failed 400",
+        );
+        assert!(!out.contains("sk-ant-"));
+        assert!(out.contains("400"));
+        assert!(out.contains("[redacted]"));
+    }
+
+    #[test]
+    fn redact_refresh_diagnostic_shortens_multibyte_output() {
+        let raw = format!("{}a✗ sign-in failed", "x ".repeat(199));
+        let out = redact_refresh_diagnostic(&raw);
+        assert!(out.len() <= 400 + '…'.len_utf8());
+        assert!(out.ends_with("a…"), "{out}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn passive_refresh_stops_waiting_for_another_process() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"expiring","expiresAt":1,"refreshToken":"single-use"}}"#,
+        )
+        .unwrap();
+        let profile = Some(dir.path());
+        let previous = read_claude_oauth_credentials(profile).await.unwrap();
+        // A separate descriptor holds the lock the way another process would.
+        let held = std::fs::File::create(dir.path().join(".mh-oauth-refresh.lock")).unwrap();
+        held.lock().unwrap();
+
+        let (_, coordinator) = coordinator_for(profile).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let refresh = renew(&previous, 20_000, profile, &[], false, || {
+            panic!("another process owns this refresh")
+        });
+        tokio::pin!(refresh);
+        tokio::select! {
+            _ = &mut refresh => panic!("the refresh should still be waiting"),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        // Turns in this process can still reach the coordinator.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::select! {
+                _ = &mut refresh => panic!("the refresh should still be waiting"),
+                _ = coordinator.refresh.lock() => {}
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(refresh.await.unwrap().unwrap().token, previous.token);
+        assert!(started.elapsed() <= PASSIVE_REFRESH_WAIT + Duration::from_secs(1));
     }
 }

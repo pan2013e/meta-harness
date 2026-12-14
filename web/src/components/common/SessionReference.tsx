@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { sessionReference } from "../../sessionReferences";
 import { useAppStore } from "../../store/useAppStore";
 
-export function SessionReference({ id }: { id: string }) {
+export function SessionReference({ id, onNavigate }: { id: string; onNavigate?: () => void }) {
   const [title, setTitle] = useState<string | null>(null);
   const knownTitle = useAppStore((state) => state.sessions.find((session) => session.id === id)?.title);
   useEffect(() => {
@@ -21,8 +21,9 @@ export function SessionReference({ id }: { id: string }) {
       if (store.activeProjectId !== reference.project_id) {
         await store.selectProject(reference.project_id, id);
       } else {
-        await store.openSessionTab(id);
+        await store.openSessionTab(id, false);
       }
+      if (useAppStore.getState().activeSession?.id === id) onNavigate?.();
     } catch {
       useAppStore.getState().setError("Could not open this session.");
     }

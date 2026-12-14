@@ -46,6 +46,7 @@ export default defineConfig({
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
+          if (id.endsWith("/src/components/common/HarnessLogo.tsx")) return "harness-logos";
           if (id.endsWith("/src/api/client.ts")) return "workspace-api";
           if (id.endsWith("/src/store/useAppStore.ts")) return "workspace-state";
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";

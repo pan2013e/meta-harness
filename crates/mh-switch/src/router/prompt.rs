@@ -45,7 +45,7 @@ pub(super) fn prompt_cache_ttl(config: &AppConfig, adapter_id: &str) -> u64 {
 
 /// Output an agent produces after its prompt returns has no turn to attach to.
 pub(super) const TURN_COMPLETION: &str = "Finish background commands and subagents before your final reply. Once the turn closes, later output is not recorded and chat tools are unavailable.\n";
-pub(super) const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
+pub(super) const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response. For multiple-choice questions, always provide an optional custom text alternative so the user can enter their own answer (enabled by default via allow_other in user_ask_question).</interactive_questions>\n";
 const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with each turn as the current session context. Use chat_send_message to hand off work to a peer.";
 
 pub(super) struct PromptScope<'a> {

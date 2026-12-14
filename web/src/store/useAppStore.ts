@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, WsHubClient, type WorkspaceBootstrap } from "../api/client";
+import { api, WsHubClient, type InboxChat, type WorkspaceBootstrap } from "../api/client";
 import { showNotification } from "../notifications";
 import { mobilePushHandlesActivity } from "../mobilePush";
 import { notifyInApp, reportInAppError } from "../inAppNotifications";
@@ -62,7 +62,7 @@ function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly Tra
   return [...events.values()].sort((a, b) => a.id - b.id);
 }
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "experimental" | "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
+export type SettingsSection = "memory" | "experimental" | "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
 function mergeQuestions(previous: Record<string, ChatMessage[]>, turnId: string, incoming?: ChatMessage[]) {
   if (!incoming?.length) return previous;
@@ -85,8 +85,8 @@ function clampEditorFontSize(size: number): number {
 const QUIET_CHAT_KEY = "mh_quiet_chat";
 
 function getInitialQuietChat() {
-  try { return window.localStorage.getItem(QUIET_CHAT_KEY) === "true"; }
-  catch { return false; }
+  try { return window.localStorage.getItem(QUIET_CHAT_KEY) !== "false"; }
+  catch { return true; }
 }
 
 function getInitialMessageSpelling(): boolean {
@@ -199,10 +199,8 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   folderModalOpen: boolean;
   projectPickerMode: "open" | "clone" | "ssh";
   settingsOpen: boolean;
-  inboxOpen: boolean;
-  inboxUnread: number;
+  attentionChats: InboxChat[];
   settingsSection: SettingsSection;
-  memoryModalOpen: boolean;
   importModalOpen: boolean;
   pickingFolder: boolean;
   quotasRefreshing: boolean;
@@ -259,11 +257,10 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
   setFolderModalOpen: (open: boolean, mode?: "open" | "clone" | "ssh") => void;
-  setInboxOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   setImportModalOpen: (open: boolean) => void;
   setSettingsSection: (section: SettingsSection) => void;
-  setMemoryModalOpen: (open: boolean) => void;
+  openMemorySettings: () => void;
   loadWhiteboards: (opts?: { includeArchived?: boolean; selectBoardId?: string }) => Promise<void>;
   selectWhiteboard: (boardId: string) => Promise<void>;
   createWhiteboard: (title: string, description?: string, setActiveForSession?: boolean) => Promise<WhiteboardDetail | null>;
@@ -572,10 +569,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
     folderModalOpen: false,
     projectPickerMode: "open",
     settingsOpen: false,
-    inboxOpen: false,
-    inboxUnread: 0,
+    attentionChats: [],
     settingsSection: "harnesses",
-    memoryModalOpen: false,
     importModalOpen: false,
     pickingFolder: false,
     quotasRefreshing: false,
@@ -678,11 +673,10 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
     setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
-    setInboxOpen: (open) => set({ inboxOpen: open }),
     setSettingsOpen: (open) => set({ settingsOpen: open }),
     setImportModalOpen: (open) => set({ importModalOpen: open }),
     setSettingsSection: (section) => set({ settingsSection: section }),
-    setMemoryModalOpen: (open) => set({ memoryModalOpen: open }),
+    openMemorySettings: () => set({ settingsOpen: true, settingsSection: "memory" }),
     loadWhiteboards: async (opts) => {
       const request = ++whiteboardListRequest;
       const selection = whiteboardSelectionRequest;
@@ -817,7 +811,12 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
     deleteWhiteboard: async (boardId) => {
       await api.deleteWhiteboard(boardId);
-      get().closeTab(`whiteboard:${boardId}`);
+      for (const tab of get().workspaceTabs) {
+        if (tab.kind === "whiteboard" && tab.boardId === boardId) get().closeTab(tab.id);
+      }
+      set(state => ({ splitTabByGroup: Object.fromEntries(Object.entries(state.splitTabByGroup)
+        .filter(([, pane]) => pane !== `board:${boardId}`)),
+        whiteboardSplitOpen: state.activeWhiteboard?.id === boardId ? false : state.whiteboardSplitOpen }));
       set((s) => ({
         whiteboards: s.whiteboards.filter((b) => b.id !== boardId),
         activeWhiteboard: s.activeWhiteboard?.id === boardId ? null : s.activeWhiteboard,
@@ -961,14 +960,14 @@ export const createAppStore = () => create<AppState>((set, get) => {
             set({
               authenticated: false, authRequired: true, previewPortRanges: [], wsClient: null,
               projects: [], activeProjectId: null, sessions: [], deletingSessionIds: [],
-              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {},
+              workspaceTabs: [], activeTabByGroup: {}, splitTabByGroup: {}, sideChatUpdates: {}, activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {}, attentionChats: [],
               whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [],
               whiteboardLoading: false, whiteboardSplitOpen: false,
               whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
               memoryJobs: [], memoryFacts: [], skills: [], skillsDir: "", skillsLoading: false,
               composerDrafts: {}, pendingDraftSessions: new Map(), questionDrafts: {}, composerFocusKey: null,
               folderModalOpen: false, pickingFolder: false, settingsOpen: false,
-              memoryModalOpen: false, diffModalOpen: false, storageSummary: null,
+              diffModalOpen: false, storageSummary: null,
               adapterCatalogs: {}, adapterDefaults: {}, globalPersonas: [], savedProfiles: [],
             });
             notifyInApp("Session ended. Sign in again.", "warning");
@@ -1045,7 +1044,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       clearSession({ sessionId: null });
       const selection = session.requestVersion;
       const tabId = sessionId ? `session:${sessionId}` : null;
-      set({ activeProjectId: projectId, activeTabId: tabId,
+      set({ activeProjectId: projectId, activeTabId: tabId, whiteboardSplitOpen: false, splitWorkspaceTabId: null,
         sessions: [], memoryJobs: [], memoryFacts: [], whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [], skills: [], skillsLoading: true });
       void get().refreshSkills().catch(() => undefined);
       if (projectId) {
@@ -1064,7 +1063,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         } else {
           const firstActive = visible.find((s) => s.archived_at == null && !get().deletingSessionIds.includes(s.id));
           const target = sessionId ?? firstActive?.id;
-          if (target) await get().selectSession(target, preload?.chat?.session.id === target ? preload.chat : undefined);
+          if (target) await get().selectSession(target, preload?.chat?.session.id === target ? preload.chat : undefined, sessionId === undefined);
         }
       } catch (error) {
         if (request === projectRequest) {

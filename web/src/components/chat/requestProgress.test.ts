@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../../types/api";
-import { chatDisplayRows, requestProgress } from "./requestProgress";
+import { chatDisplayRows, requestProgress, unreadBoundary } from "./requestProgress";
 
 function message(seq: number, chain: string, fields: Partial<ChatMessage> = {}): ChatMessage {
   return {
@@ -29,7 +29,7 @@ describe("request progress", () => {
     });
     expect([...groups.keys()]).toEqual([first.id, second.id]);
     expect([...groups.get(first.id)!.agents]).toEqual([["codex", "Failed"], ["claude", "Waiting for approval"]]);
-    expect([...groups.get(second.id)!.agents]).toEqual([["codex", "Working"], ["claude", "Assigned"]]);
+    expect([...groups.get(second.id)!.agents]).toEqual([["codex", "Running tool"], ["claude", "Assigned"]]);
   });
 
   it("shows actual assignments, preserves final replies, and puts recorded failures first", () => {
@@ -65,7 +65,7 @@ describe("request progress", () => {
       .toEqual([[revision, [claim.id, objection.id]]]);
   });
 
-  it("groups only adjacent routine updates from the same chain", () => {
+  it("folds interleaved runs once each and restores chronological rows on expansion", () => {
     const peer = (seq: number, chain: string) => message(seq, chain, {
       recipients: ["claude"], metadata: { via: "mcp_chat_send_message" },
     });
@@ -73,11 +73,61 @@ describe("request progress", () => {
       message(5, "chain", { kind: "user_question", metadata: { question_state: "pending" } }),
       message(6, "chain", { metadata: { turn_complete: true } }),
       message(7, "chain", { kind: "activity_pill", metadata: { warning: true } }),
+      message(8, "chain", { kind: "merge_notice", sender_kind: "system", metadata: { merged_sha: "abc" } }),
     ];
-    expect(chatDisplayRows(messages, false, () => false).rows).toHaveLength(7);
+    expect(chatDisplayRows(messages, false, () => false).rows).toHaveLength(8);
     const { rows, anchorByMessage } = chatDisplayRows(messages, true, () => false);
-    expect(rows.filter(row => row.quiet).map(row => row.messages.map(entry => entry.seq))).toEqual([[2, 3]]);
-    expect(rows.filter(row => !row.quiet).map(row => row.messages[0].seq)).toEqual([1, 4, 5, 6, 7]);
-    expect(anchorByMessage.get(messages[2].id)).toBe(messages[1].id);
+    expect(rows.map(row => row.trace.map(entry => entry.seq))).toEqual([[2, 3, 8], [4], [], [], []]);
+    expect(rows.flatMap(row => row.message?.seq ?? [])).toEqual([1, 5, 6, 7]);
+    expect(anchorByMessage.get(messages[2].id)).toBe(messages[0].id);
+    expect(unreadBoundary(rows, { since: 1, through: 8 })).toEqual({ id: messages[3].id, afterPrompt: false });
+    expect(unreadBoundary(rows, { since: 7, through: 8 })).toEqual({ id: messages[0].id, afterPrompt: true });
+    const open = new Set([messages[0].id, messages[3].id]);
+    const expanded = chatDisplayRows(messages, true, () => false, new Map(), open);
+    expect(expanded.rows.map(row => row.message)).toEqual(messages);
+    expect(expanded.anchorByMessage.get(messages[2].id)).toBe(messages[2].id);
+    expect(unreadBoundary(expanded.rows, { since: 1, through: 8 })).toEqual({ id: messages[1].id, afterPrompt: false });
+  });
+
+  it("folds a lone merge, narration, checks, answered consults and completed peer handoffs", () => {
+    const updates = [
+      message(1, "merge", { kind: "merge_notice", sender_kind: "system" }),
+      message(2, "progress", { metadata: { streaming: false, turn_complete: false } }),
+      message(3, "check", { kind: "system_notice", metadata: { kind: "workflow_check_passed" } }),
+      message(4, "check", { kind: "merge_notice", metadata: { kind: "post_merge_check_passed" } }),
+      message(5, "consult", { kind: "consult_thread", metadata: { consult_role: "question" } }),
+      message(6, "peer", { recipients: ["claude"], metadata: { via: "mcp_chat_send_message", turn_complete: true } }),
+      message(7, "dispatch", { kind: "dispatch_card", metadata: { status: "dispatched" } }),
+      message(8, "activity", { kind: "activity_pill" }),
+    ];
+    const { rows } = chatDisplayRows(updates, true, () => false);
+    expect(rows.every(row => !row.message)).toBe(true);
+    expect(rows.flatMap(row => row.trace)).toEqual(updates);
+  });
+
+  it("keeps imported replies with trajectory IDs and no lifecycle markers visible", () => {
+    const imported = message(2, "import", { turn_id: "imported-turn", metadata: {} });
+    const { rows } = chatDisplayRows([user(1, "import"), imported], true, () => false);
+    expect(rows[1].message).toEqual(imported);
+    expect(rows[0].trace).toEqual([]);
+  });
+
+  it("keeps decisions, failures, Git warnings, streaming text and final answers in the main column", () => {
+    const visible = [
+      message(1, "c", { kind: "permission_card" }),
+      message(2, "c", { kind: "user_question", metadata: { question_state: "pending" } }),
+      message(3, "c", { kind: "dispatch_card", metadata: { status: "awaiting_confirmation" } }),
+      message(4, "c", { kind: "consult_thread", metadata: { consult_role: "question" } }),
+      message(5, "c", { metadata: { streaming: true } }),
+      message(6, "c", { metadata: { turn_complete: true } }),
+      message(7, "c", { metadata: { review_verdict: { verdict: "request_changes" } } }),
+      message(8, "c", { metadata: { via: "mcp_chat_send_message" } }),
+      message(9, "c", { kind: "agent_action" }),
+      ...[{ error: true }, { warning: true }, { kind: "workflow_check_failed" }, { kind: "post_merge_check_failed" },
+        { git_handoff_report: {} }, { blocked_paths: ["file"] }, { conflict_unresolved: true }, { existing_workspace_changes: true }]
+        .map((metadata, i) => message(i + 10, "c", { kind: "merge_notice", metadata })),
+    ];
+    const result = chatDisplayRows(visible, true, entry => entry.kind === "consult_thread");
+    expect(result.rows.map(row => row.message)).toEqual(visible);
   });
 });

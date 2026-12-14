@@ -35,6 +35,7 @@ function getXtermTheme(doc: Document) {
     background: read("--mh-terminal-bg"),
     foreground: read("--mh-ink"),
     cursor: read("--mh-brand-ink"),
+    cursorAccent: read("--mh-terminal-bg"),
     selectionBackground: read("--mh-terminal-selection"),
   };
 }

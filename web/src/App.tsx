@@ -1,3 +1,4 @@
+import { groupTabs } from "./store/tabGroups";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "./api/client";
@@ -12,7 +13,7 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
 import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
-import { Inbox } from "./components/common/Inbox";
+import { AttentionSync } from "./components/sidebar/AttentionSync";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const QuickOpen = lazy(() => import("./components/modals/QuickOpen").then(({ QuickOpen }) => ({ default: QuickOpen })));
@@ -21,7 +22,6 @@ const CommandPalette = lazy(() => import("./components/modals/CommandPalette").t
 const KeyboardShortcutsModal = lazy(() => import("./components/modals/KeyboardShortcutsModal").then(({ KeyboardShortcutsModal }) => ({ default: KeyboardShortcutsModal })));
 const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
 const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
-const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
 const InterruptedGitDialog = lazy(() => import("./components/modals/InterruptedGitDialog").then(m => ({ default: m.InterruptedGitDialog })));
 const SettingsDialog = lazy(() => import("./components/modals/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
 const SignIn = lazy(() => import("./components/SignIn").then(m => ({ default: m.SignIn })));
@@ -110,11 +110,9 @@ function AppContent() {
     folderModalOpen,
     projectPickerMode,
     settingsOpen,
-    memoryModalOpen,
     diffModalOpen,
     setSettingsOpen,
     setFolderModalOpen,
-    setMemoryModalOpen,
     setDiffModalOpen,
     createAndSelectProject,
     cloneAndSelectProject,
@@ -132,11 +130,9 @@ function AppContent() {
     folderModalOpen: state.folderModalOpen,
     projectPickerMode: state.projectPickerMode,
     settingsOpen: state.settingsOpen,
-    memoryModalOpen: state.memoryModalOpen,
     diffModalOpen: state.diffModalOpen,
     setSettingsOpen: state.setSettingsOpen,
     setFolderModalOpen: state.setFolderModalOpen,
-    setMemoryModalOpen: state.setMemoryModalOpen,
     setDiffModalOpen: state.setDiffModalOpen,
     createAndSelectProject: state.createAndSelectProject,
     cloneAndSelectProject: state.cloneAndSelectProject,
@@ -243,7 +239,7 @@ function AppContent() {
         e.preventDefault();
         state.closeTab(state.activeTabId);
       } else if (altShortcut && /^Digit[1-9]$/.test(e.code)) {
-        const tab = state.workspaceTabs[Number(e.code.slice(-1)) - 1];
+        const tab = groupTabs(state)[Number(e.code.slice(-1)) - 1];
         if (!tab) return;
         e.preventDefault();
         void state.activateTab(tab.id);
@@ -330,7 +326,7 @@ function AppContent() {
         </>
       )}
 
-      <Inbox />
+      <AttentionSync />
       <Suspense fallback={null}>
         {interruptedGit && <InterruptedGitDialog session={interruptedGit.id} archived={interruptedGit.archived} onClose={() => setInterruptedGit(null)} />}
         {importOpen && <ImportSessionModal onClose={() => useAppStore.getState().setImportModalOpen(false)} />}
@@ -368,7 +364,6 @@ function AppContent() {
             }}
           />
         )}
-        {memoryModalOpen && <MemoryModal onClose={() => setMemoryModalOpen(false)} />}
         {diffModalOpen && <DiffReviewModal onClose={() => setDiffModalOpen(false)} />}
       </Suspense>
     </div>

@@ -17,6 +17,8 @@ pub struct QuestionField {
     pub kind: QuestionFieldKind,
     pub required: bool,
     pub choices: Vec<QuestionChoice>,
+    #[serde(default)]
+    pub allow_custom: bool,
     pub default: Option<Value>,
     pub min_length: Option<usize>,
     pub max_length: Option<usize>,
@@ -70,44 +72,65 @@ impl Question {
         for (key, field) in properties {
             let kind = match field["type"].as_str() {
                 Some("string") => QuestionFieldKind::Text,
-                None if field.get("oneOf").is_some() => QuestionFieldKind::Text,
+                None if field.get("oneOf").is_some() || field.get("anyOf").is_some() => {
+                    QuestionFieldKind::Text
+                }
                 Some("boolean") => QuestionFieldKind::Boolean,
                 Some("number") => QuestionFieldKind::Number,
                 Some("integer") => QuestionFieldKind::Integer,
                 _ => return Err("This form field type is unsupported.".into()),
             };
+            let mut allow_custom = field["x-allow-custom"].as_bool().unwrap_or(false);
             let choices = field
                 .get("oneOf")
+                .or_else(|| field.get("anyOf"))
                 .or_else(|| field.get("enum"))
                 .map(|values| {
-                    values
+                    let array = values
                         .as_array()
-                        .filter(|values| !values.is_empty() && values.len() <= 32)
-                        .and_then(|values| {
-                            values
-                                .iter()
-                                .map(|item| {
-                                    let value = item.as_str().or_else(|| item["const"].as_str())?;
-                                    let label = item["title"].as_str().unwrap_or(value);
-                                    Some(QuestionChoice {
-                                        value: value.into(),
-                                        label: label.chars().take(250).collect(),
-                                    })
-                                })
-                                .collect::<Option<Vec<_>>>()
+                        .filter(|values| !values.is_empty())
+                        .ok_or("Provide up to 32 short text choices.")?;
+                    let mut parsed = Vec::new();
+                    for item in array {
+                        if let Some(value) = item.as_str().or_else(|| item["const"].as_str()) {
+                            let label = item["title"].as_str().unwrap_or(value);
+                            parsed.push(QuestionChoice {
+                                value: value.into(),
+                                label: label.chars().take(250).collect(),
+                            });
+                        } else if let Some(sub_enum) = item.get("enum").and_then(Value::as_array) {
+                            for entry in sub_enum {
+                                let value = entry
+                                    .as_str()
+                                    .ok_or("Provide up to 32 short text choices.")?;
+                                parsed.push(QuestionChoice {
+                                    value: value.into(),
+                                    label: value.chars().take(250).collect(),
+                                });
+                            }
+                        } else if item["type"].as_str() == Some("string") {
+                            allow_custom = true;
+                        } else {
+                            return Err("Provide up to 32 short text choices.");
+                        }
+                    }
+                    if parsed.is_empty()
+                        || parsed.len() > 32
+                        || !parsed.iter().all(|choice| {
+                            !choice.value.trim().is_empty() && choice.value.chars().count() <= 250
                         })
-                        .filter(|choices| {
-                            choices.iter().all(|choice| {
-                                !choice.value.trim().is_empty()
-                                    && choice.value.chars().count() <= 250
-                            })
-                        })
-                        .ok_or("Provide up to 32 short text choices.")
+                    {
+                        return Err("Provide up to 32 short text choices.");
+                    }
+                    Ok(parsed)
                 })
                 .transpose()?
                 .unwrap_or_default();
             if !choices.is_empty() && !matches!(kind, QuestionFieldKind::Text) {
                 return Err("Only text fields can have choices.".into());
+            }
+            if choices.is_empty() {
+                allow_custom = false;
             }
             if key.is_empty() || key.chars().count() > 100 {
                 return Err("Form field names must contain 1 to 100 characters.".into());
@@ -142,6 +165,7 @@ impl Question {
                 kind,
                 required: required.is_some_and(|keys| keys.iter().any(|item| item == key)),
                 choices,
+                allow_custom,
                 min_length,
                 max_length,
                 minimum,
@@ -194,6 +218,7 @@ impl QuestionField {
                     && self.min_length.is_none_or(|min| len >= min)
                     && self.max_length.is_none_or(|max| len <= max)
                     && (self.choices.is_empty()
+                        || self.allow_custom
                         || self.choices.iter().any(|choice| choice.value == text))
             }),
             QuestionFieldKind::Boolean => value.is_boolean(),
@@ -305,5 +330,50 @@ mod tests {
         };
         q.validate(&mut declined).unwrap();
         assert_eq!(declined.content, None);
+    }
+
+    #[test]
+    fn allow_custom_accepts_choice_or_free_text_and_respects_bounds() {
+        let schema = json!({
+            "type": "object",
+            "required": ["strategy"],
+            "properties": {
+                "strategy": {
+                    "type": "string",
+                    "enum": ["canary", "blue-green"],
+                    "x-allow-custom": true,
+                    "minLength": 1
+                },
+                "region": {
+                    "anyOf": [
+                        { "const": "us-east", "title": "US East" },
+                        { "const": "eu-west", "title": "EU West" },
+                        { "type": "string" }
+                    ]
+                }
+            }
+        });
+        let q = Question::from_form("Rollout", &schema).unwrap();
+        let strategy = q.fields.iter().find(|f| f.key == "strategy").unwrap();
+        assert!(strategy.allow_custom);
+        assert_eq!(strategy.choices.len(), 2);
+        let region = q.fields.iter().find(|f| f.key == "region").unwrap();
+        assert!(region.allow_custom);
+        assert_eq!(region.choices.len(), 2);
+
+        let mut custom = QuestionResponse {
+            action: QuestionAction::Accept,
+            content: Some(BTreeMap::from([
+                ("strategy".into(), json!("staged-by-team")),
+                ("region".into(), json!("ap-northeast")),
+            ])),
+        };
+        q.validate(&mut custom).unwrap();
+
+        let mut empty_custom = QuestionResponse {
+            action: QuestionAction::Accept,
+            content: Some(BTreeMap::from([("strategy".into(), json!(""))])),
+        };
+        assert!(q.validate(&mut empty_custom).is_err());
     }
 }

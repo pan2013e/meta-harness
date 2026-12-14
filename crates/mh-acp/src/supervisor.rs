@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,9 @@ pub struct EphemeralPrompt<'a> {
 pub struct ManagedMemberClient {
     pub client: Arc<AcpClient>,
     pub active_turn_id: Arc<RwLock<Option<String>>>,
+    /// Set under the `clients` lock when a caller receives this client, and
+    /// cleared once that caller's turn is active.
+    claimed: AtomicBool,
     pub last_used: Mutex<Instant>,
     member_worktree: PathBuf,
     permission_policy: PermissionPolicy,
@@ -73,6 +77,7 @@ pub struct ManagedMemberClient {
     adapter_id: String,
     profile_dir: Option<PathBuf>,
     claude_token_fingerprint: Option<[u8; 32]>,
+    _claude_worker_lease: Option<crate::quota::ClaudeWorkerLease>,
     outbound_proxy: Option<String>,
     timezone: Option<String>,
     effective_timezone: Option<String>,
@@ -81,6 +86,23 @@ pub struct ManagedMemberClient {
 }
 
 impl ManagedMemberClient {
+    /// Record the turn this client was acquired for.
+    pub async fn begin_turn(&self, turn_id: &str) {
+        *self.active_turn_id.write().await = Some(turn_id.to_owned());
+        self.claimed.store(false, Ordering::Release);
+    }
+
+    /// Whether nobody is using this client or about to. Call this with the
+    /// `clients` lock held. A claim ends early if its caller drops the client.
+    fn is_unused(self: &Arc<Self>) -> bool {
+        let claimed = self.claimed.load(Ordering::Acquire) && Arc::strong_count(self) > 1;
+        !claimed
+            && self
+                .active_turn_id
+                .try_read()
+                .is_ok_and(|turn| turn.is_none())
+    }
+
     pub async fn prompt(
         &self,
         turn_id: &str,
@@ -322,6 +344,10 @@ impl AcpSupervisor {
         let deadline = spec
             .startup_deadline
             .map_or(startup_limit, |end| end.min(startup_limit));
+        if crate::quota::claude_needs_refresh(&spec.adapter).await {
+            self.retire_idle_claude_clients(spec.adapter.profile_dir.as_deref())
+                .await;
+        }
         let claude_token_fingerprint = tokio::select! {
             biased;
             _ = startup_cancelled(spec.startup_cancel.clone()) => return Err(AcpError::Cancelled),
@@ -357,6 +383,7 @@ impl AcpSupervisor {
                 && existing.proxy_generation == proxy_generation
                 && existing.client.is_alive().await
             {
+                existing.claimed.store(true, Ordering::Release);
                 *existing.last_used.lock().await = Instant::now();
                 // Reused spawn specs can share the broker's rules lock.
                 let rules = spec.rules.read().await.clone();
@@ -370,8 +397,10 @@ impl AcpSupervisor {
         };
         if let Some(retired) = retired {
             retired.client.shutdown().await;
+            drop(retired);
         }
 
+        let claude_worker_lease = crate::quota::acquire_claude_worker_lease(&spec.adapter).await;
         let started = Instant::now();
         let (command, mut args) = resolve_adapter_command(&spec.adapter)?;
         let approval_provider =
@@ -531,6 +560,7 @@ impl AcpSupervisor {
         let managed = Arc::new(ManagedMemberClient {
             client,
             active_turn_id,
+            claimed: AtomicBool::new(true),
             last_used: Mutex::new(Instant::now()),
             member_worktree: spec.member_worktree,
             permission_policy: spec.permission_policy,
@@ -541,6 +571,7 @@ impl AcpSupervisor {
             adapter_id: spec.adapter_id,
             profile_dir: spec.adapter.profile_dir,
             claude_token_fingerprint,
+            _claude_worker_lease: claude_worker_lease,
             outbound_proxy: spec.adapter.outbound_proxy,
             timezone: spec.adapter.timezone,
             effective_timezone,
@@ -905,6 +936,10 @@ impl AcpSupervisor {
         } = prompt;
         let deadline = tokio::time::Instant::now() + timeout;
         if !initialize_only {
+            if crate::quota::claude_needs_refresh(adapter).await {
+                self.retire_idle_claude_clients(adapter.profile_dir.as_deref())
+                    .await;
+            }
             tokio::time::timeout_at(deadline, crate::quota::prepare_claude_turn(adapter))
                 .await
                 .map_err(|_| {
@@ -966,6 +1001,7 @@ impl AcpSupervisor {
             .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
             .transpose()?
             .map(Arc::new);
+        let _claude_worker_lease = crate::quota::acquire_claude_worker_lease(adapter).await;
         let client = AcpClient::spawn_in_scope(
             &command,
             &args,
@@ -1012,6 +1048,7 @@ impl AcpSupervisor {
         .await;
         self.cleanup_one_off(adapter_id, adapter, &client).await;
         client.shutdown().await;
+        drop(_claude_worker_lease);
         match res {
             Ok(inner) => inner,
             Err(_) => Err(AcpError::Timeout("ephemeral prompt timed out".into())),
@@ -1048,6 +1085,29 @@ impl AcpSupervisor {
                 adapter_id,
                 &crate::profile::store_profile_session(adapter.profile_dir.as_deref(), &id),
             );
+        }
+    }
+
+    async fn retire_idle_claude_clients(&self, profile_dir: Option<&Path>) {
+        let to_retire: Vec<_> = {
+            let mut clients = self.clients.lock().await;
+            let unused: Vec<_> = clients
+                .iter()
+                .filter(|(_, member)| {
+                    member._claude_worker_lease.is_some()
+                        && member.profile_dir.as_deref() == profile_dir
+                        && member.is_unused()
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            unused
+                .iter()
+                .filter_map(|key| clients.remove(key))
+                .collect()
+        };
+        for retired in to_retire {
+            retired.client.shutdown().await;
+            drop(retired);
         }
     }
 
@@ -1274,8 +1334,7 @@ impl AcpSupervisor {
             let now = Instant::now();
             let mut remove_keys = Vec::new();
             for (k, m) in guard.iter() {
-                let busy = m.active_turn_id.read().await.is_some();
-                if !busy && now.duration_since(*m.last_used.lock().await) > self.idle_ttl {
+                if m.is_unused() && now.duration_since(*m.last_used.lock().await) > self.idle_ttl {
                     remove_keys.push(k.clone());
                 }
             }
@@ -1296,7 +1355,7 @@ impl AcpSupervisor {
             let key = (session_id.to_owned(), member.to_owned());
             let mut clients = self.clients.lock().await;
             if let Some(client) = clients.get(&key)
-                && client.active_turn_id.read().await.is_none()
+                && client.is_unused()
             {
                 clients.remove(&key)
             } else {

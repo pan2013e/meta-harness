@@ -1,6 +1,6 @@
 import { useEffect, useState, type Ref } from "react";
 import {
-  Bell, CalendarClock, FlaskConical, Github, Globe, HardDrive, Info, KeyRound, Package, Palette,
+  Bell, Brain, CalendarClock, FlaskConical, Github, Globe, HardDrive, Info, KeyRound, Package, Palette,
   Sliders, Sparkles, Terminal, UserPlus, type LucideIcon,
 } from "lucide-react";
 import { ChevronRight } from "lucide-react";
@@ -15,6 +15,7 @@ const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[
     items: [
       ["session", "Session", Sliders],
       ["jobs", "Jobs", CalendarClock],
+      ["memory", "Project memory", Brain],
       ["harnesses", "Harnesses & models", Terminal],
       ["personas", "Personas", UserPlus],
       ["skills", "Skills", Sparkles],
@@ -90,7 +91,7 @@ export function SettingsNavigation({ navRef, remote, section, mobileDetail, onSe
                   onClick={() => onSelect(id)}
                   className={`relative min-h-11 justify-start gap-2 px-2 text-left pointer-coarse:min-h-11 sm:min-h-8 ${
                     active
-                      ? "bg-brand-soft text-brand-ink hover:bg-brand-soft hover:text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-md sm:before:bg-brand"
+                      ? "bg-hover text-ink font-medium hover:bg-hover hover:text-ink"
                       : "text-ink-soft hover:bg-hover hover:text-ink"
                   }`}
                 >

@@ -1,6 +1,6 @@
 import { Tooltip } from "../common/Tooltip";
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, GitBranch, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { api, projectFileUrl, sessionFileUrl, type WorkspaceFileEntry, type WorkspaceTreeOperation } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { SearchInput } from "../common/FormControls";
@@ -15,8 +15,8 @@ import { reportInAppError } from "../../inAppNotifications";
 function gitStatusTone(status: string): string {
   const code = status.trim()[0];
   if (code === "M" || code === "R") return "text-warn";
-  if (code === "A" || code === "?") return "text-pos";
-  if (code === "D" || code === "U") return "text-neg";
+  if (code === "A" || code === "U") return "text-pos";
+  if (code === "D") return "text-neg";
   return "text-brand-ink";
 }
 
@@ -24,67 +24,36 @@ export type FileTreeTarget = { kind: "session"; id: string } | { kind: "project"
 
 type FileAction = { operation: WorkspaceTreeOperation["operation"]; path: string; directory: boolean };
 
-export function FileTreePane({ target, onNavigate, filterRef, pull, push, writable, projectId }: {
+export function FileTreePane({ target, onNavigate, filterRef, writable }: {
   target: FileTreeTarget;
   onNavigate?: () => void;
   filterRef?: RefObject<HTMLInputElement | null>;
   writable?: boolean;
-  projectId?: string;
-  pull?: { pending: boolean; run: () => Promise<boolean> };
-  push?: { pending: boolean; run: () => Promise<void> };
 }) {
   const [revision, setRevision] = useState(0);
+  const changes = useAppStore(state => target.kind === "session" ? state.sessionDiff?.files : undefined);
+  const statuses = useMemo(() => new Map(changes?.map(file => [file.path, file.status])), [changes]);
+  useEffect(() => {
+    if (target.kind !== "session") return;
+    const reload = () => setRevision(value => value + 1);
+    const refresh = () => {
+      const { sessionDiffSummary: summary, sessionDiff, refreshSessionDiff } = useAppStore.getState();
+      // Also refresh when the last change goes away, so its status marker clears.
+      if (summary && (summary.diff_stat.files_changed || sessionDiff?.files?.length)) void refreshSessionDiff();
+      else reload();
+    };
+    refresh();
+    // A branch event replaces only the summary. Its totals can match the previous
+    // ones, for example after a rename. A full refresh also replaces the diff.
+    return useAppStore.subscribe((state, previous) => {
+      if (state.sessionDiffSummary !== previous.sessionDiffSummary && state.sessionDiff === previous.sessionDiff) refresh();
+      else if (previous.sessionDiffStatus === "loading" && state.sessionDiffStatus !== "loading") reload();
+    });
+  }, [target.kind, target.id]);
   const [filter, setFilter] = useState("");
   const [paths, setPaths] = useState<string[]>([]);
   const [filterError, setFilterError] = useState(false);
   const { openMenu, contextMenu } = useContextMenu("Workspace files");
-  const { openMenu: openGitMenu, contextMenu: gitMenu } = useContextMenu("Git");
-  const [upstreamStatus, setUpstreamStatus] = useState<{
-    projectId: string;
-    counts: { ahead: number; behind: number } | null;
-  }>();
-  const upstreamVersion = useRef(0);
-  const upstream = upstreamStatus?.projectId === projectId ? upstreamStatus?.counts : null;
-  const branchSummary = useAppStore(state => state.sessionDiffSummary);
-  const activeTurns = useAppStore(state => Object.values(state.sessionActivity)
-    .filter(activity => activity.project_id === projectId)
-    .reduce((sum, activity) => sum + activity.active_turn_count, 0));
-  useEffect(() => {
-    if (!projectId || document.hidden) return;
-    const controller = new AbortController();
-    const version = upstreamVersion.current;
-    void api.projectUpstream(projectId, controller.signal).then(({ upstream }) => {
-      if (!controller.signal.aborted && version === upstreamVersion.current) setUpstreamStatus({ projectId, counts: upstream });
-    }).catch(() => undefined);
-    return () => controller.abort();
-  }, [projectId, revision, pull?.pending, push?.pending, branchSummary, activeTurns]);
-  useEffect(() => {
-    if (!projectId) return;
-    const controller = new AbortController();
-    let refreshing = false;
-    const refresh = async () => {
-      if (document.hidden || refreshing) return;
-      refreshing = true;
-      try {
-        const { upstream } = await api.projectUpstream(projectId, controller.signal, true);
-        if (!controller.signal.aborted) {
-          upstreamVersion.current += 1;
-          setUpstreamStatus({ projectId, counts: upstream });
-        }
-      } catch { /* Keep the last tracking counts until the next refresh. */ }
-      finally { refreshing = false; }
-    };
-    void refresh();
-    const interval = window.setInterval(refresh, 300_000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [projectId]);
   const [action, setAction] = useState<FileAction | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -97,7 +66,7 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
   };
 
   const baseName = (path: string) => path.split("/").at(-1) ?? "";
-  const startAction = (operation: FileAction["operation"], path: string, directory: boolean) => {
+  const startAction: StartAction = (operation, path, directory) => {
     setName(operation === "rename" ? baseName(path) : "");
     setError("");
     setAction({ operation, path, directory });
@@ -141,9 +110,9 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
       return;
     }
     const affectedTabs = () => useAppStore.getState().workspaceTabs.filter((tab) =>
-      tab.kind === "file" && tab.sessionId === target.id &&
+      (tab.kind === "file" || tab.kind === "diff") && tab.sessionId === target.id && tab.path &&
       (tab.path === path || (directory && tab.path.startsWith(path + "/"))));
-    if (!creating && affectedTabs().some((tab) => tab.kind === "file" && tab.dirty)) {
+    if (!creating && affectedTabs().some((tab) => tab.kind === "file" ? tab.dirty : tab.kind === "diff" && tab.draft)) {
       setError("Save or discard changes in affected file tabs first.");
       return;
     }
@@ -156,13 +125,13 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
       const result = await api.mutateWorkspaceTree(target.id, { path: entry, ...payload });
       if (!creating && result.renamed_path !== path) {
         const tabs = affectedTabs();
-        for (const tab of tabs) useAppStore.getState().closeTab(tab.id);
+        for (const tab of tabs) if (tab.kind === "file") void useAppStore.getState().closeTab(tab.id);
         if (!directory && tabs.length && result.renamed_path) openFile(result.renamed_path);
       }
       setAction(null);
       setRevision((value) => value + 1);
       if (useAppStore.getState().activeSession?.id === target.id) {
-        void useAppStore.getState().refreshSessionDiff(true);
+        void useAppStore.getState().refreshSessionDiff();
         if (operation === "new_file") openFile(entry);
       }
     } catch (failure) {
@@ -200,34 +169,13 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
           {writable && <IconButton size="sm" icon={FilePlus2} label="New file or folder" aria-haspopup="menu"
             onClick={(event) => showMenu(event, "", true)} />}
           <IconButton size="sm" icon={RefreshCw} label="Refresh files" onClick={() => setRevision((value) => value + 1)} />
-          {(pull || push) && <Button size="sm" icon={GitBranch} aria-haspopup="menu" loading={pull?.pending || push?.pending}
-            onClick={(event) => openGitMenu(contextMenuLocation(event, event.currentTarget), [
-              ...(pull ? [{
-                label: upstream ? `Pull from upstream · ${upstream.behind} behind` : "Pull from upstream",
-                icon: ArrowDown,
-                action: () => void pull.run().then((changed) => {
-                  if (changed) {
-                    setRevision((value) => value + 1);
-                    window.dispatchEvent(new Event("mh-base-changed"));
-                  }
-                }),
-              }] : []),
-              ...(push ? [{
-                label: upstream ? `Push to upstream · ${upstream.ahead} ahead` : "Push to upstream",
-                icon: ArrowUp, action: () => void push.run(),
-              }] : []),
-            ])}>
-            Git
-            <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
-          </Button>}
         </div>
       </div>
-      {gitMenu}
       {filter.trim() ? (
         <ul className="space-y-0.5">
           {paths.map((path) => (
             <li key={path}>
-              <FileRow path={path} onOpen={() => openFile(path)} onMenu={(location) => showMenuAt(location, path, false)}>
+              <FileRow startAction={writable ? startAction : undefined} path={path} onOpen={() => openFile(path)} onMenu={(location) => showMenuAt(location, path, false)}>
                 <span className="truncate">{path}</span>
               </FileRow>
             </li>
@@ -235,7 +183,7 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
           {filterError && <li role="alert" className="px-2 py-1 text-xs text-ink-muted">Could not filter files.</li>}
         </ul>
       ) : (
-        <Directory revision={revision} target={target} path="" onOpen={openFile} onMenu={showMenuAt} />
+        <Directory statuses={statuses} startAction={writable ? startAction : undefined} revision={revision} target={target} path="" onOpen={openFile} onMenu={showMenuAt} onNavigate={onNavigate} />
       )}
       {contextMenu}
       {action && <ModalDialog label={action.operation === "delete" ? "Delete workspace entry" : "Name workspace entry"}
@@ -263,7 +211,10 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
   );
 }
 
-function FileRow({ path, expanded, onOpen, onMenu, children }: {
+type StartAction = (operation: FileAction["operation"], path: string, directory: boolean) => void;
+
+function FileRow({ path, expanded, onOpen, onMenu, children, startAction }: {
+  startAction?: StartAction;
   path: string;
   expanded?: boolean;
   onOpen: () => void;
@@ -277,12 +228,20 @@ function FileRow({ path, expanded, onOpen, onMenu, children }: {
     onMenu(contextMenuLocation(event, event.currentTarget));
   };
   return (
-    <div className="flex min-w-0 items-center gap-1">
+    <div className="group/file flex h-7 min-w-0 items-center gap-1 pointer-coarse:h-11">
       <Button {...press} variant="ghost" size="sm" onClick={onOpen} onContextMenu={handleMenu}
         tooltip={path} aria-expanded={expanded}
         className="touch-context-row min-w-0 flex-1 justify-start gap-1 px-1.5 text-left">
         {children}
       </Button>
+      {startAction && <div className="hidden items-center pointer-fine:group-hover/file:flex pointer-fine:group-focus-within/file:flex">
+        {expanded !== undefined && <>
+          <IconButton size="sm" icon={FilePlus2} label={`New file in ${path}`} onClick={() => startAction("new_file", path, true)} />
+          <IconButton size="sm" icon={FolderPlus} label={`New folder in ${path}`} onClick={() => startAction("new_folder", path, true)} />
+        </>}
+        <IconButton size="sm" icon={Pencil} label={`Rename ${path}`} onClick={() => startAction("rename", path, expanded !== undefined)} />
+        <IconButton size="sm" icon={Trash2} label={`Delete ${path}`} onClick={() => startAction("delete", path, expanded !== undefined)} />
+      </div>}
       <span className="pointer-fine:hidden">
         <IconButton size="sm" icon={MoreHorizontal} label={`File options for ${path}`}
           aria-haspopup="menu" onClick={handleMenu} />
@@ -291,7 +250,10 @@ function FileRow({ path, expanded, onOpen, onMenu, children }: {
   );
 }
 
-function Directory({ target, path, revision, onOpen, onMenu }: {
+function Directory({ target, path, revision, onOpen, onMenu, startAction, statuses, onNavigate }: {
+  onNavigate?: () => void;
+  statuses: ReadonlyMap<string, string>;
+  startAction?: StartAction;
   target: FileTreeTarget;
   path: string;
   revision: number;
@@ -319,15 +281,19 @@ function Directory({ target, path, revision, onOpen, onMenu }: {
       </p>
     );
   }
-  if (!entries.length) return <p className="px-2 py-1 text-xs text-ink-muted">Empty folder</p>;
+  const prefix = path ? path + "/" : "";
+  const deleted = [...statuses].filter(([name, code]) => code === "D" && name.startsWith(prefix) &&
+    !name.slice(prefix.length).includes("/") && !entries.some(entry => entry.path === name));
+  if (!entries.length && !deleted.length) return <p className="px-2 py-1 text-xs text-ink-muted">Empty folder</p>;
   return (
     <ul className={path ? "ml-2.5 space-y-0.5 border-l border-line pl-1.5" : "space-y-0.5"}>
       {entries.map((entry) => {
         const isFolder = entry.kind === "dir";
         const open = expanded.has(entry.path);
+        const status = entry.git_status === "?" ? "U" : entry.git_status ?? statuses.get(entry.path);
         return (
           <li key={entry.path}>
-            <FileRow path={entry.path} expanded={isFolder ? open : undefined}
+            <FileRow startAction={startAction} path={entry.path} expanded={isFolder ? open : undefined}
               onMenu={(location) => onMenu(location, entry.path, isFolder)}
               onOpen={() => {
                 if (!isFolder) { onOpen(entry.path); return; }
@@ -347,20 +313,28 @@ function Directory({ target, path, revision, onOpen, onMenu }: {
                 <File className="ml-[17px] shrink-0 text-ink-muted/80" size={14} />
               )}
               <span className="flex-1 truncate">{entry.name}</span>
-              {entry.git_status && (
+              {status && (
                 <Tooltip asChild text="Git status"><span
-                  className={`shrink-0 rounded-sm px-1 font-mono text-2xs font-medium ${gitStatusTone(entry.git_status)}`}
+                  className={`shrink-0 rounded-sm px-1 font-mono text-2xs font-medium ${gitStatusTone(status)}`}
 
-                  aria-label={`Git status ${entry.git_status}`}
+                  aria-label={`Git status ${status}`}
                 >
-                  {entry.git_status}
+                  {status}
                 </span></Tooltip>
               )}
             </FileRow>
-            {open && <Directory target={target} path={entry.path} revision={revision} onOpen={onOpen} onMenu={onMenu} />}
+            {open && <Directory statuses={statuses} startAction={startAction} target={target} path={entry.path} revision={revision} onOpen={onOpen} onMenu={onMenu} onNavigate={onNavigate} />}
           </li>
         );
       })}
+      {deleted.map(([name]) => <li key={name}>
+        <Button size="sm" variant="ghost" className="w-full justify-start px-1.5 text-neg" tooltip={name}
+          onClick={() => { useAppStore.getState().setDiffModalOpen(true, name); onNavigate?.(); }}>
+          <File className="ml-4 shrink-0" size={14} />
+          <span className="flex-1 truncate text-left line-through">{name.slice(prefix.length)}</span>
+          <span className="font-mono text-2xs">D</span>
+        </Button>
+      </li>)}
     </ul>
   );
 }

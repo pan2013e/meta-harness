@@ -18,7 +18,8 @@ export interface AgentActionProposal {
   decided_at?: number | null;
 }
 
-export function AgentActionCard({ proposal, onDecide }: {
+export function AgentActionCard({ proposal, adapterId, onDecide }: {
+  adapterId?: string;
   proposal: AgentActionProposal;
   onDecide: (decision: "approve" | "discard") => Promise<void>;
 }) {
@@ -59,7 +60,7 @@ export function AgentActionCard({ proposal, onDecide }: {
   return (
     <article className="space-y-3 rounded-lg border border-warn/30 bg-panel p-3 sm:p-4" aria-label={heading}>
       <header className="flex flex-wrap items-center gap-2">
-        <HarnessAvatar handle={proposal.actor} size="sm" />
+        <HarnessAvatar handle={proposal.actor} adapterId={adapterId} size="sm" />
         <h2 className="min-w-0 flex-1 text-sm font-medium">{heading}</h2>
         <Badge tone="warn">Needs your OK</Badge>
       </header>

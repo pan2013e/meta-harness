@@ -1,10 +1,13 @@
+import { EditorActions } from "../common/EditorActions";
+import { discardFile, workspaceChanged } from "../common/workspaceChanges";
+import { IconButton } from "../common/IconButton";
 import { Tooltip } from "../common/Tooltip";
 import { Button } from "../common/Button";
 import { confirm } from "../common/confirm";
 import { DownloadLink } from "../common/FileDownload";
 import { ModalDialog } from "./ModalDialog";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, Pencil, RefreshCw, X } from "lucide-react";
+import { Check, Copy, Download, Files, RefreshCw, Undo2, X } from "lucide-react";
 import { api, ApiError, projectFileUrl, sessionFileUrl, sessionPreviewUrl } from "../../api/client";
 import { useAppStore, type FileLocation } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
@@ -31,7 +34,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
 }) {
   const [preview, setPreview] = useState<Preview>({ type: "loading" });
   const [refresh, setRefresh] = useState(0);
-  const [sourceView, setSourceView] = useState(Boolean(location));
+  const [rendered, setRendered] = useState<boolean>();
   const [editing, setEditing] = useState<{ initialContent: string; savedContent: string; etag: string; documentVersion: number } | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -41,6 +44,10 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
   const [copied, setCopied] = useState(false);
   const editorAutoSave = useAppStore((state) => state.editorAutoSave);
   const session = useAppStore((state) => sessionId && state.activeSession?.id === sessionId ? state.activeSession : null);
+  const remote = useAppStore(state => state.projects.some(project => project.id === session?.project_id && project.kind === "ssh"));
+  const changed = useAppStore(state => state.sessionDiffStatus === "ready" && state.activeSession?.id === sessionId ? state.sessionDiff?.files?.find(file => file.path === path) : undefined);
+  const diffDirty = useAppStore(state => state.workspaceTabs.some(tab =>
+    tab.kind === "diff" && tab.sessionId === sessionId && tab.draft?.diff.path === path));
   const canEdit = Boolean(sessionId) && !onClose && session !== null && session.archived_at == null && !session.side_chat_parent_id;
   const dirty = editing !== null && draft !== editing.savedContent;
 
@@ -79,8 +86,10 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
       setEditing((current) => current && { ...current, savedContent: savedText, etag: result.etag });
       setConflictingEtag(undefined);
       setAutoSaved(silent);
+      const isolated = session?.isolation_mode === "worktree_per_member";
+      workspaceChanged(sessionId);
       if (!silent) {
-        notifyInApp(result.commit ? "Saved and committed to the integration branch." : "File saved.", "success");
+        notifyInApp(isolated && result.commit ? "Saved and committed to the integration branch." : "File saved.", "success");
       }
     } catch (error) {
       setAutoSaved(false);
@@ -127,11 +136,29 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
   const parentPath = segments.length > 1 ? segments.slice(0, -1).join("/") : "";
   const markdown = /\.(?:md|markdown|mdown|mkd)$/i.test(filename);
   const html = Boolean(sessionId) && /\.html?$/i.test(filename);
+  const sourceView = rendered === undefined ? Boolean(location || canEdit || editing) : !rendered;
   const renderHtml = html && !sourceView;
+  const editorReady = editing !== null;
+  useEffect(() => {
+    if (canEdit && session?.isolation_mode === "worktree_per_member") void useAppStore.getState().refreshSessionDiff();
+  }, [sessionId, canEdit, session?.isolation_mode]);
+  useEffect(() => {
+    const reload = (event: Event) => {
+      const change = (event as CustomEvent<{ sessionId: string; path?: string }>).detail;
+      if (change.sessionId === sessionId && change.path === path && !dirty && !saving) {
+        setEditing(null);
+        setPreview({ type: "loading" });
+        setRefresh(value => value + 1);
+      }
+    };
+    window.addEventListener("mh-workspace-changed", reload);
+    return () => window.removeEventListener("mh-workspace-changed", reload);
+  }, [sessionId, path, dirty, saving]);
 
-  useEffect(() => { if (location) setSourceView(true); }, [location]);
+  useEffect(() => { if (location) setRendered(false); }, [location]);
 
   useEffect(() => {
+    if (editorReady && !renderHtml) return;
     const abort = new AbortController();
     let imageUrl: string | undefined;
     const load = async () => {
@@ -174,6 +201,17 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
           throw new Error("Preview is unavailable for this file type.");
         }
         if (value.includes("\0")) throw new Error("Preview is unavailable for this file type.");
+        if (canEdit && sessionId && !abort.signal.aborted) {
+          const file = await api.editableFile(sessionId, path).catch(() => null);
+          if (abort.signal.aborted) return;
+          if (file?.writable) {
+            setEditing({ initialContent: file.content, savedContent: file.content, etag: file.etag, documentVersion: 1 });
+            setDraft(file.content);
+            setSaveError("");
+          } else if (!file) {
+            setSaveError("Could not open this file for editing. Refresh to retry.");
+          }
+        }
         if (!abort.signal.aborted) setPreview({ type: "code", value });
       } catch (error) {
         if (!abort.signal.aborted) {
@@ -189,72 +227,55 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
       abort.abort();
       if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
-  }, [path, refresh, renderHtml, sessionId, url]);
+  }, [path, refresh, renderHtml, sessionId, url, canEdit, editorReady]);
 
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
-  const viewToggle = (markdown || html) && !editing && (
-    <button type="button" className="settings-button h-7 shrink-0 px-2" onClick={() => {
+  const viewToggle = (markdown || html) && (
+    <Button variant="ghost" size="sm" disabled={html && dirty} tooltip={html && dirty ? "Save before previewing the page" : undefined} onClick={() => {
       if (html) setPreview({ type: "loading" });
-      setSourceView((value) => !value);
+      setRendered(sourceView);
     }}>
       {sourceView ? "Preview" : "View source"}
-    </button>
+    </Button>
   );
   const content = (
       <div className="flex h-full flex-col" onKeyDownCapture={(event) => {
         if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();
           event.stopPropagation();
-          void saveEditor();
+          void saveEditorRef.current();
         }
       }}>
-        {!onClose && <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-panel/80 px-3 py-1 text-xs">
-          <Tooltip asChild text={path}><div className="flex min-w-0 flex-1 items-center truncate font-mono text-xs">
-            {parentPath && <span className="truncate text-ink-muted">{parentPath}/</span>}
-            <span className="shrink-0 font-medium text-ink">{filename}</span>
+        {!onClose && <div className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-panel px-2 text-xs pointer-coarse:h-12">
+          {/* The compact workspace switcher already names the file. */}
+          <Tooltip asChild text={path}><div className={`flex min-w-12 flex-1 items-center overflow-hidden text-xs ${editing ? "max-sm:hidden" : ""}`}>
+            {parentPath && <span className="min-w-0 truncate text-ink-muted">{parentPath} / </span>}
+            <span className="max-w-full shrink-0 truncate font-medium text-ink">{filename}</span>
           </div></Tooltip>
-          <div className="flex shrink-0 flex-wrap items-center gap-1">
-            {viewToggle}
-            {canEdit && !editing && (preview.type === "code" || preview.type === "html") && (
-              <button type="button" className="settings-button h-7 px-2" disabled={saving} onClick={() => void loadEditor()}>
-                <Pencil className="h-3 w-3" />
-                <span>Edit file</span>
-              </button>
-            )}
-            {editing && <>
-              {editorAutoSave && (saving || dirty || (autoSaved && !saveError)) && (
-                <span role="status" className="px-1.5 text-xs text-ink-muted">
-                  {saving ? "Saving…" : dirty ? "Unsaved" : "Auto-saved"}
-                </span>
-              )}
-              <button type="button" className="mh-btn-primary h-7 px-2.5" disabled={saving || !dirty || !canEdit} onClick={() => void saveEditor()}>
-                <Check className="h-3 w-3" />
-                <span>Save</span>
-              </button>
-              <button type="button" className="settings-button h-7 px-2" disabled={saving} onClick={refreshPreview}>
-                Discard
-              </button>
-            </>}
-            {preview.type === "code" && (
-              <button type="button" className="settings-button h-7 px-2" onClick={() =>
-                void copyPlainText(editing ? draft : preview.value).then(() => {
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1500);
-                }).catch(reportInAppError)}>
-                {copied ? <Check className="h-3 w-3 text-pos" /> : <Copy className="h-3 w-3" />}
-                <span>Copy contents</span>
-              </button>
-            )}
-            <DownloadLink href={url} download={filename} aria-label="Download file" className="settings-button h-7 px-2">
-              <Download className="h-3 w-3" />
-              <span className="hidden sm:inline">Download</span>
+          {editing && <span role="status" className="min-w-0 truncate text-ink-muted max-sm:mr-auto max-sm:pl-1 sm:shrink-0">
+            {dirty ? <span aria-label="Unsaved" className="text-brand-ink">●<span className="sm:hidden"> Unsaved</span></span> :
+              saving ? "Saving…" : autoSaved ? "Auto-saved" : "Saved"}
+          </span>}
+
+          {editing && <Button size="sm" variant={dirty ? "primary" : "ghost"} disabled={saving || !dirty || !canEdit}
+            onClick={() => void saveEditor()}>Save</Button>}
+          {viewToggle}
+          <EditorActions label="More file actions" width={540}>
+            {sessionId && !remote && canEdit && changed && <IconButton size="sm" icon={Undo2} label="Revert" disabled={saving || dirty}
+              onClick={() => void discardFile(sessionId, changed)} />}
+            <IconButton size="sm" icon={Files} label="Copy path" onClick={() => void copyPlainText(path).catch(reportInAppError)} />
+            <IconButton size="sm" icon={RefreshCw} label="Refresh" onClick={refreshPreview} disabled={saving} />
+            {(editing || preview.type === "code") && <IconButton size="sm" icon={copied ? Check : Copy} label="Copy contents"
+              onClick={() => void copyPlainText(editing ? draft : preview.type === "code" ? preview.value : "").then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              }).catch(reportInAppError)} />}
+            <DownloadLink href={url} download={filename} aria-label="Download file" className="settings-button h-7 px-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+              <Download size={14} />
             </DownloadLink>
-            <Button variant="plain" type="button" aria-label="Refresh" tooltip="Refresh" className="settings-button h-7 px-2" onClick={refreshPreview} disabled={saving}>
-              <RefreshCw className="h-3 w-3" />
-              <span className="hidden sm:inline">Refresh</span>
-            </Button>
-          </div>
+          </EditorActions>
         </div>}
+        {editing && diffDirty && <p className="px-3 py-1 text-xs text-warn">Save or discard the draft in Review changes before editing this file.</p>}
         {saveError && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-neg">
           <span>{saveError}</span>
           {conflictingEtag && <>
@@ -289,8 +310,11 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         </header>}
         <div className="min-h-0 flex-1 overflow-auto bg-inset">
           <Suspense fallback={loading}>
-            {editing ? <CodePreview key={editing.documentVersion} value={editing.initialContent}
-              filename={filename} location={location} onChange={handleDraftChange} readOnly={!canEdit} /> : <>
+            {editing && <div hidden={!sourceView} className="h-full">
+              <CodePreview key={editing.documentVersion} value={editing.initialContent}
+                filename={filename} location={location} onChange={handleDraftChange} readOnly={!canEdit || diffDirty} />
+            </div>}
+            {(!editing || !sourceView) && <>
             {preview.type === "loading" && loading}
             {preview.type === "unavailable" && <p className="p-5 text-sm text-ink-muted">Preview unavailable. You can still download the file.</p>}
             {preview.type === "html" && (
@@ -309,7 +333,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
             )}
             {preview.type === "code" && (markdown && !sourceView ? (
               <article aria-label="Markdown preview" className="mx-auto max-w-4xl p-5 sm:p-8">
-                <MarkdownPreview content={preview.value} sessionId={sessionId ?? null} file={{ path, projectId }} />
+                <MarkdownPreview content={editing ? draft : preview.value} sessionId={sessionId ?? null} file={{ path, projectId }} />
               </article>
             ) : <CodePreview value={preview.value} filename={filename} location={location} />)}
             {preview.type === "pdf" && <PdfPreview file={preview.file} />}

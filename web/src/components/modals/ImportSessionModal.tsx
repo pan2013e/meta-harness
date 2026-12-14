@@ -193,7 +193,7 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
               onClick={() => setSelection(rowKey(row))}
               className={`w-full text-left rounded-md px-3 py-2.5 border transition-colors ${selection === rowKey(row) ? "border-brand/40 bg-brand-soft/60" : "border-transparent hover:bg-hover"}`}>
               <div className="flex min-w-0 items-center gap-2">
-                <HarnessAvatar handle={row.adapter_id} size="sm" />
+                <HarnessAvatar handle={row.adapter_id} adapterId={row.adapter_id} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">{row.title}</span>
                 <time className="shrink-0 text-xs text-ink-muted">{stamp(row.updated_at)}</time>
               </div>

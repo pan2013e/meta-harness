@@ -141,14 +141,12 @@ export function Select({
     const trigger = triggerRef.current;
     if (!open || !node || !trigger) return;
 
-    if (nativePopover) node.showPopover();
+    trigger.focus({ preventScroll: true });
+    if (nativePopover && !node.matches(":popover-open")) node.showPopover();
     const updatePosition = () => positionListbox(trigger, node);
     updatePosition();
 
-    const activeElement = activeIndex >= 0 ? node.querySelector<HTMLElement>(`[data-option-index="${activeIndex}"]`) : null;
-    activeElement?.scrollIntoView?.({ block: "nearest" });
-
-    const onPointerDown = (event: Event) => {
+    const dismissOutside = (event: Event) => {
       const path = event.composedPath();
       if (!path.includes(trigger) && !path.includes(node)) {
         closeMenu(false);
@@ -170,7 +168,12 @@ export function Select({
     };
 
     const viewport = window.visualViewport;
-    document.addEventListener("pointerdown", onPointerDown, true);
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
+      if (!entries[0]?.isIntersecting) closeMenu();
+    });
+    observer?.observe(trigger);
+    document.addEventListener("focusin", dismissOutside, true);
+    document.addEventListener("pointerdown", dismissOutside, true);
     document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", onScroll, true);
@@ -178,7 +181,9 @@ export function Select({
     viewport?.addEventListener("scroll", updatePosition);
 
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
+      observer?.disconnect();
+      document.removeEventListener("focusin", dismissOutside, true);
+      document.removeEventListener("pointerdown", dismissOutside, true);
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", onScroll, true);
@@ -186,17 +191,28 @@ export function Select({
       viewport?.removeEventListener("scroll", updatePosition);
       if (nativePopover && node.matches(":popover-open")) node.hidePopover();
     };
-  }, [open, nativePopover]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, nativePopover, host]);
 
   useEffect(() => {
     if (!open || activeIndex < 0) return;
     const node = listRef.current;
     const optionEl = node?.querySelector<HTMLElement>(`[data-option-index="${activeIndex}"]`);
-    optionEl?.scrollIntoView?.({ block: "nearest" });
+    if (!node || !optionEl) return;
+    const top = optionEl.offsetTop;
+    const bottom = top + optionEl.offsetHeight;
+    if (top < node.scrollTop) node.scrollTop = top;
+    else if (bottom > node.scrollTop + node.clientHeight) node.scrollTop = bottom - node.clientHeight;
   }, [open, activeIndex]);
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
+    if (["Enter", " ", "ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.stopPropagation();
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        return;
+      }
+    }
     if (!open) {
       if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
         event.preventDefault();
@@ -288,6 +304,7 @@ export function Select({
             popover={nativePopover ? "manual" : undefined}
             aria-label={ariaLabel}
             aria-labelledby={ariaLabel ? undefined : (ariaLabelledBy ?? triggerId)}
+            onClick={event => event.stopPropagation()}
             className="mh-select-popover"
           >
             {options.map((option, index) => {
@@ -303,7 +320,7 @@ export function Select({
                   data-value={option.value}
                   aria-selected={selected}
                   aria-disabled={option.disabled || undefined}
-                  onMouseEnter={() => {
+                  onMouseMove={() => {
                     if (!option.disabled) setActiveIndex(index);
                   }}
                   onMouseDown={(event) => {

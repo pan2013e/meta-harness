@@ -25,6 +25,9 @@ pub struct ChangedFile {
     pub additions: u32,
     pub deletions: u32,
     pub binary: bool,
+    /// What this review saw on disk. Discarding the change needs it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +87,7 @@ pub(crate) fn changed_files(names: &str, counts: &str) -> Vec<ChangedFile> {
             additions,
             deletions,
             binary,
+            fingerprint: None,
         });
     }
     files
@@ -169,11 +173,11 @@ impl Review<'_> {
         integration_branch: &str,
     ) -> Result<SessionDiffReport, AcpError> {
         let review = self;
-        let (summary, (unified_diff, truncated), checkout, files) = tokio::try_join!(
+        let files = review.fingerprints(review.manifest().await?).await?;
+        let (summary, (unified_diff, truncated), checkout) = tokio::try_join!(
             review.summary(integration_branch),
             git_prefix(review.diff_command(&["--no-color"], &[]), MAX_DIFF_BYTES),
             project_checkout(project_root, base_branch, &review.base),
-            review.manifest(),
         )?;
         Ok(SessionDiffReport {
             integration_branch: summary.integration_branch,
@@ -350,6 +354,24 @@ pub(crate) fn text_content(bytes: Vec<u8>, truncated: bool) -> Option<String> {
     }
 }
 
+/// The commit a live session review compares against.
+pub(super) async fn session_base(
+    project_root: &Path,
+    base_branch: Option<&str>,
+    base_commit: Option<&str>,
+) -> Result<String, AcpError> {
+    match base_commit {
+        Some(sha) => Ok(sha.to_owned()),
+        None => Ok(git_text(workspace_git(
+            project_root,
+            &["rev-parse", "--verify", base_branch.unwrap_or("HEAD")],
+        ))
+        .await?
+        .trim_end()
+        .to_owned()),
+    }
+}
+
 struct Review<'a> {
     worktree: &'a Path,
     verified: Option<VerifiedCheckout>,
@@ -390,16 +412,7 @@ impl<'a> Review<'a> {
         } else {
             None
         };
-        let base = match base_commit {
-            Some(sha) => sha.to_owned(),
-            None => git_text(workspace_git(
-                project_root,
-                &["rev-parse", "--verify", base_branch.unwrap_or("HEAD")],
-            ))
-            .await?
-            .trim_end()
-            .to_owned(),
-        };
+        let base = session_base(project_root, base_branch, base_commit).await?;
         let mut review = Self {
             worktree,
             verified,
@@ -510,6 +523,27 @@ impl<'a> Review<'a> {
             );
         }
         cmd
+    }
+
+    async fn fingerprints(&self, files: Vec<ChangedFile>) -> Result<Vec<ChangedFile>, AcpError> {
+        let Some(verified) = &self.verified else {
+            return Ok(files);
+        };
+        let head = self.head.unwrap_or(verified.head());
+        let mut files = super::discard::add_fingerprints(verified, &self.base, head, files).await?;
+        // A pinned review shows committed content. An edit on disk was not reviewed.
+        if self.head.is_some()
+            && super::clean_worktree_head(self.worktree)
+                .await
+                .ok()
+                .as_deref()
+                != Some(head)
+        {
+            for file in &mut files {
+                file.fingerprint = None;
+            }
+        }
+        Ok(files)
     }
 
     async fn manifest(&self) -> Result<Vec<ChangedFile>, AcpError> {
@@ -633,7 +667,10 @@ pub(super) async fn git_prefix(cmd: Command, limit: usize) -> Result<(String, bo
     Ok((text, truncated))
 }
 
-async fn git_prefix_bytes(mut cmd: Command, limit: usize) -> Result<(Vec<u8>, bool), AcpError> {
+pub(super) async fn git_prefix_bytes(
+    mut cmd: Command,
+    limit: usize,
+) -> Result<(Vec<u8>, bool), AcpError> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     // workspace_git already configured the worker signal scope.
     crate::platform::prepare_process_tree(&mut cmd);

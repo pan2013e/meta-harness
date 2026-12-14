@@ -1,9 +1,9 @@
 import type { ChatMessage, GitCheckStatus, MemberStatus } from "../../types/api";
 
-const liveLabels: Partial<Record<MemberStatus, string>> = {
+export const liveLabels: Partial<Record<MemberStatus, string>> = {
   spawning: "Starting",
   thinking: "Working",
-  running_tool: "Working",
+  running_tool: "Running tool",
   consulting: "Consulting",
   waiting_permission: "Waiting for approval",
   waiting_background: "Waiting for background work",
@@ -18,6 +18,7 @@ export interface ProgressEntry {
 
 export interface RequestProgress {
   anchor: ChatMessage;
+  chains: Set<string>;
   agents: Map<string, string>;
   assignments: ProgressEntry[];
   outcomes: ProgressEntry[];
@@ -162,12 +163,13 @@ export function requestProgress(
     if (message.turn_id) turnChains.set(message.turn_id, chain);
     let group = groups.get(chain);
     if (!group) {
-      group = { anchor: message, agents: new Map(), assignments: [], outcomes: [], disagreements: [], dispatchTasks: 0, checkRunning: false };
+      group = { anchor: message, chains: new Set(), agents: new Map(), assignments: [], outcomes: [], disagreements: [], dispatchTasks: 0, checkRunning: false };
       groups.set(chain, group);
     } else if ((!visible || visible.has(message.id)) &&
         (visible && !visible.has(group.anchor.id) || message.sender_kind === "user" && group.anchor.sender_kind !== "user")) {
       group.anchor = message;
     }
+    group.chains.add(message.chain_id);
     if (message.sender_kind === "user") {
       for (const handle of message.recipients) if (!group.agents.has(handle)) group.agents.set(handle, "Assigned");
     } else if (isAgent(message)) {
@@ -223,41 +225,84 @@ export function requestProgress(
 
 function routine(message: ChatMessage) {
   const meta = message.metadata;
-  if (message.sender_kind === "user" || meta.warning || meta.error || meta.cancelled
-      || meta.error_reason || meta.resumed_turn_id || meta.turn_recovery || meta.review_verdict || meta.decision) return false;
+  if (message.sender_kind === "user" || meta.warning || meta.error || meta.cancelled || meta.streaming
+      || meta.error_reason || meta.resumed_turn_id || meta.turn_recovery || meta.review_verdict || meta.decision
+      || meta.git_handoff_report || meta.git_published_pr || meta.conflict_unresolved || meta.blocked_paths
+      || meta.existing_workspace_changes || meta.off_branch_recovery || meta.historical_source_session
+      || meta.recovered_worktree_turn || meta.kind === "post_merge_check_failed" || meta.kind === "workflow_check_failed"
+      || meta.status === "failed" || meta.status === "paused" || meta.status === "awaiting_confirmation") return false;
+  if (message.kind === "dispatch_card") return meta.status === "dispatched";
   if (message.kind === "consult_thread") return !meta.consult_status && meta.consult_role === "question";
+  if (message.kind === "permission_card" || message.kind === "user_question" || message.kind === "agent_action") return false;
+  if (meta.kind === "post_merge_check_passed" || meta.kind === "workflow_check_passed") return true;
+  if (message.kind === "merge_notice") {
+    // A saved branch still needs manual integration.
+    return !meta.member_branch || !!meta.merged_sha;
+  }
   if (message.kind === "activity_pill") return true;
-  if (meta.kind === "post_merge_check_passed") return true;
-  return isPeerMessage(message) && meta.turn_complete !== true;
+  // Unaddressed posts are broadcasts to the human.
+  if (meta.via === "mcp_chat_send_message") return isPeerMessage(message);
+  // Imported replies can have a trajectory ID without any lifecycle markers.
+  return isAgent(message) && message.kind === "text" && !!message.turn_id &&
+    (meta.turn_complete === false || (meta.turn_complete == null && meta.streaming === false));
 }
 
 export interface ChatDisplayRow {
   id: string;
-  messages: ChatMessage[];
-  quiet: boolean;
+  message?: ChatMessage;
+  trace: ChatMessage[];
+  progress?: RequestProgress;
 }
 
+/** A collapsed run has one disclosure. Expanded messages keep their original
+ * positions (and virtual rows), even when another request interleaves. */
 export function chatDisplayRows(
   messages: ChatMessage[],
   quiet: boolean,
   keepVisible: (message: ChatMessage) => boolean,
+  progress: Map<string, RequestProgress> = new Map(),
+  expanded: ReadonlySet<string> = new Set(),
 ) {
   const rows: ChatDisplayRow[] = [];
   const anchorByMessage = new Map<string, string>();
-  for (const message of messages) {
-    const folded = quiet && routine(message) && !keepVisible(message);
-    const previous = rows.at(-1);
-    if (folded && previous?.quiet && previous.messages.length < 12
-        && previous.messages[0].chain_id === message.chain_id) {
-      previous.messages.push(message);
-      anchorByMessage.set(message.id, previous.id);
-    } else {
-      rows.push({ id: message.id, messages: [message], quiet: folded });
-      anchorByMessage.set(message.id, message.id);
-    }
+  const byChain = new Map<string, ChatDisplayRow>();
+  const groups = new Map<string, RequestProgress>();
+  for (const group of progress.values()) {
+    for (const chain of group.chains) groups.set(chain, group);
   }
-  for (const row of rows) {
-    if (row.messages.length === 1) row.quiet = false;
+  for (const message of messages) {
+    const group = groups.get(message.chain_id);
+    const key = group?.anchor.id ?? (message.chain_id || message.id);
+    const folded = quiet && routine(message) && !keepVisible(message);
+    const anchor = byChain.get(key);
+    if (folded && anchor) {
+      anchor.trace.push(message);
+      if (!expanded.has(anchor.id)) {
+        anchorByMessage.set(message.id, anchor.id);
+        continue;
+      }
+    }
+    const row: ChatDisplayRow = { id: message.id, message, trace: [] };
+    if (!anchor && (folded || progress.has(message.id) || message.sender_kind === "user")) {
+      byChain.set(key, row);
+      row.progress = group;
+      if (folded) {
+        row.trace.push(message);
+        if (!expanded.has(row.id)) row.message = undefined;
+      }
+    }
+    anchorByMessage.set(message.id, row.id);
+    rows.push(row);
   }
   return { rows, anchorByMessage };
+}
+
+export function unreadBoundary(rows: ChatDisplayRow[], visit?: { since: number; through: number }) {
+  if (!visit || visit.since >= visit.through) return;
+  const unread = (message: ChatMessage) => message.seq > visit.since && message.seq <= visit.through;
+  // A hidden update may belong to a prompt the reader already saw.
+  const first = rows.find(row => row.message ? unread(row.message) : row.trace.some(unread));
+  if (first) return { id: first.id, afterPrompt: false };
+  const folded = rows.find(row => row.trace.some(unread));
+  if (folded) return { id: folded.id, afterPrompt: true };
 }

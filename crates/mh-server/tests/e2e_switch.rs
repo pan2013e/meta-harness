@@ -14,6 +14,8 @@ mod scheduled_jobs;
 mod session_base;
 #[path = "e2e_switch/sketchboard_plan.rs"]
 mod sketchboard_plan;
+#[path = "e2e_switch/workspace_git_ops.rs"]
+mod workspace_git_ops;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

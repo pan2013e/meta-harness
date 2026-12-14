@@ -158,6 +158,14 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::get_file_diff_handler),
         )
         .route(
+            "/api/sessions/{id}/diff/revert",
+            post(routes::revert_workspace_file),
+        )
+        .route(
+            "/api/sessions/{id}/diff/commit",
+            post(routes::commit_workspace_changes),
+        )
+        .route(
             "/api/sessions/{id}/tree",
             get(routes::list_workspace_directory).post(routes::mutate_workspace_tree),
         )

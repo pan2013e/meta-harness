@@ -1,5 +1,5 @@
-import { memo } from "react";
-import { ChevronRight, GitBranch, ListChecks } from "lucide-react";
+import { Fragment, memo } from "react";
+import { ArrowUpRight, ChevronRight, ListChecks } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, SketchboardPlanRun } from "../../types/api";
@@ -12,66 +12,77 @@ const rowClass = "mx-auto my-1 max-w-[48rem] px-4 sm:px-6";
 const panelClass = "group/progress rounded-lg border border-line bg-elevated/60 text-xs";
 const summaryClass = "flex cursor-pointer list-none items-center gap-2 select-none rounded-lg px-3 py-2 pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-brand-ink";
 
-const jumpClass = "inline-flex items-center text-left underline-offset-2 hover:underline pointer-coarse:min-h-11";
+const jumpClass = "inline-flex min-h-7 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left hover:bg-hover hover:text-ink pointer-coarse:min-h-11";
 
 type Jump = (message: ChatMessage) => void;
 
 function Entries({ entries, onJump }: { entries: ProgressEntry[]; onJump: Jump }) {
   return <ul className="space-y-1">
     {entries.map(entry => <li key={entry.id}>
-      <button type="button" onClick={() => onJump(entry.message)}
-        className={`${jumpClass} ${entry.issue ? "text-warn" : "text-brand-ink"}`}>
+      <Button variant="plain" onClick={() => onJump(entry.message)}
+        className={`${jumpClass} ${entry.issue ? "text-warn" : "text-ink-soft"}`}>
+        <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 text-ink-muted" />
         {entry.label}
-      </button>
+      </Button>
     </li>)}
   </ul>;
 }
 
-export const RequestProgressRow = memo(function RequestProgressRow({ progress, onJump, expanded, onExpandedChange }: {
-  progress: RequestProgress; onJump: Jump; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
+export const RequestProgressRow = memo(function RequestProgressRow({ progress, trace, onJump, expanded, onExpandedChange }: {
+  progress?: RequestProgress; trace: ChatMessage[]; onJump: Jump; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
 }) {
-  const issueCount = progress.outcomes.filter(entry => entry.issue).length;
-  const states = [...progress.agents.values()];
-  const active = states.filter(label => ["Starting", "Working", "Consulting"].includes(label)).length;
+  const issueCount = progress?.outcomes.filter(entry => entry.issue).length ?? 0;
+  const handles = progress ? [...progress.agents.keys()] : [];
+  const states = progress ? [...progress.agents.values()] : [];
+  const active = states.filter(label => ["Starting", "Working", "Running tool", "Consulting"].includes(label)).length;
   const waiting = states.filter(label => label.startsWith("Waiting for") || label === "Awaiting confirmation").length;
+  const merged = trace.some(message => message.metadata.merged_sha) ||
+    progress?.outcomes.some(entry => entry.message.metadata.merged_sha);
+  const checkPassed = trace.some(message => message.metadata.kind === "post_merge_check_passed" ||
+    message.metadata.kind === "workflow_check_passed");
+  const detail = progress?.disagreements.length ? "Review disagreement"
+    : issueCount ? `${issueCount} recorded ${issueCount === 1 ? "issue" : "issues"}`
+    : waiting ? `${waiting} waiting`
+    : progress?.checkRunning ? "Check running"
+    : active ? `${active} active`
+    : checkPassed ? "Check passed"
+    : merged ? "Changes integrated"
+    : trace.length ? `${trace.length} routine ${trace.length === 1 ? "update" : "updates"}` : "";
   return <section className={rowClass} aria-label="Request progress">
-    <details className={panelClass} open={expanded} onToggle={event => onExpandedChange(event.currentTarget.open)}>
-      <summary className={summaryClass}>
-        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/progress:rotate-90" />
-        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-          <GitBranch aria-hidden="true" className="size-3.5 text-brand-ink" />
-          <span className="font-medium">Parallel work</span>
-          <span className="text-ink-muted">{progress.agents.size} agents</span>
-          {!!active && <span className="text-ink-soft">{active} active</span>}
-          {!!waiting && <span className="text-warn">{waiting} waiting</span>}
-          {!!progress.dispatchTasks && <span className="text-ink-muted">
-            {progress.dispatchTasks} dispatch {progress.dispatchTasks === 1 ? "task" : "tasks"}
-          </span>}
-          {progress.checkRunning && <span className="text-ink-soft">Check running</span>}
-          {!!issueCount && <span className="text-warn">{issueCount} recorded {issueCount === 1 ? "issue" : "issues"}</span>}
-          {!!progress.disagreements.length && <span className="text-warn">Review disagreement</span>}
+    <Button variant="plain" aria-expanded={expanded} onClick={() => onExpandedChange(!expanded)}
+      className="flex min-h-7 max-w-full items-center gap-1.5 text-left text-xs text-ink-muted hover:text-ink pointer-coarse:min-h-11">
+      <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${expanded ? "rotate-90" : ""}`} />
+      {progress && <>
+        <span className="shrink-0">{handles.length} {handles.length === 1 ? "agent" : "agents"}</span>
+        <span aria-hidden="true">·</span>
+        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          {handles.map((handle, index) => <Fragment key={handle}>
+            {index > 0 && <span aria-hidden="true">·</span>}
+            <span className="truncate">@{handle}</span>
+          </Fragment>)}
         </span>
-      </summary>
-      {expanded && <div className="max-h-72 space-y-3 overflow-auto border-t border-line px-3 py-2">
-        <ul aria-label="Agent states" className="flex flex-wrap gap-1.5">
-          {[...progress.agents].map(([handle, label]) => <li key={handle} className="rounded-md bg-panel px-2 py-1">
-            <span className="font-medium text-ink">@{handle}</span> <span className="text-ink-soft">· {label}</span>
+      </>}
+      {detail && <>
+        {progress && <span aria-hidden="true">·</span>}
+        <span className={`shrink-0 ${waiting || issueCount || progress?.disagreements.length ? "text-warn" : ""}`}>{detail}</span>
+      </>}
+    </Button>
+    {expanded && progress && <div className="ml-1.5 space-y-0.5 border-l border-line pl-2 text-xs">
+        <ul aria-label="Agent states" className="flex flex-wrap gap-x-4 gap-y-1 px-1.5">
+          {[...progress.agents].map(([handle, label]) => <li key={handle} className="inline-flex max-w-full items-center gap-1 py-0.5 text-ink-muted [overflow-wrap:anywhere]">
+            <span className="text-ink-soft">@{handle}</span><span aria-hidden="true">·</span><span>{label}</span>
           </li>)}
         </ul>
-        {!!progress.assignments.length && <div className="space-y-1">
-          <h3 className="font-medium text-ink">Coordination</h3>
-          <Entries entries={progress.assignments} onJump={onJump} />
-        </div>}
+        {!!progress.assignments.length && <Entries entries={progress.assignments} onJump={onJump} />}
         {progress.disagreements.map(group => <div key={group.revision} className="space-y-1">
           <h3 className="font-medium text-warn">Review disagreement on {group.revision.slice(0, 12)}</h3>
           <Entries entries={group.verdicts} onJump={onJump} />
         </div>)}
         {!!progress.outcomes.length && <div className="space-y-1">
-          <h3 className="font-medium text-ink">Recorded outcomes</h3>
+          <h3 className="px-1.5 text-2xs font-medium text-ink-muted">Recorded outcomes</h3>
           <Entries entries={progress.outcomes} onJump={onJump} />
         </div>}
       </div>}
-    </details>
   </section>;
 });
 

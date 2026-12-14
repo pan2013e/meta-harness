@@ -1120,8 +1120,7 @@ impl RemoteWorktree {
     pub(crate) async fn commit(
         &self,
         local: &Path,
-        handle: &str,
-        summary: &str,
+        message: &str,
     ) -> Result<Option<(String, mh_core::DiffStat, Vec<String>)>, AcpError> {
         let _command = self.try_lock()?;
         if crate::worktree::worktree_has_merge(local).await? {
@@ -1151,9 +1150,8 @@ impl RemoteWorktree {
         if changed.code != 1 {
             changed.checked().map_err(vfs_error)?;
         }
-        let message = crate::worktree::turn_commit_message(handle, summary);
         self.remote
-            .git(&["commit", "-m", &message], true)
+            .git(&["commit", "-m", message], true)
             .await?
             .checked()
             .map_err(vfs_error)?;

@@ -136,6 +136,8 @@ export interface InboxChat {
   requests: InboxRequest[];
   active: boolean;
   failed_check: boolean;
+  /** Dismissal key for the current failed check or interrupted work. */
+  follow_up?: string;
   recovery: InboxMessageTarget | null;
   turn_recovery?: InboxMessageTarget | null;
   result_at: number | null;
@@ -1101,6 +1103,14 @@ export const api = {
       { method: "DELETE" }
     ),
 
+  revertWorkspaceFile: (sessionId: string, path: string, fingerprint?: string, oldPath?: string) =>
+    apiFetch<{ reverted: boolean; commit: string | null; warning?: { path: string; message: string } | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/revert`, {
+      method: "POST", body: JSON.stringify({ path, old_path: oldPath, fingerprint }),
+    }),
+  commitWorkspaceChanges: (sessionId: string, message?: string) =>
+    apiFetch<{ committed: boolean; commit: string | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/commit`, {
+      method: "POST", body: JSON.stringify({ message }),
+    }),
   getFileDiff: (sessionId: string, path: string, signal?: AbortSignal, revision?: import("../types/api").ReviewRevision | null) =>
     apiFetch<{ diff: FileDiff }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/file?${new URLSearchParams({ path,
       ...(revision && { review_base: revision.base, review_head: revision.head }),

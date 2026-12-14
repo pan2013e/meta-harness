@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { clickWorkspaceAction, fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
+import { openMemorySettings, fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
 
 test("records completed work from a peer handoff in Project Memory and Git", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -30,8 +30,8 @@ test("records completed work from a peer handoff in Project Memory and Git", asy
   expect(commits.split("\n")).toContain("mh(claude): Add a scheduler verification note.");
   expect(commits).not.toContain("From @codex");
 
-  await clickWorkspaceAction(page, "Memory", hasTouch);
-  const dialog = page.getByRole("dialog", { name: "Project memory" });
+  await openMemorySettings(page, hasTouch);
+  const dialog = page.getByRole("region", { name: "Project memory" });
   await dialog.getByRole("button", { name: "Jobs", exact: true }).click();
   await expect(dialog.getByText("Add a scheduler verification note.", { exact: true })).toBeVisible();
 });

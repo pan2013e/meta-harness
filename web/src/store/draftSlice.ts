@@ -3,8 +3,14 @@ import type { ChatMessage, ModelSelection, Session, SessionMember } from "../typ
 import type { AppState } from "./useAppStore";
 
 export type DraftSettings = Partial<Pick<Session,
-  "permission_policy" | "confirm_before_dispatch" | "guidance_mode" | "max_hops"
+  "isolation_mode" | "permission_policy" | "confirm_before_dispatch" | "guidance_mode" | "max_hops"
 >> & { orchestrator_member?: string };
+
+export function canChooseWorkspace(state: AppState) {
+  if (!state.activeProjectId) return state.gitStatus?.git_available === true;
+  const project = state.projects.find(item => item.id === state.activeProjectId);
+  return !!project?.is_git_repo && project.kind !== "ssh";
+}
 
 export interface ComposerDraft {
   settings?: DraftSettings;
@@ -24,6 +30,7 @@ export interface PendingDraftSession {
 }
 
 interface QuestionDraft {
+  customText?: Record<string, string>;
   sessionId: string;
   values: Record<string, string>;
 }
@@ -77,7 +84,7 @@ export interface DraftSlice {
   composerDrafts: Record<string, ComposerDraft>;
   pendingDraftSessions: ReadonlyMap<string | null, PendingDraftSession>;
   questionDrafts: Record<string, QuestionDraft>;
-  setQuestionDraftValue: (sessionId: string, questionId: string, field: string, value: string) => void;
+  setQuestionDraftValue: (sessionId: string, questionId: string, field: string, value: string, custom?: boolean) => void;
   updateComposerDraft: (key: string, update: (draft: ComposerDraft) => Partial<ComposerDraft>) => void;
   composerFocusKey: string | null;
   insertComposerText: (text: string, prepend?: boolean, sessionId?: string) => void;
@@ -91,12 +98,14 @@ export function createDraftSlice(
     composerDrafts: {},
     pendingDraftSessions: new Map(),
     questionDrafts: {},
-    setQuestionDraftValue: (sessionId, questionId, field, value) => set((state) => ({
-      questionDrafts: {
+    setQuestionDraftValue: (sessionId, questionId, field, value, custom) => set(state => {
+      const draft = state.questionDrafts[questionId] ?? { sessionId, values: {} };
+      const key = custom ? "customText" : "values";
+      return { questionDrafts: {
         ...state.questionDrafts,
-        [questionId]: { sessionId, values: { ...state.questionDrafts[questionId]?.values, [field]: value } },
-      },
-    })),
+        [questionId]: { ...draft, [key]: { ...draft[key], [field]: value } },
+      } };
+    }),
     updateComposerDraft: (key, update) => set((state) => {
       const draft = state.composerDrafts[key] ?? { ...EMPTY_COMPOSER_DRAFT, modelOverrides: readComposerModelOverrides(key) };
       const patch = update(draft);

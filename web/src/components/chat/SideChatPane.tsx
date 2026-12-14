@@ -25,6 +25,11 @@ export function SideChatPane({ sideId, visible }: { sideId: string; visible: boo
   const currentMember = store((state) => state.members[0]?.handle);
   const busy = store((state) => Object.values(state.memberStatuses).some(({ turnId }) => turnId != null));
   const parentId = session?.side_chat_parent_id;
+  // Side chats subscribe on a separate socket. Forward curated titles even
+  // when the parent socket only receives events for its own transcript.
+  useEffect(() => {
+    if (session?.id === sideId) useAppStore.getState().syncSideChat(session);
+  }, [session, sideId]);
   useEffect(() => {
     if (!visible || !parentId) return;
     const controller = new AbortController();
@@ -121,7 +126,13 @@ function SideChatsMenuForParent({
     if (controlledOpen === undefined) setInternalOpen(resolved);
     onOpenChange?.(resolved);
   }, [controlledOpen, onOpenChange, open]);
-  const [items, setItems] = useState<Session[]>([]);
+  const [sessions, setItems] = useState<Session[]>([]);
+  const updates = useAppStore(state => state.sideChatUpdates);
+  const items = sessions.map(session => {
+    const update = updates[session.id];
+    return update && update.updated_at >= session.updated_at ? { ...session, ...update } : session;
+  });
+  const loaded = useRef(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [chosenMember, setChosenMember] = useState("");
@@ -131,14 +142,19 @@ function SideChatsMenuForParent({
   const closeTab = useAppStore((state) => state.closeTab);
 
   useEffect(() => {
-    if (!open) return;
+    // Load the desktop counter once and refresh the list whenever it opens.
+    if (!open && (hideTrigger || loaded.current)) return;
     let current = true;
-    setLoading(true);
-    void api.listSideChats(parent.id).then(({ sessions }) => { if (current) setItems(sessions); })
-      .catch((error) => { if (current) reportInAppError(error); })
-      .finally(() => { if (current) setLoading(false); });
+    if (open) setLoading(true);
+    void api.listSideChats(parent.id).then(({ sessions }) => {
+      if (!current) return;
+      loaded.current = true;
+      setItems(sessions);
+    }).catch(error => {
+      if (open && current) reportInAppError(error);
+    }).finally(() => { if (open && current) setLoading(false); });
     return () => { current = false; };
-  }, [open, parent.id]);
+  }, [open, parent.id, hideTrigger]);
 
   useEffect(() => {
     if (!open) return;
@@ -194,13 +210,13 @@ function SideChatsMenuForParent({
         <Button variant="plain"
           type="button"
           aria-label="Side chats"
+          tooltip="Side chats"
           aria-expanded={open}
           className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${open ? "bg-hover text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"} ${triggerClassName}`}
           onClick={() => setOpen((value) => !value)}
         >
-          <MessageCircle className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">Side chats</span>
-          {items.length > 0 && <span className="rounded-sm bg-elevated px-1 font-mono text-2xs text-ink-muted">{items.length}</span>}
+          <MessageCircle className="size-4" />
+          {items.length > 0 && <span className="tabular-nums text-2xs text-ink-muted">{items.length}</span>}
         </Button>
       )}
       {open && (
@@ -220,9 +236,12 @@ function SideChatsMenuForParent({
                   <button
                     type="button"
                     className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left text-xs text-ink-soft hover:text-ink"
+                    aria-description={item.orchestrator_member ? `@${item.orchestrator_member}` : undefined}
                     onClick={() => { openTab(parent.id, item.id, item.title); setOpen(false); }}
                   >
-                    {item.title}
+                    <span className="block truncate">{item.title}</span>
+                    {item.orchestrator_member && item.title !== `Side chat with @${item.orchestrator_member}` &&
+                      <span aria-hidden="true" className="block truncate text-2xs text-ink-muted">@{item.orchestrator_member}</span>}
                   </button>
                   {deleting === item.id ? (
                     <button

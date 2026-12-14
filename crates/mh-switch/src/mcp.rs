@@ -181,11 +181,12 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "user_ask_question",
-            "description": "Ask the user one task question or confirmation in the current chat and wait for an answer, decline, or cancellation. Use optional text choices when there are clear alternatives. Never request credentials.",
+            "description": "Ask the user one task question or confirmation in the current chat and wait for an answer, decline, or cancellation. For multiple-choice questions, pass up to eight text choices in options; an optional custom free-text alternative (Other) is enabled by default (allow_other: true) so the user can always type their own answer. Never request credentials.",
             "inputSchema": {
                 "type": "object", "properties": {
                     "question": { "type": "string" },
-                    "options": { "type": "array", "items": { "type": "string" }, "maxItems": 8 }
+                    "options": { "type": "array", "items": { "type": "string" }, "maxItems": 8 },
+                    "allow_other": { "type": "boolean", "default": true }
                 }, "required": ["question"], "additionalProperties": false
             }
         }),
@@ -570,6 +571,12 @@ pub async fn execute_mcp_tool(
         }
         "user_ask_question" => {
             let mut field = json!({"type":"string", "title":"Your answer", "minLength":1});
+            let allow_other = match args.get("allow_other") {
+                None | Some(Value::Null) => true,
+                Some(value) => value.as_bool().ok_or_else(|| {
+                    SwitchError::Validation("allow_other must be a boolean.".into())
+                })?,
+            };
             if let Some(options) = args.get("options") {
                 let options = options
                     .as_array()
@@ -579,6 +586,9 @@ pub async fn execute_mcp_tool(
                     })?;
                 if !options.is_empty() {
                     field["enum"] = json!(options);
+                    if allow_other {
+                        field["x-allow-custom"] = json!(true);
+                    }
                 }
             }
             let question = mh_core::Question::from_form(

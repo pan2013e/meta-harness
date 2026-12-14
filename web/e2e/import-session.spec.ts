@@ -35,6 +35,6 @@ test("imports a native history into a new project chat", { tag: "@platform" }, a
   await modal.getByRole("button", { name: "Import session", exact: true }).click();
   // The fixture creates a checkout and forks the native transcript before closing.
   await expect(modal).toBeHidden({ timeout: 15_000 });
-  await expect(page.getByRole("navigation", { name: "Open tabs" }).getByRole("button", { name: "Imported browser fixture", exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Open tabs" }).getByText("Imported browser fixture", { exact: true })).toBeVisible();
   await expect(page.getByText("Native fixture history is ready.")).toBeVisible();
 });

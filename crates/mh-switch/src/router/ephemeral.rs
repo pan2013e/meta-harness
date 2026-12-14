@@ -183,9 +183,10 @@ impl SwitchEngine {
         let Ok(session) = self.store.get_session(session_id) else {
             return;
         };
-        if session.title != "New session" {
+        if !is_default_auto_title(&session) {
             return;
         }
+        let is_side_chat = session.side_chat_parent_id.is_some();
         let generated = if let Ok(target_member) = self.store.get_member(session_id, title_member)
             && let Ok(_activity) = self
                 .supervisor
@@ -207,10 +208,15 @@ impl SwitchEngine {
                 .cloned()
                 .unwrap_or_default();
             let (model, effort) = self.utility_model(&target_member, &rule).await;
+            let chat_kind = if is_side_chat {
+                "a focused side chat"
+            } else {
+                "a coding session"
+            };
             let prompt = format!(
                 "<session_title_request>\n\
                  Write a concise 3 to 6 word title (plain text only, no quotes, no trailing period) \
-                 summarizing a coding session that starts with this user message:\n\
+                 summarizing {chat_kind} that starts with this user message:\n\
                  {}\n\
                  </session_title_request>",
                 truncate_str(user_prompt, 500)
@@ -242,10 +248,10 @@ impl SwitchEngine {
         let title = generated
             .as_deref()
             .and_then(clean_generated_title)
-            .unwrap_or_else(|| fallback_title_from_prompt(user_prompt));
+            .unwrap_or_else(|| fallback_title_from_prompt(user_prompt, is_side_chat));
 
         if let Ok(curr) = self.store.get_session(session_id)
-            && curr.title == "New session"
+            && is_default_auto_title(&curr)
             && let Ok(updated) = self.store.patch_session(
                 session_id,
                 PatchSessionParams {
@@ -261,6 +267,20 @@ impl SwitchEngine {
     }
 }
 
+pub(super) fn is_default_auto_title(session: &Session) -> bool {
+    if session.side_chat_parent_id.is_some() {
+        is_default_side_chat_title(&session.title)
+    } else {
+        session.title == "New session"
+    }
+}
+
+fn is_default_side_chat_title(title: &str) -> bool {
+    title
+        .strip_prefix("Side chat with @")
+        .is_some_and(|handle| !handle.is_empty() && !handle.chars().any(char::is_whitespace))
+}
+
 fn clean_generated_title(raw: &str) -> Option<String> {
     let line = raw
         .lines()
@@ -268,7 +288,10 @@ fn clean_generated_title(raw: &str) -> Option<String> {
         .find(|l| !l.is_empty())?
         .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '#' | '.'))
         .trim();
-    if line.is_empty() || line.eq_ignore_ascii_case("New session") {
+    if line.is_empty()
+        || line.eq_ignore_ascii_case("New session")
+        || is_default_side_chat_title(line)
+    {
         return None;
     }
     let words: Vec<&str> = line.split_whitespace().take(8).collect();
@@ -280,14 +303,18 @@ fn clean_generated_title(raw: &str) -> Option<String> {
     }
 }
 
-fn fallback_title_from_prompt(raw: &str) -> String {
+fn fallback_title_from_prompt(raw: &str, is_side_chat: bool) -> String {
     let words: Vec<&str> = raw
         .split_whitespace()
         .filter(|w| !w.starts_with('@') && !w.starts_with('/'))
         .take(5)
         .collect();
     if words.is_empty() {
-        "Quick session".into()
+        if is_side_chat {
+            "Side chat".into()
+        } else {
+            "Quick session".into()
+        }
     } else {
         truncate_str(&words.join(" "), 60)
     }
@@ -312,5 +339,158 @@ mod tests {
             Some("gpt-6.10-luna")
         );
         assert!(newest_family(&catalog, "hydrogen").is_none());
+    }
+
+    #[test]
+    fn default_auto_title_recognizes_main_and_side_chat_placeholders() {
+        let store = mh_store::Store::open_in_memory().unwrap();
+        let main = store
+            .create_session(mh_store::CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "New session".into(),
+                isolation_mode: IsolationMode::SharedCwd,
+                integration_branch: None,
+                integration_wt_path: None,
+                base_branch: None,
+                base_commit_sha: None,
+                orchestrator_member: Some("codex".into()),
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: mh_core::PermissionPolicy::ApproveForMe,
+            })
+            .unwrap();
+        assert!(is_default_auto_title(&main));
+
+        let member = store
+            .upsert_member(mh_store::UpsertMemberParams {
+                session_id: main.id.clone(),
+                handle: "codex".into(),
+                adapter_id: "codex".into(),
+                display_name: "Codex".into(),
+                role: MemberRole::Orchestrator,
+                persona_prompt: String::new(),
+                worktree_branch: None,
+                worktree_path: None,
+                access: Default::default(),
+            })
+            .unwrap();
+
+        let default_side = store
+            .create_side_chat(&main, &member, "Side chat with @codex")
+            .unwrap();
+        assert!(is_default_auto_title(&default_side));
+
+        let custom_side = store
+            .create_side_chat(&main, &member, "Check OAuth refresh race")
+            .unwrap();
+        assert!(!is_default_auto_title(&custom_side));
+
+        let custom_with_prefix = store
+            .create_side_chat(&main, &member, "Side chat with @codex about routing")
+            .unwrap();
+        assert!(!is_default_auto_title(&custom_with_prefix));
+
+        assert_eq!(clean_generated_title("Side chat with @codex"), None);
+        assert_eq!(
+            clean_generated_title("\"Debug OAuth token refresh.\"").as_deref(),
+            Some("Debug OAuth token refresh")
+        );
+        assert_eq!(fallback_title_from_prompt("@codex", true), "Side chat");
+        assert_eq!(
+            fallback_title_from_prompt("Explain how tabs isolate shells", true),
+            "Explain how tabs isolate shells"
+        );
+    }
+
+    #[tokio::test]
+    async fn side_chat_auto_title_curates_default_and_preserves_custom() {
+        let store = mh_store::Store::open_in_memory().unwrap();
+        let config = mh_core::AppConfig::default();
+        let supervisor = mh_acp::supervisor::AcpSupervisor::new(60);
+        let quota = Arc::new(mh_acp::QuotaTracker::new());
+        let engine = SwitchEngine::new(
+            config,
+            store,
+            supervisor,
+            quota,
+            std::env::current_exe().unwrap(),
+            "http://127.0.0.1:0".into(),
+            "test-token".into(),
+        );
+        let mut rx = engine.events_tx.subscribe();
+
+        let main = engine
+            .store
+            .create_session(mh_store::CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "Main session".into(),
+                isolation_mode: IsolationMode::SharedCwd,
+                integration_branch: None,
+                integration_wt_path: None,
+                base_branch: None,
+                base_commit_sha: None,
+                orchestrator_member: Some("codex".into()),
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: mh_core::PermissionPolicy::ApproveForMe,
+            })
+            .unwrap();
+        let member = engine
+            .store
+            .upsert_member(mh_store::UpsertMemberParams {
+                session_id: main.id.clone(),
+                handle: "codex".into(),
+                adapter_id: "codex".into(),
+                display_name: "Codex".into(),
+                role: MemberRole::Orchestrator,
+                persona_prompt: String::new(),
+                worktree_branch: None,
+                worktree_path: None,
+                access: Default::default(),
+            })
+            .unwrap();
+
+        let default_side = engine
+            .store
+            .create_side_chat(&main, &member, "Side chat with @codex")
+            .unwrap();
+        engine
+            .trigger_auto_session_title(
+                &default_side.id,
+                "missing-member",
+                "Investigate mobile composer button proportions",
+            )
+            .await;
+
+        let updated = engine.store.get_session(&default_side.id).unwrap();
+        assert_eq!(
+            updated.title,
+            "Investigate mobile composer button proportions"
+        );
+        let event = rx.try_recv().expect("expected SessionUpdated broadcast");
+        assert!(matches!(
+            event,
+            WsEvent::SessionUpdated { session }
+                if session.id == default_side.id
+                    && session.title == "Investigate mobile composer button proportions"
+        ));
+
+        let custom_side = engine
+            .store
+            .create_side_chat(&main, &member, "Custom side title")
+            .unwrap();
+        engine
+            .trigger_auto_session_title(
+                &custom_side.id,
+                "missing-member",
+                "Something completely different",
+            )
+            .await;
+        assert_eq!(
+            engine.store.get_session(&custom_side.id).unwrap().title,
+            "Custom side title"
+        );
     }
 }

@@ -60,6 +60,9 @@ struct Chat {
     requests: Vec<Request>,
     active: bool,
     failed_check: bool,
+    /// The key `POST /api/inbox/{session}/dismiss` accepts for this follow-up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_up: Option<String>,
     recovery: Option<MessageTarget>,
     turn_recovery: Option<MessageTarget>,
     result_at: Option<i64>,
@@ -290,18 +293,21 @@ impl InboxCatalog {
                 .turn_recoveries
                 .remove(&session.id)
                 .map(|(id, seq)| MessageTarget { id, seq });
-            let failed_check = session
+            let mut check_key = session
                 .last_check_status
                 .as_ref()
                 .filter(|check| check.status == mh_core::GitCheckOutcome::Failed)
-                .map(|check| {
-                    store.inbox_follow_up_dismissed(
-                        &session.id,
-                        &format!("check:{}", check.commit_sha),
-                    )
-                })
-                .transpose()?
-                .is_some_and(|dismissed| !dismissed);
+                .map(|check| format!("check:{}", check.commit_sha));
+            if let Some(key) = &check_key
+                && store.inbox_follow_up_dismissed(&session.id, key)?
+            {
+                check_key = None;
+            }
+            let failed_check = check_key.is_some();
+            let follow_up = recovery
+                .as_ref()
+                .map(|target| target.id.clone())
+                .or(check_key);
             if project.is_some_and(|project| !project.in_recents)
                 && requests.is_empty()
                 && recovery.is_none()
@@ -329,6 +335,7 @@ impl InboxCatalog {
                 requests,
                 active,
                 failed_check,
+                follow_up,
                 recovery,
                 turn_recovery,
                 result_at,
@@ -560,6 +567,7 @@ async fn review_chat(
             requests: Vec::new(),
             active: false,
             failed_check: false,
+            follow_up: None,
             recovery: None,
             turn_recovery: None,
             result_at: None,

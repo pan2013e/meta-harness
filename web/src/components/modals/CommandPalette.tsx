@@ -1,3 +1,4 @@
+import { groupTabs } from "../../store/tabGroups";
 import { Button } from "../common/Button";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
@@ -41,8 +42,9 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
   const [selected, setSelected] = useState(0);
   const [allSessions, setAllSessions] = useState<Session[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
-  const { projects, tabs, sessions } = useAppStore(useShallow((state) => ({
-    projects: state.projects, tabs: state.workspaceTabs, sessions: state.sessions,
+  const tabs = useAppStore(useShallow(groupTabs));
+  const { projects, sessions } = useAppStore(useShallow((state) => ({
+    projects: state.projects, sessions: state.sessions,
   })));
   const { results, failed } = useMessageSearch(query);
 
@@ -63,7 +65,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
       { id: "new", label: "New chat", run: state.startSessionDraft },
       { id: "import", label: "Import native harness session…", run: () => state.setImportModalOpen(true) },
       { id: "open", label: "Open project", run: state.openProjectWithNativeOrModal },
-      { id: "memory", label: "Project memory", run: () => state.setMemoryModalOpen(true) },
+      { id: "memory", label: "Project memory", run: () => state.openMemorySettings() },
       ...(onOpenShortcuts ? [{ id: "shortcuts", label: "Keyboard shortcuts", kbd: "?", run: onOpenShortcuts }] : []),
       ...(["harnesses", "appearance", "about"] as const).map((section) => ({
         id: `settings:${section}`, label: `Settings · ${section}`,

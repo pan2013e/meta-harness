@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
+  testIgnore: "**/ios-safe-area.spec.ts",
   forbidOnly: !!process.env.CI,
   fullyParallel: true,
   workers: 2,
@@ -16,6 +17,6 @@ export default defineConfig({
     { name: "desktop-firefox", use: devices["Desktop Firefox"] },
     { name: "desktop-webkit", use: devices["Desktop Safari"] },
     { name: "android-chromium", use: devices["Pixel 7"] },
-    { name: "ios-webkit", use: devices["iPhone 15"] },
+    { name: "ios-webkit", testIgnore: [], use: devices["iPhone 15"] },
   ],
 });

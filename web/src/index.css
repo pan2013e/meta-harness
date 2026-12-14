@@ -233,7 +233,10 @@ samp,
 
 @layer components {
   .workspace-header {
-    @apply flex h-11 shrink-0 items-center border-b border-line bg-panel;
+    @apply flex shrink-0 items-center border-b border-line bg-panel;
+    --workspace-header-height: 2.75rem;
+    height: calc(var(--workspace-header-height) + var(--workspace-header-inset, 0px));
+    padding-block-start: var(--workspace-header-inset, 0px);
   }
 
   .number-stepper-input { appearance: textfield; }
@@ -404,11 +407,6 @@ details[open] > summary .details-chevron {
 }
 
 @media (pointer: coarse) {
-  .app-frame {
-    background: var(--mh-panel);
-    padding: var(--mh-safe-area-top) env(safe-area-inset-right)
-      env(safe-area-inset-bottom) env(safe-area-inset-left);
-  }
   :where(button, select, summary, [role="button"]) { touch-action: manipulation; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 36px; }
   .workspace-header > div > button, .workspace-header > div > div > button { min-width: 36px; justify-content: center; }
@@ -425,7 +423,7 @@ details[open] > summary .details-chevron {
 }
 
 @media (max-width: 639px) {
-  .workspace-header { height: 46px; }
+  .workspace-header { --workspace-header-height: 46px; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 32px; justify-content: center; }
   .workspace-header > button, .workspace-header > div > button { min-width: 34px; }
   .workspace-header [data-header-menu] button { min-height: 36px; justify-content: space-between; }
@@ -480,7 +478,7 @@ details[open] > summary .details-chevron {
   .composer-permission, .composer-meter button, .composer-send-actions > button {
     width: 44px; height: 44px;
   }
-  .workspace-header { height: 54px; }
+  .workspace-header { --workspace-header-height: 54px; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 44px; min-width: 44px; }
   .workspace-header > div > button, .workspace-header > div > div > button,
   .workspace-header [data-header-menu] button { min-height: 44px; min-width: 44px; }
@@ -516,6 +514,9 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-beha
 html { touch-action: pan-x pan-y; }
 html {
   --mh-safe-area-top: env(safe-area-inset-top, 0px);
+  --mh-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --mh-safe-area-left: env(safe-area-inset-left, 0px);
+  --mh-safe-area-right: env(safe-area-inset-right, 0px);
   background: var(--mh-panel);
 }
 body { margin: 0; }
@@ -524,6 +525,43 @@ body { margin: 0; }
   inset: var(--workspace-top, 0px) 0 auto;
   height: var(--workspace-height, 100dvh);
 }
+.workspace-status {
+  padding-top: var(--mh-safe-area-top);
+  padding-inline: var(--mh-safe-area-left) var(--mh-safe-area-right);
+}
+.workspace-surface {
+  --workspace-header-inset: var(--mh-safe-area-top);
+  --workspace-content-left: var(--mh-safe-area-left);
+}
+.workspace-status ~ .workspace-surface { --workspace-header-inset: 0px; }
+.workspace-sidebar + #workspace-main { --workspace-content-left: 0px; }
+.workspace-main-header {
+  padding-left: calc(var(--workspace-content-left) + .5rem);
+  padding-right: calc(var(--mh-safe-area-right) + .5rem);
+}
+.workspace-body {
+  padding: 0 var(--mh-safe-area-right) var(--mh-safe-area-bottom) var(--workspace-content-left);
+}
+.workspace-sidebar {
+  padding-bottom: var(--mh-safe-area-bottom);
+  padding-left: var(--mh-safe-area-left);
+}
+.workspace-drawer { padding-top: var(--mh-safe-area-top); }
+
+/* Home Screen WebKit can extend the color of a sticky, opaque header into native chrome. */
+:root[data-platform="ios"] :is(.workspace-main-header, .workspace-status) {
+  position: sticky;
+  top: 0;
+}
+:root[data-platform="ios"] .workspace-connection-status {
+  background-color: var(--mh-panel);
+}
+:root[data-platform="ios"] .workspace-scrim {
+  position: fixed;
+  inset: var(--workspace-top, 0px) 0 auto;
+  height: var(--workspace-height, 100dvh);
+}
+
 /* Keep the iOS hit-test surface in the document layer across rotations. */
 @supports (-webkit-touch-callout: none) {
   .app-frame { position: absolute; }
@@ -538,9 +576,9 @@ body { margin: 0; }
   --dialog-viewport-height: min(100dvh, var(--workspace-height, 100dvh));
   --dialog-viewport-top: var(--workspace-top, 0px);
   --dialog-top: calc(var(--dialog-chrome-height, 0px) + var(--mh-safe-area-top) + 1rem);
-  --dialog-bottom: calc(env(safe-area-inset-bottom) + 1rem);
-  --dialog-left: max(1rem, env(safe-area-inset-left));
-  --dialog-right: max(1rem, env(safe-area-inset-right));
+  --dialog-bottom: calc(var(--mh-safe-area-bottom) + 1rem);
+  --dialog-left: max(1rem, var(--mh-safe-area-left));
+  --dialog-right: max(1rem, var(--mh-safe-area-right));
   position: fixed;
   inset: calc(var(--dialog-viewport-top) + var(--dialog-top)) var(--dialog-right)
     calc(max(0px, 100% - var(--dialog-viewport-top) - var(--dialog-viewport-height)) + var(--dialog-bottom)) var(--dialog-left);
@@ -583,15 +621,21 @@ body { margin: 0; }
     max-height: none;
     border: 0;
     border-radius: 0;
-    padding: var(--mh-safe-area-top) env(safe-area-inset-right)
-      env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: var(--mh-safe-area-top) var(--mh-safe-area-right)
+      var(--mh-safe-area-bottom) var(--mh-safe-area-left);
+  }
+  .mh-modal.settings-dialog[data-presentation="mobile-full-height"]:modal {
+    padding-bottom: 0;
+  }
+  .settings-body {
+    padding-bottom: var(--mh-safe-area-bottom);
   }
   :root[data-platform="ios"] .mh-modal[data-presentation="ios-sheet"]:modal,
   .mh-modal:is([data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
     --dialog-radius: var(--corner-sheet);
     --dialog-left: 0px;
     --dialog-right: 0px;
-    --dialog-bottom: env(safe-area-inset-bottom);
+    --dialog-bottom: var(--mh-safe-area-bottom);
     max-width: none;
     margin-block-end: 0;
     border-end-start-radius: 0;
@@ -599,7 +643,7 @@ body { margin: 0; }
   }
   :root[data-platform="ios"] .mh-modal:is([data-presentation="ios-sheet"], [data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
     --dialog-bottom: 0px;
-    padding-block-end: env(safe-area-inset-bottom);
+    padding-block-end: var(--mh-safe-area-bottom);
     border-inline-width: 0;
     border-block-end-width: 0;
   }
@@ -612,7 +656,7 @@ body { margin: 0; }
 @media (max-width: 639px) {
   .notifications {
     top: calc(var(--workspace-top, 0px) + var(--mh-safe-area-top) + 50px);
-    bottom: auto; inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+    bottom: auto; inset-inline: max(10px, var(--mh-safe-area-left)) max(10px, var(--mh-safe-area-right));
     width: auto; max-height: min(45dvh, 18rem); overflow: auto; overscroll-behavior: contain;
   }
 

@@ -214,7 +214,7 @@ export function WorkspaceTabs({ children, navigation }: {
       <VersionHistory key={`${versionTarget.sessionId}:${versionTarget.revision ?? ""}`}
         target={versionTarget} onClose={() => setVersionTarget(undefined)} />
     </Suspense>}
-    <header role="banner" className="workspace-header relative z-40 gap-1.5 px-2">
+    <header role="banner" className="workspace-header workspace-main-header relative z-40 gap-1.5">
       <h1 className="sr-only">Meta-Harness</h1>
       {(collapsed || navigation) && (
         <Button variant="plain" type="button" className={`relative ${actionClass}`} aria-label="Toggle sidebar" aria-expanded={!collapsed}
@@ -522,7 +522,7 @@ export function WorkspaceTabs({ children, navigation }: {
         </div>}
       </div>
     </header>
-    <div ref={splitContainerRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div ref={splitContainerRef} className="workspace-body flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <div hidden={!chatVisible} className={chatVisible ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>{children}</div>
       {showSplit && (
         <>

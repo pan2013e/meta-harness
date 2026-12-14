@@ -277,7 +277,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       event.preventDefault();
       filterInput.current.focus();
       filterInput.current.select();
-    }} className={`workspace-sidebar flex h-full w-[264px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
+    }} className={`workspace-sidebar flex h-full w-[264px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "workspace-drawer absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
       <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">

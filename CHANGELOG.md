@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Extend the iPhone sidebar drawer and its backdrop across both safe areas. Let the workspace header, chat background, and Settings paint their own edges so the inset bands match the surrounding surfaces.
+
 ## 2.19.0
 
 ### Removed

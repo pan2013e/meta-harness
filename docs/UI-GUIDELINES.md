@@ -238,7 +238,7 @@ Always use existing shared primitives instead of raw `<button>`, `<select>`, `<i
 | Boolean toggle | `Switch`, `Checkbox` | `web/src/components/common/FormControls.tsx` |
 | Search / filter field | `SearchInput` | `web/src/components/common/FormControls.tsx` |
 | Expandable section | `Disclosure`, `AdvancedSettings` | `FormControls.tsx`, `AdvancedSettings.tsx` |
-| Numeric value input | `NumberStepper` **(to add)** or styled `<input type="range">` | *(to add in `FormControls.tsx`)* |
+| Numeric value input | `NumberStepper` or styled `<input type="range">` | `web/src/components/common/NumberStepper.tsx` |
 | Settings row | `SettingRow` | `web/src/components/common/SettingRow.tsx` |
 | Modal / sheet | `ModalDialog` | `web/src/components/modals/ModalDialog.tsx` |
 | Confirmation modal | `confirm()` / `ConfirmDialog` | `confirm.ts`, `ConfirmDialog.tsx` |
@@ -263,7 +263,7 @@ Always use existing shared primitives instead of raw `<button>`, `<select>`, `<i
 ### Numeric inputs vs `Select`
 
 - **Concrete numbers** (agent hop limits, editor font size, timeouts, cache limits):
-  - **Do:** Use the shared `NumberStepper` **(to add)** (`−` `IconButton` + numeric `<input inputMode="numeric">` + `+` `IconButton`, enforcing `min`/`max`, paired with a `"Use app default (N)"` `Switch` or reset action where inheritance applies, and an `"Unlimited"` `Switch` where supported), or a range slider showing the live value beside the label (`Agent hop limit · 12 hops`) with `min`/`max` labels in `text-xs tabular-nums text-ink-muted` beneath the track ends.
+  - **Do:** Use the shared `NumberStepper` (`web/src/components/common/NumberStepper.tsx`: `−` `IconButton` + numeric `<input inputMode="numeric">` + `+` `IconButton`, enforcing `min`/`max`, paired with an `"App default"` hint / reset button where inheritance applies, and an `"Unlimited"` `Switch` where supported), or a range slider showing the live value beside the label (`Agent hop limit · 12 hops`) with `min`/`max` labels in `text-xs tabular-nums text-ink-muted` beneath the track ends.
   - **Don't:** Use `Select` to list a range of numbers (`2, 3, 4, …, 32`), or build custom one-off `−`/`+` `<Button variant="plain">` pairs with mismatched heights.
 - **Enumerations (`Select`):** Use `Select` only for discrete named options (approval mode, harness adapter, model). Never use a raw HTML `<select>`.
 
@@ -321,15 +321,19 @@ Follow `web/src/components/whiteboard/overviewGeometry.ts`:
 ### Safe areas and viewport tracking
 
 - `trackWorkspaceViewport()` (`web/src/components/common/workspaceViewport.ts`) maintains `--workspace-height` and `--workspace-top` for the visual viewport (soft keyboard open/close and rotation) and sets `data-platform` on `:root`.
-- Account for `env(safe-area-inset-top)`, `env(safe-area-inset-right)`, `env(safe-area-inset-bottom)`, and `env(safe-area-inset-left)` on `.app-frame`, full-height sheets, bottom sheets, toast stacks, and popovers.
+- **Every full-bleed surface paints through the safe-area insets; `.app-frame` never paints the inset bands itself.** Consume `--mh-safe-area-top`, `--mh-safe-area-right`, `--mh-safe-area-bottom`, and `--mh-safe-area-left` (defaulting to `env(safe-area-inset-*, 0px)`) directly on each edge-touching surface (workspace header, status wrapper, sidebar drawer, scrim, composer, full-height sheets, bottom sheets, toast stacks, and popovers). Never pad `.app-frame` by the safe-area insets, which traps drawers and scrims inside the padded box and exposes mismatched strips at the top and bottom edges.
 
 ### iOS Home Screen web-app status bar and top bar
 
 When installed via Safari **Add to Home Screen** (`display-mode: standalone` / `viewport-fit=cover`):
-- **Single continuous opaque surface:** The iOS status-bar safe-area strip and `.workspace-header` must form **one unbroken, opaque surface** painted with `--mh-panel` (`bg-panel`) from `y = 0` down to the header's bottom `border-line`, matching `SettingsDialog` (`presentation="mobile-full-height"`).
-- **No seam, no blur, full contrast:** There must be no darker status-bar band, no visible seam above the header, no translucency or blur over the status strip or header, and full-contrast header icons and text across all four themes (including Paper Daylight `#ffffff`).
-- **Status-bar style meta per theme:** Set `<meta name="apple-mobile-web-app-status-bar-style">` to `"black-translucent"` for dark themes (`obsidian`, `tokyo-night`, `catppuccin`) and `"default"` for Paper Daylight (`daylight`, and `system` when light), because `black-translucent` always draws white status-bar text (invisible on Daylight's `#ffffff` panel). Set it in the `<head>` startup script and update it in `applyThemeToDom`.
-- **Overlays match the top surface:** The mobile sidebar drawer, its backdrop, and full-height sheets must preserve an opaque safe-area top so dimmed backdrops or scrolled chat rows never bleed into the status bar.
+- **Omit `apple-mobile-web-app-status-bar-style` for every theme:** Do **not** emit `<meta name="apple-mobile-web-app-status-bar-style">` in `web/index.html` or set it in `applyThemeToDom` (keep `viewport-fit=cover` and `meta[name="theme-color"]`). The legacy status-bar tag keeps iOS's Home Screen frosted blur active (`web/e2e/ios-safe-area.spec.ts` asserts the tag is absent).
+- **Eligible opaque top surface for WebKit color sampling:** iOS removes the status-bar blur and extends the header color when an opaque, full-width (`≥90%` viewport width) `position: sticky` or `fixed` surface sits at `top: 0`, covers the top-center hit point `(width / 2, 4)`, has an opaque `background-color` (`alpha = 255`, `--mh-panel`), and has **no `backdrop-filter`** on itself or any ancestor.
+- **Resting workspace and cold-launch banners:**
+  - `.workspace-main-header` sits `position: sticky; top: 0` on iOS and paints opaque `bg-panel` up through `--mh-safe-area-top`.
+  - When startup or offline banners are visible, the `.workspace-status` wrapper sits sticky at `top: 0`, carries the `--mh-safe-area-top` padding, and paints opaque `bg-panel` (and the iOS connection banner row uses `bg-panel`), so neither a `0px` nor a `59px` inset exposes translucent `bg-warn-soft` at `(center, 4)`.
+- **Drawer, scrim, Settings, and bottom surfaces:**
+  - The mobile sidebar drawer (`.workspace-drawer`, opaque `bg-panel`, padding its own top/bottom/left insets) and its backdrop scrim (`position: fixed` on iOS, exact viewport dimensions, translucent, and empty with no children or text so WebKit qualifies it as a dimming layer) sit outside `.workspace-surface` and extend edge-to-edge through both top and bottom insets.
+  - `SettingsDialog` (`presentation="mobile-full-height"`), mobile bottom sheets, and the composer consume `--mh-safe-area-*` directly with opaque surfaces, leaving no mismatched band behind the status bar or under the home indicator (`34px`).
 
 ### Touch targets, gestures, and motion
 
@@ -389,12 +393,12 @@ Verify every touched surface in all applicable states:
 
 - [ ] No raw `<button>`, `<select>`, `<input type="checkbox">`, or HTML `title=` where a shared primitive exists.
 - [ ] No duplicate page titles (especially mobile Settings sheet top bar + detail body).
-- [ ] No `Select` containing concrete numbers (use `NumberStepper` **(to add)** or range slider).
+- [ ] No `Select` containing concrete numbers (use `NumberStepper` or range slider).
 - [ ] No row label larger than or equal in visual prominence to its card heading.
 - [ ] No horizontal text clipping or character-by-character wrapping of emails/names.
 - [ ] No fixed `max-height` cap on a sheet's main list when the list should fill available height.
 - [ ] No touch targets under `44×44px` on coarse pointers, and no two identical icons / overflow menus side by side.
-- [ ] No iOS status-bar seam, translucency, or blur over the workspace top bar.
+- [ ] No `.app-frame` safe-area padding, no `<meta name="apple-mobile-web-app-status-bar-style">`, and no iOS status-bar/home-indicator seam, translucency, or `backdrop-filter` blur over the top bar.
 - [ ] No arbitrary px font sizes, hardcoded hex/white colors, Title Case labels, or `...` ASCII ellipses.
 
 ### D. Verification and screenshot review commands
@@ -411,12 +415,12 @@ Verify every touched surface in all applicable states:
    ```
 3. **Before/after screenshot capture** using the offline fixture across all four themes (`obsidian`, `tokyo-night`, `catppuccin`, `daylight`):
    ```bash
-   node scripts/capture-ui-screenshots.mjs --build --theme all --browser webkit --safe-area-top 47 --out ui-review
+   node scripts/capture-ui-screenshots.mjs --build --theme all --browser webkit --safe-area-top 59 --safe-area-bottom 34 --out ui-review
    ```
    - `390×844` mobile captures are on by default; **never pass `--no-mobile`** for UI changes.
-   - `--safe-area-top <px>` (`0–100` px, e.g. `47` for iPhone standalone mode) simulates the top safe-area inset on `390×844` captures so status-bar/header crops are reproducible.
+   - `--safe-area-top <px>` (`0–100` px, default `59` when simulating iPhone 15) and `--safe-area-bottom <px>` (`0–100` px, default `34` when simulating) inject `--mh-safe-area-top` / `--mh-safe-area-bottom` on `390×844` captures.
    - Capture every touched screen (plus long-text and empty states) at **`1280×800` desktop** and **`390×844` WebKit iPhone** (`--browser webkit` or Playwright `ios-webkit` project).
-   - For header/top-bar or sheet changes, add `--header-comparison` (with `--safe-area-top 47`) to capture the **top 120px** of the iPhone workspace and Settings sheet side by side in all four themes and verify one continuous opaque `--mh-panel` surface with zero seam or blur.
+   - For header, drawer, sheet, or safe-area changes, pass `--header-comparison` (with `--safe-area-top 59 --safe-area-bottom 34`) to capture resting workspace, drawer-open, Settings, and a mobile sheet in all four themes, and run the safe-area pixel/computed-style E2E (`npm --prefix web run test:e2e -- --project ios-webkit web/e2e/ios-safe-area.spec.ts`). Verify continuous top/bottom inset pixels at `x = 40` (drawer) and `x = 360` (scrim), opaque non-blurred top surfaces (`alpha = 255`, `backdropFilter = "none"`), the offline connection banner at both `0px` and `59px` top inset, and absence of `apple-mobile-web-app-status-bar-style`. Note that native Home Screen compositing still requires a physical iPhone check after deleting and re-adding the Home Screen icon.
 4. **Compare against the previous gallery:** Open the captured PNGs and compare side by side against the previous reviewed gallery under `docs/media/screenshots/` (or the prior release tag in Git history). Every handoff maps each user comment to before/after crops of the affected screens. Do not mark a checklist item complete without visually inspecting the rendered images.
 5. **Release gallery validation** (before tagging a release):
    ```bash
@@ -431,7 +435,7 @@ Every rule in this document responds to a regression verified in Git history (`g
 
 | Introduced in | Regression / Incident | Root cause | Guardrail in this doc |
 | --- | --- | --- | --- |
-| `a312668` | iOS Home Screen status-bar seam and top-bar blur/haze | `apple-mobile-web-app-status-bar-style="black"` kept the Home Screen status bar outside the document, so `.app-frame::before` could not paint it, and the Settings sheet applied a different tint. Fixed in 2.19.0: `black-translucent` for dark themes and `default` for Daylight, with the app frame painting `--mh-panel` under the inset. | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
+| `a312668` | iOS Home Screen status-bar seam, home-indicator gap, and top-bar blur/haze | Two causes: (1) `.app-frame` padded the safe areas itself (`index.css`), trapping the sidebar drawer and scrim inside the padded box so mismatched bands appeared behind the status bar and under the home indicator; (2) legacy `apple-mobile-web-app-status-bar-style` kept iOS's Home Screen frosted blur active while no full-width opaque sticky top surface covered `(center, 4)`. Fixed in 2.19.1: removed `apple-mobile-web-app-status-bar-style` for all themes; moved `--mh-safe-area-*` padding onto full-bleed surfaces (`.workspace-main-header`, `.workspace-status`, `.workspace-drawer`, fixed empty scrim, Settings, and sheets) with opaque `bg-panel` top surfaces at `top: 0`. | [§7 Mobile and iOS](#7-mobile-and-ios-web-app-rules) |
 | `a312668` | Half-empty `Packages > Container tools` sheet | `.package-list { max-height: min(43dvh, 24rem); }` artificially capped the list instead of flexing to fill the sheet | [§6 Lists and scroll areas](#6-lists-scroll-areas-and-sketchboard-scaling) |
 | `4fa01d2` | Double `"Skills"` and `"Personas"` titles on mobile | `SettingsDialog` added a `sm:hidden` section title (`settingsSectionLabel(section)`) in the mobile top bar while `SkillsSettings` and `GlobalPersonas` kept rendering unconditional `<h2>` headers | [§2 Single page title rule](#single-page-title-rule) |
 | `a5a0424`, `4fa01d2`, `80da528` | Mixed text sizes in `Code editor` and `Mobile push` | `Code editor` (`a5a0424`) and `MobileJobPushSettings` (`4fa01d2`) used raw `<label>` rows; `80da528` added `.settings-detail .setting-label { font-size: var(--text-base); }`, inflating `SettingRow` labels on mobile to match card headings while sibling raw labels stayed smaller | [§1 Type scale](#type-scale-and-fonts), [§3 Settings page anatomy](#3-settings-page-anatomy) |

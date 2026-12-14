@@ -34,7 +34,7 @@ import { cleanWorktreePath, groupTrajectoryEvents } from "./components/drawer/tr
 import { TrajectoryRow } from "./components/drawer/TrajectoryRow";
 import { terminalDirectory } from "./components/chat/terminalPaths";
 import { api, WsHubClient } from "./api/client";
-import { applyThemeToDom, useAppStore } from "./store/useAppStore";
+import { useAppStore } from "./store/useAppStore";
 import { notifyInApp, useInAppNotifications } from "./inAppNotifications";
 import type { ChatMessage, HarnessOperation, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
 
@@ -3933,28 +3933,4 @@ it("lets users choose which dark theme Follow system resolves to", () => {
   window.localStorage.removeItem("mh_system_dark_theme");
   useAppStore.setState({ theme: "obsidian", systemDarkTheme: "obsidian" });
   document.documentElement.setAttribute("data-theme", "obsidian");
-});
-
-
-it("selects the iOS Home Screen status bar style from the resolved theme", () => {
-  const status = document.createElement("meta");
-  status.name = "apple-mobile-web-app-status-bar-style";
-  document.head.append(status);
-  const system = Object.assign(new EventTarget(), { matches: false });
-  vi.stubGlobal("matchMedia", () => system);
-  try {
-    applyThemeToDom("daylight");
-    expect(status.content).toBe("default");
-    applyThemeToDom("obsidian");
-    expect(status.content).toBe("black-translucent");
-    applyThemeToDom("system", "tokyo-night");
-    expect(status.content).toBe("default");
-    system.matches = true;
-    applyThemeToDom("system", "tokyo-night");
-    expect(status.content).toBe("black-translucent");
-  } finally {
-    status.remove();
-    applyThemeToDom("obsidian");
-    window.localStorage.removeItem("mh_theme");
-  }
 });

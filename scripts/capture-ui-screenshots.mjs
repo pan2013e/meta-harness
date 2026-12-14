@@ -22,8 +22,9 @@ Options:
   --browser <name>  auto | chromium | firefox | webkit (default: auto)
   --build           Run web build and build mh-test-fixture before capturing
   --no-mobile       Skip mobile (390x844) captures
-  --safe-area-top <px>  Simulate the top safe-area inset in mobile captures
-  --header-comparison  Capture the top 120px of the iPhone workspace and Settings side by side
+  --safe-area-top <px>     Simulated top inset for mobile captures (default 59 when simulating)
+  --safe-area-bottom <px>  Simulated bottom inset for mobile captures (default 34 when simulating)
+  --header-comparison     Capture the iPhone workspace, drawer, Settings and a sheet with simulated insets
   --headed          Launch the browser on an available display
   --help            Show this help message`);
 }
@@ -50,6 +51,9 @@ function parseArgs(argv) {
     } else if (flag === "--safe-area-top" && /^\d+$/.test(argv[i + 1] ?? "")) {
       args.safeAreaTop = Number(argv[++i]);
       if (args.safeAreaTop > 100) throw new Error("Top safe-area inset must be 0–100px");
+    } else if (flag === "--safe-area-bottom" && /^\d+$/.test(argv[i + 1] ?? "")) {
+      args.safeAreaBottom = Number(argv[++i]);
+      if (args.safeAreaBottom > 100) throw new Error("Bottom safe-area inset must be 0–100px");
     } else if (flag === "--headed") {
       args.headed = true;
     } else if (flag === "--header-comparison") {
@@ -886,7 +890,11 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
   }
 }
 
-async function captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, safeAreaTop) {
+function simulateSafeAreas(page, { safeAreaTop = 59, safeAreaBottom = 34 }) {
+  return page.addStyleTag({ content: `:root { --mh-safe-area-top: ${safeAreaTop}px; --mh-safe-area-bottom: ${safeAreaBottom}px; }` });
+}
+
+async function captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, args) {
   const viewport = { width: 390, height: 844 };
   const context = await browser.newContext({ ...devices["iPhone 15"], viewport, deviceScaleFactor: 1 });
   const clip = { x: 0, y: 0, width: viewport.width, height: 120 };
@@ -895,21 +903,36 @@ async function captureHeaderComparison(browser, baseUrl, workspace, theme, take,
     await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
     const page = await context.newPage();
     await page.goto(baseUrl);
-    await page.addStyleTag({ content: `:root { --mh-safe-area-top: ${safeAreaTop ?? 59}px; }` });
+    await simulateSafeAreas(page, args);
     const sidebarToggle = page.getByRole("button", { name: "Toggle sidebar" });
     await sidebarToggle.click();
     const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
     await selectSidebarProject(sidebar, workspace.project.name);
     await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
     await page.getByRole("textbox", { name: "Message group chat" }).waitFor();
+    await take(page, "safe-area-workspace.png", "Workspace safe areas", "iPhone safe areas", "390×844", "Workspace toolbar and composer with simulated insets.");
     const workspaceTop = await take(page, "workspace-top.png", "Workspace top", "iPhone header", "390×120", "Workspace and simulated top inset.", clip);
     await sidebarToggle.click();
+    await take(page, "safe-area-drawer.png", "Drawer safe areas", "iPhone safe areas", "390×844", "Sidebar and scrim paint through both insets.");
     await take(page, "sidebar-top.png", "Sidebar top", "iPhone header", "390×120", "Sidebar drawer and top inset.", clip);
     await page.getByRole("button", { name: "Close sidebar" }).click();
     await page.getByRole("button", { name: "Workspace actions", exact: true }).click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("dialog", { name: "Settings", exact: true }).waitFor();
+    await take(page, "safe-area-settings.png", "Settings safe areas", "iPhone safe areas", "390×844", "Full-height Settings owns its top and bottom edges.");
     const settingsTop = await take(page, "settings-top.png", "Settings top", "iPhone header", "390×120", "Settings sheet and simulated top inset.", clip);
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await page.getByRole("button", { name: "Workspace actions", exact: true }).click();
+    await page.getByRole("button", { name: "Memory", exact: true }).click();
+    await page.getByRole("dialog", { name: "Project memory" }).waitFor();
+    await take(page, "safe-area-sheet.png", "Bottom sheet safe areas", "iPhone safe areas", "390×844", "Project Memory reaches the home-indicator area and the backdrop covers the workspace.");
+    const offline = await context.newPage();
+    await offline.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
+    await offline.goto(baseUrl);
+    await simulateSafeAreas(offline, args);
+    await offline.getByRole("status", { name: "Live connection" }).getByText("Live updates disconnected.").waitFor();
+    await take(offline, "safe-area-connection-status.png", "Live connection status", "iPhone safe areas", "390×844", "An opaque panel separates the status bar from the connection message.");
+    await offline.close();
     comparison = await browser.newPage({ viewport: { width: 780, height: 120 }, deviceScaleFactor: 1 });
     await comparison.setContent(`<body style="margin:0; display:flex"><img alt="Workspace" src="data:image/png;base64,${workspaceTop.toString("base64")}"><img alt="Settings" src="data:image/png;base64,${settingsTop.toString("base64")}"></body>`);
     await take(comparison, "header-comparison.png", "Workspace and Settings", "iPhone header", "780×120", "Workspace on the left and Settings on the right.");
@@ -932,8 +955,8 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   const shots = [];
   const simulatedPages = new WeakSet();
   const take = async (page, filename, title, category, viewport, description, clip) => {
-    if (!args.headerComparison && args.safeAreaTop !== undefined && page.viewportSize()?.width < 640 && !simulatedPages.has(page)) {
-      await page.addStyleTag({ content: `:root { --mh-safe-area-top: ${args.safeAreaTop}px; }` });
+    if (!args.headerComparison && (args.safeAreaTop !== undefined || args.safeAreaBottom !== undefined) && page.viewportSize()?.width < 640 && !simulatedPages.has(page)) {
+      await simulateSafeAreas(page, args);
       simulatedPages.add(page);
     }
     const target = join(themeDir, filename);
@@ -942,7 +965,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     return image;
   };
   if (args.headerComparison) {
-    await captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, args.safeAreaTop);
+    await captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, args);
     return shots;
   }
   if (process.env.MH_SCREENSHOT_RELEASE_WORKFLOWS) {

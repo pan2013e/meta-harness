@@ -73,7 +73,7 @@ export function SettingsNavigation({ navRef, remote, section, mobileDetail, onSe
       ref={navRef}
       aria-label="Settings sections"
       className={`${mobileDetail ? "hidden sm:flex" : "flex"} w-full flex-col gap-2 overflow-y-auto
-        border-line bg-inset/45 p-3 sm:w-52 sm:shrink-0 sm:gap-1 sm:border-r sm:p-2`}
+        border-line p-3 sm:w-52 sm:shrink-0 sm:gap-1 sm:border-r sm:bg-inset/45 sm:p-2`}
     >
       {visibleGroups.map((group, groupIndex) => (
         <div key={group.label} className={`shrink-0 ${groupIndex > 0 ? "mt-2" : ""}`}>

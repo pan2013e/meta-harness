@@ -389,7 +389,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="settings-dialog h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-panel px-5 sm:gap-4 sm:px-6 sm:py-3">
@@ -411,11 +411,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
         </div>
 
         {/* 2-Column Body */}
-        <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
+        <div className={`settings-body flex flex-1 min-h-0 flex-col sm:flex-row ${mobileDetail ? "max-sm:bg-app/55" : "max-sm:bg-inset/45"}`}>
           <SettingsNavigation navRef={sectionNav} remote={remote} section={section} mobileDetail={mobileDetail}
             onSelect={(id) => { setShowLicenses(false); setSection(id); setMobileDetail(true); }} />
 
-          <div ref={page} className={`settings-detail ${mobileDetail ? "flex" : "hidden sm:flex"} flex-1 min-w-0 min-h-0 flex-col ${section === "packages" ? "overflow-hidden" : "overflow-y-auto"} bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
+          <div ref={page} className={`settings-detail ${mobileDetail ? "flex" : "hidden sm:flex"} flex-1 min-w-0 min-h-0 flex-col ${section === "packages" ? "overflow-hidden" : "overflow-y-auto"} px-4 py-4 sm:bg-app/55 sm:px-6 sm:py-5`}>
             {section === "skills" ?
               <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 shrink-0 border-b border-line pb-3 ${
                 section === "session" && activeSession ? "" : "hidden sm:block"

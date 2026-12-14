@@ -282,22 +282,30 @@ function AppContent() {
     );
   }
 
-  if (authRequired && !authenticated) return <Suspense fallback={null}><SignIn remote={remoteAccess} onConnected={init} /></Suspense>;
+  if (authRequired && !authenticated) {
+    return <div className="flex min-h-0 flex-1 flex-col pt-[var(--mh-safe-area-top)] pr-[var(--mh-safe-area-right)] pb-[var(--mh-safe-area-bottom)] pl-[var(--mh-safe-area-left)]">
+      <Suspense fallback={null}><SignIn remote={remoteAccess} onConnected={init} /></Suspense>
+    </div>;
+  }
 
+  const showConnectionStatus = wsStatus === "disconnected" || (wsStatus === "connecting" && !startupTasks.length);
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {startupTasks.length > 0 && (
-        <div role="status" aria-label="Workspace startup" className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
-          <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />
-          <span>{startupTasks.map((task) => STARTUP_LABELS[task]).join(" · ")}</span>
+    <div className="relative isolate flex min-h-0 flex-1 flex-col overflow-hidden">
+      {(startupTasks.length > 0 || showConnectionStatus) && (
+        <div className="workspace-status shrink-0 bg-panel" inert={drawerVisible}>
+          {startupTasks.length > 0 && (
+            <div role="status" aria-label="Workspace startup" className="flex items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
+              <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />
+              <span>{startupTasks.map((task) => STARTUP_LABELS[task]).join(" · ")}</span>
+            </div>
+          )}
+          {showConnectionStatus && <div role="status" aria-label="Live connection" className="workspace-connection-status flex items-center justify-center gap-2 border-b border-line bg-warn-soft px-3 py-1 text-xs text-warn">
+            <span>{wsStatus === "connecting" ? "Connecting to live updates…" : "Live updates disconnected."}</span>
+            {wsStatus === "disconnected" && <button type="button" className="rounded-md px-2 py-1 underline"
+              onClick={() => useAppStore.getState().wsClient?.reconnectNow()}>Reconnect now</button>}
+          </div>}
         </div>
       )}
-
-      {(wsStatus === "disconnected" || (wsStatus === "connecting" && !startupTasks.length)) && <div role="status" aria-label="Live connection" className="flex items-center justify-center gap-2 border-b border-line bg-warn-soft px-3 py-1 text-xs text-warn">
-        <span>{wsStatus === "connecting" ? "Connecting to live updates…" : "Live updates disconnected."}</span>
-        {wsStatus === "disconnected" && <button type="button" className="rounded-md px-2 py-1 underline"
-          onClick={() => useAppStore.getState().wsClient?.reconnectNow()}>Reconnect now</button>}
-      </div>}
       <a href="#workspace-main" onClick={(event) => {
         const main = document.getElementById("workspace-main");
         if (!main || main.inert) return;
@@ -306,21 +314,21 @@ function AppContent() {
       }} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-sm focus:bg-panel focus:px-3 focus:py-2">
         Skip to main content
       </a>
-      <div className="relative isolate flex min-h-0 flex-1 bg-app">
+      <div className="workspace-surface relative isolate flex min-h-0 flex-1 bg-app">
         {docked && <Sidebar onOpenInterruptedGit={setInterruptedGit} />}
-        {drawerVisible && (
-          <>
-            <button type="button" aria-label="Dismiss sidebar" tabIndex={-1}
-              className="absolute inset-0 z-30 bg-black/45" onClick={closeDrawer} />
-            <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} onOpenInterruptedGit={setInterruptedGit} />
-          </>
-        )}
         <div id="workspace-main" tabIndex={-1} className="isolate flex min-h-0 min-w-0 flex-1 flex-col" inert={drawerVisible}>
           <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerVisible, toggle: toggleNavigation }}>
             <ChatPane />
           </WorkspaceTabs>
         </div>
       </div>
+      {drawerVisible && (
+        <>
+          <button type="button" aria-label="Dismiss sidebar" tabIndex={-1}
+            className="workspace-scrim absolute inset-0 z-30 bg-black/45" onClick={closeDrawer} />
+          <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} onOpenInterruptedGit={setInterruptedGit} />
+        </>
+      )}
 
       <Inbox />
       <Suspense fallback={null}>

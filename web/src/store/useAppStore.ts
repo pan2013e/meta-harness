@@ -152,8 +152,6 @@ export function applyThemeToDom(theme: ThemeId, darkTheme: DarkThemeId = "obsidi
   const resolved = effectiveTheme(theme, darkTheme);
   document.documentElement.setAttribute("data-theme", resolved);
   document.documentElement.className = resolved === "daylight" ? "light" : "dark";
-  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
-    ?.setAttribute("content", resolved === "daylight" ? "default" : "black-translucent");
   const panel = getComputedStyle(document.documentElement).getPropertyValue("--mh-panel").trim();
   if (panel) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", panel);
   try {

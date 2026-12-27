@@ -145,7 +145,9 @@ test("opening a file never edits it, and typing keeps its byte-order mark", asyn
 
   await page.getByText("bom.txt", { exact: true }).first().click();
   await page.locator(".monaco-editor .view-lines").filter({ visible: true }).click();
-  await page.keyboard.press("ControlOrMeta+Home");
+  // Monaco binds Start of File to Command+Up on the emulated Mac keyboard.
+  const mac = await page.evaluate(() => navigator.userAgent.includes("Macintosh"));
+  await page.keyboard.press(mac ? "Meta+ArrowUp" : "Control+Home");
   await page.keyboard.insertText("new ");
   await expect.poll(() => read("bom.txt")).toBe("\uFEFFnew alpha\nbeta\n");
 });

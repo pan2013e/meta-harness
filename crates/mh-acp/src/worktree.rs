@@ -3987,6 +3987,10 @@ impl DiscardFixture {
             std::fs::write(path, content).unwrap();
         }
         init_git_repo(&root).await.unwrap();
+        // The byte assertions and concurrent editors below expect the fixture's LF endings.
+        git_value(&root, &["config", "--local", "core.autocrlf", "false"])
+            .await
+            .unwrap();
         let checkout = create_session_integration_worktree(&root, session)
             .await
             .unwrap();

@@ -9,6 +9,13 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("README.md"), "Initial content\n").unwrap();
     init_git_repo(&root).await.unwrap();
+    // Exercise checkout conversion on every OS, regardless of the host's Git defaults.
+    std::fs::create_dir_all(root.join(".git/info")).unwrap();
+    std::fs::write(
+        root.join(".git/info/attributes"),
+        "README.md text eol=crlf\n",
+    )
+    .unwrap();
     let project = engine
         .store
         .upsert_project("Workspace Git Ops", root.to_str().unwrap(), true)
@@ -152,7 +159,7 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
         .json()
         .await
         .unwrap();
-    assert_eq!(readme_after["content"], json!("Initial content\n"));
+    assert_eq!(readme_after["content"], json!("Initial content\r\n"));
 
     // 5. Revert newly added notes.md — removes file and clears the diff completely.
     let diff_between: Value = http

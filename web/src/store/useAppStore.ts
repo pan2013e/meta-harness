@@ -13,6 +13,7 @@ import type {
   DarkThemeId,
   EpisodicJob,
   GitStatus,
+  IsolationMode,
   GlobalPersona,
   NotificationPreferences,
   PreviewPortRange,
@@ -188,6 +189,7 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   startupPhase: "connecting" | "detecting";
   startupTasks: StartupTask[];
   gitStatus: GitStatus | null;
+  defaultIsolationMode: IsolationMode;
 
   theme: ThemeId;
   systemDarkTheme: DarkThemeId;
@@ -558,6 +560,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     startupPhase: "connecting",
     startupTasks: [],
     gitStatus: null,
+    defaultIsolationMode: "worktree_per_member",
 
     theme: getInitialTheme(),
     systemDarkTheme: getInitialSystemDarkTheme(),
@@ -982,6 +985,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
           authenticated: true,
           sessionActivity: Object.fromEntries((workspace?.activity_summary ?? []).map((entry) => [entry.session_id, entry])) ,
           bootstrapping: false,
+          defaultIsolationMode: workspace?.default_isolation_mode ?? "worktree_per_member",
           gitStatus: typeof workspace?.git_available === "boolean"
             ? { git_available: workspace.git_available, git_version: workspace.git_version ?? null, ...(workspace.git_inconclusive && { git_inconclusive: true }) }
             : null,

@@ -11,13 +11,15 @@ const modes = [
 export function DraftWorkspaceMode({ compact = false }: { compact?: boolean }) {
   const id = useId();
   const available = useAppStore(canChooseWorkspace);
+  const defaultMode = useAppStore(state => state.defaultIsolationMode);
+  const project = useAppStore(state => state.activeProjectId);
   const key = useAppStore(state => composerDraftKey(undefined, state.activeProjectId));
   const draft = useAppStore(state => state.composerDrafts[key]);
   const pending = useAppStore(state => state.pendingDraftSessions.get(state.activeProjectId));
   const update = useAppStore(state => state.updateComposerDraft);
   if (!available) return null;
 
-  const mode = pending?.session.isolation_mode ?? draft?.settings?.isolation_mode ?? "worktree_per_member";
+  const mode = pending?.session.isolation_mode ?? draft?.settings?.isolation_mode ?? defaultMode;
   const shared = mode === "shared_cwd";
   return <>
     <div className={compact ? "draft-mode-selector w-44 max-w-full" : "space-y-1"}>
@@ -31,7 +33,9 @@ export function DraftWorkspaceMode({ compact = false }: { compact?: boolean }) {
         }))} />
     </div>
     {shared && <p id={id + "-hint"} className="w-full text-xs text-ink-muted">
-      All agents edit the same folder directly. Changes are not isolated.
+      {project
+        ? "Agents edit your project folder directly on its current branch."
+        : "Agents edit the same Quick Session folder directly."} You can’t review or discard changes per chat.
     </p>}
   </>;
 }

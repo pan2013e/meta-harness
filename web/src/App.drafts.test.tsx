@@ -7,6 +7,7 @@ import { ChatPane } from "./components/chat/ChatPane";
 import { Composer } from "./components/chat/Composer";
 import { serializeMentionDom } from "./components/chat/MentionEditor";
 import { MessageRow } from "./components/chat/MessageRow";
+import { DraftWorkspaceMode } from "./components/common/DraftWorkspaceMode";
 import { OrchestratorPicker } from "./components/common/OrchestratorPicker";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 import { Sidebar } from "./components/sidebar/Sidebar";
@@ -306,6 +307,30 @@ it("clears a closed new-session draft while preserving it across open tabs", () 
   store.closeTab(draft);
   store.startSessionDraft();
   expect(useAppStore.getState().composerDrafts[key]).toBeUndefined();
+});
+
+it.each([null, "project"])("uses the configured workspace mode until explicitly changed (%s)", async project => {
+  useAppStore.setState({
+    activeProjectId: project, activeSession: null, probes: [codexProbe],
+    projects: [{ id: "project", name: "Local", root_path: "/project", is_git_repo: true, created_at: 0, last_opened_at: 0 }],
+    gitStatus: { git_available: true, git_version: "2.47" }, defaultIsolationMode: "shared_cwd",
+  });
+  const quick = vi.spyOn(api, "createStandaloneSession").mockRejectedValue(new Error("Offline"));
+  const local = vi.spyOn(api, "createSession").mockRejectedValue(new Error("Offline"));
+  const { unmount } = render(<DraftWorkspaceMode />);
+  const mode = screen.getByRole("combobox", { name: "Workspace mode" });
+  expect(mode.textContent).toContain("Shared folder");
+  expect(screen.getByText(/review or discard changes per chat/).textContent)
+    .toContain(project ? "current branch" : "Quick Session");
+  unmount();
+  const { sendMessage, updateComposerDraft } = useAppStore.getState();
+  const request = () => project ? local.mock.calls.at(-1)?.[1] : quick.mock.calls.at(-1)?.[0];
+  await expect(sendMessage("Hello")).rejects.toThrow("Offline");
+  expect(request()).toBeDefined();
+  expect(request()).not.toHaveProperty("isolation_mode");
+  updateComposerDraft(composerDraftKey(undefined, project), () => ({ settings: { isolation_mode: "worktree_per_member" } }));
+  await expect(sendMessage("Hello")).rejects.toThrow("Offline");
+  expect(request()).toHaveProperty("isolation_mode", "worktree_per_member");
 });
 
 it("offers a workspace choice for Git-backed local drafts only", () => {

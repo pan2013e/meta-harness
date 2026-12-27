@@ -288,6 +288,20 @@ pub(crate) async fn write_file_in_registered_checkout(
         .map_err(workspace_io)
 }
 
+/// Move within a checkout without replacing an intervening save. Call only from
+/// a Tokio blocking worker. FUSE-T may not expose exclusive rename to macOS,
+/// so have the overlay check the destination and rename under one mutation lock.
+pub(crate) fn move_new_blocking(root: &Path, from: &str, to: &str) -> io::Result<()> {
+    let Some(workspace) = workspace(root) else {
+        return mh_core::scoped_file::move_new(&root.join(from), &root.join(to));
+    };
+    let from = RelPath::try_from(from.to_owned()).map_err(workspace_io)?;
+    let to = RelPath::try_from(to.to_owned()).map_err(workspace_io)?;
+    tokio::runtime::Handle::current()
+        .block_on(workspace.rename(&from, &to, false))
+        .map_err(workspace_io)
+}
+
 fn workspace_io(error: mh_vfs::VfsError) -> io::Error {
     match error {
         mh_vfs::VfsError::Io(error) => error,
@@ -740,6 +754,19 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert_eq!(backing.readlink(&link).await.unwrap(), b"nested");
+
+        // Exercise the registered checkout without relying on a host mount driver.
+        let root = checkout.clone();
+        tokio::task::spawn_blocking(move || {
+            move_new_blocking(&root, "nested/note", "nested/held").unwrap();
+            let error = move_new_blocking(&root, "nested/held", "link").unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            move_new_blocking(&root, "nested/held", "nested/note").unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(backing.read(&resolved.1, 0, 100).await.unwrap(), b"new");
         assert_eq!(backing.readlink(&link).await.unwrap(), b"nested");
         map().lock().unwrap().remove(&checkout);
     }

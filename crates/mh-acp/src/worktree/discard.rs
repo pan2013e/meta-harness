@@ -21,7 +21,7 @@ use super::{
     PromotionIndex, VerifiedCheckout, checkout_git,
     files::valid_path,
     git_command_with_stdin,
-    review::{self, ChangedFile, git_prefix, git_prefix_bytes},
+    review::{self, ChangedFile, git_prefix},
     verify_managed_checkout,
 };
 use crate::{AcpError, virtual_worktrees};
@@ -589,7 +589,7 @@ impl Files {
                 &[],
                 &["cat-file", "blob", &file.object],
             );
-            let (bytes, _) = git_prefix_bytes(command, 64 * 1024).await?;
+            let (bytes, _) = review::git_prefix_bytes(command, 64 * 1024).await?;
             let destination = PathBuf::from(std::ffi::OsString::from_vec(bytes));
             blocking(move || {
                 if destination.is_absolute() {
@@ -657,10 +657,11 @@ impl Files {
             temporary: temporary_name(path),
             state: reviewed.clone(),
         };
-        let (from, to) = (self.root.join(path), self.root.join(&held.temporary));
+        let root = self.root.clone();
+        let temporary = held.temporary.clone();
         let name = path.to_owned();
         blocking(move || {
-            scoped_file::move_new(&from, &to).map_err(|error| {
+            virtual_worktrees::move_new_blocking(&root, &name, &temporary).map_err(|error| {
                 io::Error::new(error.kind(), format!("Could not delete {name}: {error}"))
             })
         })
@@ -678,10 +679,11 @@ impl Files {
     /// Move each prepared file to its destination, unless something is there.
     async fn install(&mut self) -> Result<(), AcpError> {
         while let Some(held) = self.prepared.last().cloned() {
-            let (from, to) = (self.root.join(&held.temporary), self.root.join(&held.path));
+            let root = self.root.clone();
+            let temporary = held.temporary.clone();
             let path = held.path.clone();
             blocking(move || {
-                scoped_file::move_new(&from, &to).map_err(|error| {
+                virtual_worktrees::move_new_blocking(&root, &temporary, &path).map_err(|error| {
                     let detail = if error.kind() == io::ErrorKind::AlreadyExists {
                         format!("{path} exists again in this workspace. Move it before discarding this change.")
                     } else {
@@ -715,7 +717,7 @@ impl Files {
                 // Take the file off its name before checking it, so an edit cannot
                 // land between the check and the deletion.
                 let temporary = temporary_name(&path);
-                match scoped_file::move_new(&root.join(&path), &root.join(&temporary)) {
+                match virtual_worktrees::move_new_blocking(&root, &path, &temporary) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     Err(error) => {
@@ -727,14 +729,14 @@ impl Files {
                 let undone = if matches!(&current, Ok(current) if *current == state) {
                     scoped_file::remove_file(&root.join(&temporary))
                 } else {
-                    scoped_file::move_new(&root.join(&temporary), &root.join(&path))
+                    virtual_worktrees::move_new_blocking(&root, &temporary, &path)
                 };
                 if let Err(error) = undone {
                     problems.push(format!("A version of {path} is kept as {temporary}: {error}."));
                 }
             }
             if let Some(Held { path, temporary, .. }) = aside {
-                match scoped_file::move_new(&root.join(&temporary), &root.join(&path)) {
+                match virtual_worktrees::move_new_blocking(&root, &temporary, &path) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                         problems.push(format!(
@@ -771,7 +773,7 @@ impl Files {
             let kept = root.join(&temporary);
             // A writer may still hold the old inode even after the rename.
             if path_state(&root, &temporary)? != state {
-                return match scoped_file::move_new(&kept, &root.join(&path)) {
+                return match virtual_worktrees::move_new_blocking(&root, &temporary, &path) {
                     Ok(()) => Ok(Some(DiscardWarning {
                         message: format!("An editor saved {path} during discard. Its edit is back at {path}."),
                         path,

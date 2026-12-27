@@ -542,7 +542,7 @@ export function createSessionSlice(
           const payload = { title: "New session", permission_policy: initial.permission_policy ?? "approve_for_me" as const,
             ...initial, ...orchestrator,
             // The mode is immutable after creation, including when the first send is retried.
-            ...(canChooseWorkspace(current) && { isolation_mode: isolation_mode ?? "worktree_per_member" as const }) };
+            ...(isolation_mode && canChooseWorkspace(current) && { isolation_mode }) };
           const { session, members } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
           pending = { session, members, defaultMaxHops: session.max_hops };
           savePendingDraft(project, pending);

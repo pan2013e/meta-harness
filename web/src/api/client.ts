@@ -171,6 +171,7 @@ export interface TrajectoryPage {
 }
 
 export interface WorkspaceBootstrap extends Partial<GitStatus> {
+  default_isolation_mode?: Session["isolation_mode"];
   activity_summary?: SessionActivity[];
   projects: Project[];
   project_id: string | null;

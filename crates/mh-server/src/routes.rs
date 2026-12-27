@@ -618,6 +618,7 @@ pub(crate) async fn workspace_bootstrap(
     Ok(
         json!({"projects": projects, "project_id": project, "sessions": sessions, "activity_summary": activity_summary,
             "chat": chat, "adapters": adapters, "probes": probes,
+            "default_isolation_mode": IsolationMode::parse(&cfg.git.isolation_mode),
             "git_available": git.git_available, "git_inconclusive": git.git_inconclusive, "git_version": git.git_version}),
     )
 }

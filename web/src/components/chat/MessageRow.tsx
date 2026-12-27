@@ -487,7 +487,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             )}
           </div>
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
-            {message.content.trim() && <div className="flex items-center gap-1">
+            {/* With a mouse on wider screens, these stay out of the way until the message is hovered or focused. */}
+            {message.content.trim() && <div className="flex items-center gap-1 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <Button variant="plain" type="button" className={messageActionClass} onClick={copyMessage}
                 aria-label={copied ? "Message copied" : "Copy your message"}>
                 {copied ? <Check size={16} className="text-pos" /> : <Copy size={16} />}

@@ -2451,6 +2451,13 @@ describe("UI primitives", () => {
       screen.getByRole("article", { name: "Your message" }).classList.contains("max-w-[48rem]")
     ).toBe(true);
 
+    // On desktop, Copy and Edit appear on hover or focus. Options and the time stay visible.
+    const actions = screen.getByRole("button", { name: "Copy your message" }).parentElement!;
+    expect(actions.className).toContain("md:pointer-fine:opacity-0");
+    expect(actions.className).toContain("md:group-hover:opacity-100");
+    expect(actions.className).toContain("md:group-focus-within:opacity-100");
+    expect(actions.contains(screen.getByRole("button", { name: "Message options" }))).toBe(false);
+
     fireEvent.click(screen.getByRole("button", { name: "Copy your message" }));
     await screen.findByRole("button", { name: "Message copied" });
     expect(copyText).toHaveBeenCalledWith("Check the workspace");

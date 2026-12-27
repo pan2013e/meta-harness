@@ -14,29 +14,29 @@ Use semantic Tailwind theme utilities (`bg-panel`, `text-ink`, `border-line`, et
 
 | Token (`@theme` utility) | CSS variable | Obsidian Studio (`obsidian`) | Tokyo Night (`tokyo-night`) | Catppuccin Mocha (`catppuccin`) | Paper Daylight (`daylight`) | Role |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bg-app` | `--mh-app` | `#090b10` | `#161722` | `#181825` | `#f4f6f9` | Page canvas, Settings detail backdrop |
-| `bg-panel` | `--mh-panel` | `#0e1219` | `#1a1b26` | `#1e1e2e` | `#ffffff` | App chrome, workspace header, sidebar, dialogs, menus, status strip |
-| `bg-elevated` | `--mh-elevated` | `#151b26` | `#222639` | `#28283c` | `#f8fafc` | Cards, secondary buttons, active tabs, tooltips |
-| `bg-hover` | `--mh-hover` | `#1c2433` | `#292e42` | `#313244` | `#eef2f7` | Pointer hover surface for rows and buttons |
-| `bg-inset` | `--mh-inset` | `#06080c` | `#12131c` | `#11111b` | `#f1f4f8` | Form inputs, code blocks, metric wells, terminal bg (dark) |
-| `border-line` | `--mh-line` | `rgba(148,163,184,0.14)` | `rgba(122,162,247,0.15)` | `rgba(180,190,254,0.14)` | `rgba(15,23,42,0.10)` | Structural hairlines and row dividers |
-| `border-line-strong` | `--mh-line-strong` | `rgba(148,163,184,0.26)` | `rgba(122,162,247,0.30)` | `rgba(203,166,247,0.30)` | `rgba(15,23,42,0.22)` | Dialog/popover borders, hovered input borders, switch track off |
-| `text-ink` | `--mh-ink` | `#f1f5f9` | `#c8d3f5` | `#cdd6f4` | `#0f172a` | Primary text, headings, enabled button labels |
-| `text-ink-soft` | `--mh-ink-soft` | `#b8c4d6` | `#9aa5ce` | `#a6adc8` | `#334155` | Secondary text, ghost button labels, unselected nav |
-| `text-ink-muted` | `--mh-ink-muted` | `#8a97ad` | `#929dc5` | `#a1a7bd` | `#526177` | Descriptions, metadata, timestamps, placeholders |
-| `bg-brand` / `text-on-brand` | `--mh-brand` / `--mh-on-brand` | `#5658eb` / `#ffffff` | `#7aa2f7` / `#0b1220` | `#cba6f7` / `#171121` | `#4f46e5` / `#ffffff` | Primary CTA fill and foreground (never hardcode `text-white`) |
-| `bg-brand-hover` | `--mh-brand-hover` | `#4f46e5` | `#608df0` | `#b48ef0` | `#4338ca` | Primary CTA hover fill |
-| `bg-brand-soft` / `text-brand-ink` | `--mh-brand-soft` / `--mh-brand-ink` | `rgba(99,102,241,0.15)` / `#a5b4fc` | `rgba(122,162,247,0.16)` / `#9eceff` | `rgba(203,166,247,0.16)` / `#dec2ff` | `rgba(79,70,229,0.10)` / `#4338ca` | Selected nav, active toggles, links, focus ring |
-| `text-pos` / `bg-pos-soft` | `--mh-pos` / `--mh-pos-soft` | `#34d399` / `13%` | `#9ece6a` / `14%` | `#a6e3a1` / `14%` | `#047857` / `10%` | Available status, healthy quota, additions |
-| `text-warn` / `bg-warn-soft` | `--mh-warn` / `--mh-warn-soft` | `#fbbf24` / `14%` | `#e0af68` / `15%` | `#f9e2af` / `15%` | `#92400e` / `12%` | Warnings, pending approvals, medium quota |
-| `text-neg` / `bg-neg-soft` / `text-on-neg` | `--mh-neg` / `--mh-neg-soft` / `--mh-on-neg` | `#fb7185` / `14%` / `#19090d` | `#f7768e` / `14%` / `#19090d` | `#f38ba8` / `15%` / `#19090d` | `#b91c1c` / `10%` / `#ffffff` | Errors, destructive actions, low quota |
-| `text-skill` / `bg-skill-soft` | `--mh-skill` / `--mh-skill-soft` | `#38bdf8` / `14%` | `#7dcfff` / `15%` | `#89dceb` / `15%` | `#0369a1` / `11%` | Informational badges, active work pulse, `/skill` chips |
+| `bg-app` | `--mh-app` | `#191817` | `#161722` | `#181825` | `#faf9f5` | Page canvas, Settings detail backdrop |
+| `bg-panel` | `--mh-panel` | `#201f1d` | `#1a1b26` | `#1e1e2e` | `#f4f2ec` | App chrome, workspace header, sidebar, dialogs, menus, status strip |
+| `bg-elevated` | `--mh-elevated` | `#282724` | `#222639` | `#28283c` | `#ffffff` | Cards, composer, secondary buttons, active tabs, floating menus |
+| `bg-hover` | `--mh-hover` | `#302e2b` | `#292e42` | `#313244` | `#ece9e1` | Pointer hover surface for rows and buttons |
+| `bg-inset` | `--mh-inset` | `#141312` | `#12131c` | `#11111b` | `#f0eee7` | Form inputs, code blocks, Monaco/diff editors, terminal bg |
+| `border-line` | `--mh-line` | `rgba(244,240,232,0.08)` | `rgba(122,162,247,0.09)` | `rgba(180,190,254,0.09)` | `rgba(31,29,25,0.09)` | Whisper-thin structural hairlines and row dividers |
+| `border-line-strong` | `--mh-line-strong` | `rgba(244,240,232,0.16)` | `rgba(122,162,247,0.18)` | `rgba(203,166,247,0.18)` | `rgba(31,29,25,0.18)` | Dialog/popover rings, hovered input borders, switch track off |
+| `text-ink` | `--mh-ink` | `#eeece7` | `#c8d3f5` | `#cdd6f4` | `#1f1e1b` | Primary text, headings, enabled button labels |
+| `text-ink-soft` | `--mh-ink-soft` | `#b8b3aa` | `#9aa5ce` | `#a6adc8` | `#54514a` | Secondary text, ghost button labels, unselected nav |
+| `text-ink-muted` | `--mh-ink-muted` | `#a39d94` | `#929dc5` | `#a1a7bd` | `#676258` | Descriptions, metadata, timestamps, placeholders |
+| `bg-brand` / `text-on-brand` | `--mh-brand` / `--mh-on-brand` | `#d97757` / `#140e09` | `#7aa2f7` / `#0b1220` | `#cba6f7` / `#171121` | `#c6613f` / `#160b05` | Primary CTA fill and foreground (never hardcode `text-white`) |
+| `bg-brand-hover` | `--mh-brand-hover` | `#e68a6b` | `#608df0` | `#b48ef0` | `#d37150` | Primary CTA hover fill |
+| `bg-brand-soft` / `text-brand-ink` | `--mh-brand-soft` / `--mh-brand-ink` | `rgba(217,119,87,0.14)` / `#eba085` | `rgba(122,162,247,0.16)` / `#9eceff` | `rgba(203,166,247,0.16)` / `#dec2ff` | `rgba(198,97,63,0.10)` / `#963f22` | Selected nav, active toggles, links, focus ring |
+| `text-pos` / `bg-pos-soft` | `--mh-pos` / `--mh-pos-soft` | `#62c996` / `13%` | `#9ece6a` / `14%` | `#a6e3a1` / `14%` | `#036649` / `10%` | Available status, healthy quota, additions |
+| `text-warn` / `bg-warn-soft` | `--mh-warn` / `--mh-warn-soft` | `#e9b949` / `14%` | `#e0af68` / `15%` | `#f9e2af` / `15%` | `#873908` / `12%` | Warnings, pending approvals, medium quota |
+| `text-neg` / `bg-neg-soft` / `text-on-neg` | `--mh-neg` / `--mh-neg-soft` / `--mh-on-neg` | `#f58989` / `14%` / `#19090d` | `#ff899d` / `14%` / `#19090d` | `#ff9ab4` / `15%` / `#19090d` | `#ab2323` / `10%` / `#ffffff` | Errors, destructive actions, low quota |
+| `text-skill` / `bg-skill-soft` | `--mh-skill` / `--mh-skill-soft` | `#84c9ed` / `14%` | `#7dcfff` / `15%` | `#89dceb` / `15%` | `#075983` / `11%` | Informational badges, active work pulse, `/skill` chips |
 
-**Contrast minimums (enforced across all four themes):**
-- **Text:** `≥ 4.5:1` against its actual rendered background (`bg-panel`, `bg-elevated`, `bg-inset`, or `*-soft` tinted surface).
+**Contrast minimums (enforced automatically by `web/src/themeContrast.test.ts` across all four themes):**
+- **Text:** `≥ 4.5:1` against its actual rendered background (`bg-app`, `bg-panel`, `bg-elevated`, `bg-hover`, `bg-inset`, or `*-soft` tinted surface).
 - **Icons, focus rings, and interactive borders:** `≥ 3:1`.
-- **Daylight warning surfaces:** Verify any warning banner or badge in `daylight`. `--mh-warn` was darkened to `#92400e` in `662c5ad` because `#b45309` on `--mh-warn-soft` fell to 4.42:1. For multi-sentence warning banners, prefer `text-ink` body copy paired with a `text-warn` icon and `border-warn/35`.
-- **Do:** Use `text-on-brand` on `bg-brand` and `text-on-neg` on `bg-neg` (Tokyo Night and Catppuccin use dark text on bright brand fills).
+- **Embedded editors and terminals:** Monaco (`web/src/components/modals/preview/monacoTheme.ts`) and xterm (`WebShellPane.tsx`) register custom themes from `--mh-*` tokens so code editors, diff views, and shells match the active app palette seamlessly instead of showing stock VS Code `#1e1e1e`.
+- **Do:** Use `text-on-brand` on `bg-brand` and `text-on-neg` on `bg-neg` (every theme defines its own AA-verified foreground token).
 - **Don't:** Use `text-white` on `bg-brand` or `bg-neg`, or `text-ink-muted` on an enabled `secondary` button.
 
 ### Type scale and fonts
@@ -51,7 +51,7 @@ Only five type steps exist in `web/src/index.css` `@theme`:
 | `text-base` | `15px / 22px` | `font-semibold` | Settings page titles (`h2`), card headings (`.settings-heading` `h3`), mobile chat prose |
 | `text-lg` | `18px / 24px` | `font-semibold` | `ModalDialog` and `ConfirmDialog` titles (`h2`), prominent summary totals |
 
-- **Font families:** `--font-sans` (`Plus Jakarta Sans Variable` + CJK/system fallbacks) for all UI text. `--font-mono` (`JetBrains Mono Variable` + fallbacks; mirrored in `CODE_FONT_FAMILY` in `web/src/components/common/codeFont.ts` for Monaco and xterm) only for technical tokens.
+- **Interface typography** uses bundled Plus Jakarta Sans Variable for controls and conversations. Keep JetBrains Mono Variable for code blocks, inline code, Monaco and terminal output.
 - **Code ligatures:** Off by default (`:root:not([data-code-ligatures="on"])` sets `font-variant-ligatures: none`), toggled via **Appearance > Code ligatures**. The terminal never uses ligatures.
 - **Do:** Stick strictly to the five named utilities (`text-2xs`, `text-xs`, `text-sm`, `text-base`, `text-lg`).
 - **Don't:** Use arbitrary sizes (`text-[10.5px]`, `text-[11px]`), or inflate `.setting-label` on mobile up to `text-base` where it matches card headings (`h3.settings-heading`).
@@ -81,10 +81,10 @@ Corners adapt automatically to the host OS via `data-platform` (`appearancePlatf
 
 ### Elevation, borders, and focus rings
 
-- **Surface stack (bottom to top):** `bg-app` (canvas) → `bg-panel` (chrome, dialogs, menus) → `bg-elevated` (cards, secondary buttons) → `bg-inset` (recessed inputs and code wells).
-- **Borders:** `border border-line` for stationary panels, cards, and row dividers (`divide-y divide-line`). `border-line-strong` for modal dialogs, floating menus, popovers, and hovered inputs.
-- **Shadows:** Flat within the workspace canvas (`shadow-none` or `shadow-2xs` on active tabs). Reserve `shadow-xl` / `shadow-2xl` for floating layers (`ContextMenu`, `Select` listbox, `HelpBubble`, `WorkspaceMenu`, `ModalDialog`).
-- **Focus rings:** Show keyboard focus only via `:focus-visible` (`outline: 2px solid var(--mh-brand-ink)`). Never show a focus ring after a mouse click or programmatic dialog open (put `outline-none` on `tabIndex={-1}` heading targets like `#settings-title`).
+- **Surface stack (bottom to top):** `bg-app` (canvas) → `bg-panel` (chrome, sidebar, headers, dialogs) → `bg-elevated` (composer, cards, floating menus, secondary buttons) → `bg-inset` (recessed inputs, Monaco editors, terminals).
+- **Tonal separation over border soup:** Prefer subtle tonal surface contrast and whitespace over outlining every button, pill, and row. Use whisper-thin `border-line` (`8%–9%` opacity) for structural hairlines and row dividers; reserve `ring-1 ring-line-strong` / `border-line-strong` for floating layers (`ContextMenu`, `Select` listbox, `ModalDialog`) and focused inputs.
+- **Shadows and backdrops:** Keep workspace controls flat (`shadow-2xs` on elevated pills/tabs). Reserve layered shadows (`shadow-lg`, `0 20px 64px`) and subtle backdrop dimming (`rgb(0 0 0 / 42%)` + `blur(3px)`) for floating menus and modals.
+- **Focus rings:** Show keyboard focus only via `:focus-visible` (`outline: 2px solid var(--mh-brand-ink)`). Never show a focus ring after a mouse click or programmatic open; `ContextMenu` focuses its first item only on keyboard open (`event.detail === 0`) while still supporting document-level `Escape` and `ArrowDown`/`ArrowUp` when opened by pointer. `ModalDialog` restores focus cleanly to the opener element on close.
 
 ---
 
@@ -108,25 +108,38 @@ Shell layout in `web/src/App.tsx`:
 
 ### Sidebar
 
-Navigation and workspace menu in `web/src/components/sidebar/Sidebar.tsx` and `WorkspaceMenu.tsx`:
+Navigation, Explorer, Source Control, and workspace menu in `web/src/components/sidebar/Sidebar.tsx`, `FileTreePane.tsx`, `SourceControlPane.tsx`, `AttentionSync.tsx`, and `WorkspaceMenu.tsx`:
 
 - **Docked (`≥1024px`):** Fixed width column with `border-r border-line bg-panel`, collapsible via `Ctrl+B`.
 - **Drawer (`<1024px`):** Slide-over overlay (`width: min(82vw, 310px)`). Opening Settings or any modal from the drawer **closes the drawer first** (`App.tsx` `drawerVisible`).
-- **Primary button:** Split button with main action `New chat`; its chevron menu holds only `Import harness session…` (never repeats `New chat`).
-- **Session filter:** `SearchInput` keeps at least `160px` width.
-- **Navigation rows:** Unselected rows have transparent background (`text-ink-soft`); hover `bg-hover text-ink`; selected row uses `bg-brand-soft text-brand-ink` with a 2px `bg-brand` left indicator.
+- The brand header has no bottom divider. Keep the project picker and Open project folder action in one row. Put desktop Clone and SSH actions inside the picker.
+- Use a recessed three-way control for Chats, Files, and Git. The active segment uses `bg-elevated` with a small shadow. Git shows a count when changes exist.
+  - Place the full-width New chat action and Import icon above the recessed Filter chats field. Show Attention when a chat needs action. Each Attention row states its reason and has one trailing action: Snooze for open requests, Dismiss for a failed check or interrupted Git work.
+  - **Files (Explorer):** Compact `h-7` rows with subtle Git status letters (`M`/`A`/`D`/`U`) and inline hover actions (New file, New folder, Rename, Delete); clicking any writable text/code file opens it directly in an editable Monaco tab.
+  - **Git (Source Control):** Branch/sync header (`branch → base`, ahead/behind, Pull/Push/Update base/Refresh), inline commit form when uncommitted edits exist, changed-files list with hover Open File and per-file Discard actions, and an `Apply to <branch>` + `Saved versions` footer.
+- Keep session names left aligned. Use a single `bg-hover text-ink font-medium` highlight for the active row. Show icons for pinned chats and right-side activity or attention indicators.
 
-### Chat and composer
+### Chat, composer, and workspace editors
 
-Message timeline and input bar in `web/src/components/chat/`:
+Message timeline, composer, and VS Code-like editors in `web/src/components/chat/` and `web/src/components/modals/`:
 
-- **Chat list (`ChatPane.tsx`, `MessageRow.tsx`):** Virtualized via `@tanstack/react-virtual`. Message prose (`.chat-prose`) always allows native text selection (`user-select: text`). Attach `.touch-context-row` (`user-select: none; -webkit-touch-callout: none`) only to non-text chrome (avatars, message headers), never to prose.
+- **New chat.** Keep the workspace mode next to the project selector and mirror it in Session settings. Offer shared folders for local Git projects and Git-enabled Quick Sessions. Explain that edits go straight to disk and lock the choice once the session exists.
+- **Interactive questions.** If a choice field permits custom text, include Other… and focus the text input on selection. Preserve both the selection and the typed answer through chat navigation.
+- **Harness badges.** Use the harness brand colors on a neutral circular surface. Use a two-character monogram for unknown adapters.
+- **Editorial chat stream (`ChatPane.tsx`, `MessageRow.tsx`, `TurnActivityTimeline.tsx`, `requestProgress.ts`):**
+  - Virtualized via `@tanstack/react-virtual`. Message prose (`.chat-prose`) always allows native text selection (`user-select: text`). Attach `.touch-context-row` only to non-text chrome (avatars, message headers), never to prose.
+  - **Reading column.** Keep user prompts right-aligned inside the 48rem column. Use a brand-tinted bubble capped at 88% on phones and 78% on larger screens, with actions and the timestamp aligned beneath it. Keep replies unboxed. Center the avatar beside one shared text baseline for the handle, role, model and time.
+  - **Calm multi-agent flow:** Routine coordination (peer handoffs, answered consults, routine `Auto-merged` and `Post-merge check passed` notices, intermediate non-final narration) folds by default into quiet expandable trace rows while keeping final replies, errors, warnings, permissions, and user questions front-and-center. While agents run concurrently, a compact live status strip above the composer shows active agents with click-to-peek/jump without yanking reading scroll.
+  - **Unread boundary:** A quiet inline hairline `New` separator (`useUnreadBoundary.ts`) replaces the legacy `Since you were away` modal.
 - **Message action bar:** On touch devices, show the `Copy / Reply / Fork` action row only on a turn's final reply; intermediate progress segments stay clean and expose actions via `…`.
 - **Permission card and model menu:** Permission cards use the heading `Permission required · @<handle>` with a sans kind `Badge`. Model pickers put `Default · <resolved model>` as the first row.
-- **Composer (`Composer.tsx`, `MentionEditor.tsx`):** Keep the clean 2.7.0 / 2.19.0 single-row toolbar:
+- **Composer (`Composer.tsx`, `MentionEditor.tsx`):** Grounded floating `bg-elevated` card with quiet borderless ghost controls:
   - Left (`.composer-routing`): recipient model/effort trigger (`composer-model-trigger`), approval mode trigger (`composer-permission`).
-  - Right (`.composer-actions`): context usage meter (`ContextUsagePopover`), attach file button, Stop/Send button (`.composer-send-btn`).
+  - Right (`.composer-actions`): context usage meter with all members listed together, attachment, secondary Stop and primary Send. Mobile uses 34px circular visuals inside 44px touch targets. Align the message text with the model name and balance the visible space around the circles.
   - **Do not** add task-mode selectors (`Build / Ask / Plan / Review`), `Guidance`, or `Workflow` triggers to the composer.
+- **Direct VS Code-like File & Diff editors (`FilePreviewModal.tsx`, `DiffReviewModal.tsx`, `FileDiffPanel.tsx`, `CodePreview.tsx`, `MonacoDiffPreview.tsx`):**
+  - Open writable text/code files directly in editable Monaco (no separate `Edit` gate), preserving Monaco models/undo/cursor across edits and Markdown/HTML `Preview` toggles, with `Cmd/Ctrl+S` save.
+  - Render Diff Review with a **single slim `h-10` toolbar** (file picker, Side-by-side/Inline, Ignore whitespace, Prev/Next change, Open file, Discard file, `Apply to <branch> ▾`, folded into `More diff actions` on narrow viewports) and ETag-guarded inline editing on the modified side when live workspace content matches the review.
 - **Text input hygiene (`web/src/components/common/textInput.ts`):**
   - Spread `technicalInput` (`spellCheck={false}`, `autoCapitalize="off"`, `autoCorrect="off"`, `writingsuggestions="false"`, Grammarly opt-out attributes) onto every technical field: paths, URLs, handles, slugs, commands, JSON, `SKILL.md`, Mermaid source, and job code instructions.
   - Spread `writingAssistantOptOut` onto `MentionEditor`. Spellcheck in composer prose is off by default and opt-in via **Appearance > Composer > Check spelling in messages**; mention pills, slash chips, and inline code always keep `spellCheck={false}`. In Electron, expose `dictionarySuggestions` and **Add to dictionary** in the context menu while the setting is on.
@@ -345,21 +358,22 @@ When installed via Safari **Add to Home Screen** (`display-mode: standalone` / `
 - **Touch targets:** Every interactive element under `@media (pointer: coarse)` must be at least **`44×44px`** (`pointer-coarse:min-h-11 pointer-coarse:min-w-11`). Desktop minimum is `24px` (`h-7` / `h-8`). Audit compact controls (switches, filter chips, Sketchboard toolbar buttons, composer icons, header buttons, close icons).
 - **Prevent iOS auto-zoom:** Keep `font-size: 16px` on `<input>`, `<textarea>`, and `[contenteditable="true"]` under `@media (pointer: coarse)`.
 - **Native chat selection:** Never block text selection in chat messages. Open action sheets from explicit buttons or long-press on non-text chrome only.
-- **One overflow button per header:** Never render two `…` (`MoreHorizontal`) buttons or two identical icons next to each other. On mobile, fold **Open tabs** into the single `Workspace actions` (`…`) sheet instead of adding a second tab-overflow button.
+- **Tab ownership.** Each group chat has a separate tab list. A project draft and its project-only files share a draft group. Selecting another chat in the sidebar restores its active tab and split pane. Selecting the current chat or following a reference opens its transcript. Keep inactive shells and editor drafts alive. Scope the tab switcher, numbered shortcuts and Open tab commands to the current group.
+- **One overflow button per header:** Never render two `…` (`MoreHorizontal`) buttons or two identical icons next to each other. On mobile, use the active-tab title switcher (`<title> · N ▾`) to open the **Open tabs** popover instead of adding a horizontal scrolling tab strip or a second `…` button.
 - **Reduced motion:** Gate every transition, active button press scale (`scale: .97`), spinner, pulse, and sheet/drawer/popover entrance animation behind `motion-safe:` or `@media (prefers-reduced-motion: no-preference)`.
 
 ---
 
 ## 8. Workspace header and menus
 
-Keep global, session-level, and mobile actions in their designated homes so headers stay uncluttered at `390px` and `1280px`:
+Keep global, session-level, and mobile actions in their designated homes so headers stay uncluttered (`40px` / `2.5rem`) at `390px` and `1280px`:
 
 | Surface | Belongs here | Does NOT belong here |
 | --- | --- | --- |
-| **Workspace header — Desktop (`≥640px`)** (`WorkspaceTabs.tsx`) | Sidebar toggle (when collapsed); horizontally scrolling open tab strip + overflow menu when tabs exceed width; contextual session tools (`OrchestratorPicker`, Saved versions, Diff review `+N -M`, Shell, Memory, Sketchboard, Quiet toggle, Chat actions `…` → `Since you were away`, Side chats, Return to chat / Split / Refresh preview on non-chat tabs); Settings icon only when sidebar is collapsed | Global **Inbox** button (moved to `Usage and settings` in 2.19.0); account/quota readout; duplicate overflow menus |
-| **Desktop `Usage and settings` menu** (`WorkspaceMenu.tsx`, sidebar footer) | Scrollable **Subscription usage** list (per-harness name + plan `Badge` sans, optional muted email, `QuotaMeter` rows, min-width `18rem`); sticky footer with **Inbox** (with unread count badge; menu trigger shows an unread dot when unread > 0; preserves keyboard shortcut), **Settings**, and **Log out** (remote only) | `"Google Account"` fake plan badge; session-specific git/shell tools |
-| **Workspace header — Mobile (`<640px`)** (`WorkspaceTabs.tsx`) | Sidebar drawer toggle; active tab strip; contextual Return to chat / Refresh preview (when on non-chat tab); **one** `Workspace actions` (`…`) trigger with an indicator dot for unread Inbox items, pending diffs, or updates | Standalone Inbox button; second `…` button for tabs; desktop inline tool buttons |
-| **Mobile `…` (`Workspace actions`) sheet** (`WorkspaceTabs.tsx`) | Compact mobile quotas; **Inbox** (with unread count); `Since you were away`; `Quiet` switch; `OrchestratorPicker`; Saved versions; Diff review; Shell; Memory; Sketchboard; Side chats; **Open tabs** section; Update available; Settings | Duplicate actions already visible on the header strip |
+| **Workspace header — Desktop (≥640px)** | A single chat or draft has an unboxed title blended seamlessly into `bg-app` (`sm:border-b-0`). Use borderless closeable tabs (close `×` on active tab and hover/focus) for multiple tabs and non-chat views. Show borderless change totals, icon-only shell, Sketchboard and side-chat tools, and Session actions for orchestrator selection, Quiet updates, Saved versions, and Search chat. Retain contextual navigation for other tabs and Settings when collapsed. | Duplicate controls, standalone orchestrator and Quiet buttons, or a close icon beside a lone chat title |
+| **Desktop `Usage and settings` menu** (`WorkspaceMenu.tsx`, sidebar footer) | Scrollable **Subscription usage** list (per-harness name + plan `Badge` sans, optional muted email, compact inline `QuotaMeter` rows, min-width `18rem`); sticky footer with **Settings** and **Log out** (remote only) | `"Google Account"` fake plan badge; Inbox modal trigger; session-specific git/shell tools |
+| **Workspace header — Mobile (`<640px`)** (`WorkspaceTabs.tsx`) | Sidebar drawer toggle (with indicator dot for cross-project Attention items); single chat title when 1 tab is open, or an active-tab title switcher (`<title> · N ▾`) opening the **Open tabs** popover with active indicator and per-tab close buttons when multiple tabs are open; contextual Return to chat / Refresh preview (when on non-chat tab); **one** `Workspace actions` (`…`) trigger | Horizontal scrolling multi-tab strips that clip tab titles mid-word; standalone Inbox or Memory buttons; second `…` button for tabs; desktop inline tool buttons |
+| **Mobile `…` (`Workspace actions`) sheet** (`WorkspaceTabs.tsx`) | Compact mobile quotas, Quiet updates switch and Search chat; `OrchestratorPicker`; Saved versions; Diff review; Shell; Sketchboard; Side chats; Update available; Settings (including **Project memory**) | Legacy Inbox / `Since you were away` modals; duplicate Open tabs list (handled by the title switcher); duplicate actions already visible on the header strip |
 
 ---
 

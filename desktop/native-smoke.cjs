@@ -91,7 +91,7 @@ function exercise() {
     assert.equal(await evaluate("window.metaHarnessDesktop.notify('Native smoke fixture', " + JSON.stringify(id) + ")"), true);
     notification.emit("click");
     await until(() => evaluate("window.smokeActions.some(action => action.type === 'navigate' && action.sessionId === " + JSON.stringify(id) + ")"), "the native notification click action");
-    await until(() => evaluate("Array.from(document.querySelectorAll('[aria-label=\"Open tabs\"] button')).some(tab => tab.innerText === 'Native smoke notification')"), "opening the linked session tab");
+    await until(() => evaluate("document.querySelector('[aria-label=\"Open tabs\"] [aria-current=\"page\"]')?.innerText === 'Native smoke notification'"), "opening the linked session tab");
 
     const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
     window.setBounds({ x: x + 60, y: y + 60, width: Math.min(920, width - 120), height: Math.min(720, height - 120) });

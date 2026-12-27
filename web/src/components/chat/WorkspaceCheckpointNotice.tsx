@@ -33,7 +33,7 @@ export function WorkspaceCheckpointNotice({ message }: { message: ChatMessage })
   };
   return (
     <div className="px-4 py-2 sm:px-6">
-      <section aria-label="Workspace checkpoint" className="mx-auto max-w-[48rem] rounded-lg border border-line bg-elevated px-3 py-2 text-xs text-ink">
+      <section aria-label="Workspace checkpoint" className="mx-auto max-w-[48rem] rounded-lg border border-line bg-panel px-3 py-2 text-xs text-ink">
         <p className="select-text">{message.content}</p>
         {canCheckpoint && <Button className="mt-2" type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void checkpoint()}>
           {busy ? "Saving changes…" : "Checkpoint these changes"}

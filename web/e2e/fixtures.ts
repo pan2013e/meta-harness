@@ -77,7 +77,7 @@ export async function openWorkspace(page: Page, { title }: Workspace, touch: boo
   await page.goto("/");
   if (touch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
   await page.getByRole("complementary", { name: "Workspace navigation" }).getByRole("button", { name: title, exact: true }).click();
-  await expect(page.getByRole("navigation", { name: "Open tabs" }).getByRole("button", { name: title, exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Open tabs" }).getByText(title, { exact: true })).toBeVisible();
 }
 
 export async function sendChatMessage(chat: Page | Locator, text: string, touch: boolean | undefined) {
@@ -101,6 +101,9 @@ export async function sendChatMessage(chat: Page | Locator, text: string, touch:
 
 export async function clickWorkspaceAction(page: Page, name: string | RegExp, touch: boolean | undefined) {
   const isCompact = (page.viewportSize()?.width ?? 1280) < 640;
+  if (!isCompact && (name === "Saved versions" || name === "Search chat")) {
+    await page.getByRole("button", { name: "Session actions", exact: true }).click();
+  }
   if (!isCompact) {
     const inline = page.getByRole("button", { name, exact: true });
     if (touch) await inline.tap();
@@ -120,4 +123,20 @@ export function fixtureGit(cwd: string, ...args: string[]) {
   return execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@local", "-c", "core.autocrlf=false", ...args], {
     cwd, env: fixtureEnvironment(), encoding: "utf8", windowsHide: true,
   });
+}
+
+export async function openMemorySettings(page: Page, touch: boolean | undefined) {
+  const usage = page.getByRole("button", { name: "Usage and settings", exact: true });
+  if (await usage.isVisible()) await usage.click();
+  await clickWorkspaceAction(page, "Settings", touch);
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const section = settings.getByRole("button", { name: "Project memory", exact: true });
+  await settings.waitFor();
+  if (await section.isVisible()) await section.click();
+  await settings.getByRole("region", { name: "Project memory" }).waitFor();
+}
+
+export async function showDiffActions(page: Page) {
+  const more = page.getByRole("button", { name: "More diff actions" });
+  if (await more.isVisible() && !await page.locator(".editor-actions:popover-open").count()) await more.click();
 }

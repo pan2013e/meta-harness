@@ -74,11 +74,12 @@ describe("failed Git handoff report", () => {
   it("shows file counts and the number of paths omitted", () => {
     render(<GitHandoffReport message={report(true)} />);
 
-    fireEvent.click(screen.getByText("Staged (3)"));
+    expect(screen.getByText("aaaaaaa")).toBeTruthy();
+    fireEvent.click(screen.getByText("Staged 3"));
     expect(screen.getByText("docs/guide.md")).toBeTruthy();
     expect(screen.getByText("2 more")).toBeTruthy();
-    expect(screen.getByText("Unstaged (1)")).toBeTruthy();
-    expect(screen.getByText("Untracked (0)")).toBeTruthy();
+    expect(screen.getByText("Unstaged 1")).toBeTruthy();
+    expect(screen.getByText("Untracked 0")).toBeTruthy();
   });
 
   it("labels a reported commit that could not be verified", () => {

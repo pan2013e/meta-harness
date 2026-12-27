@@ -85,7 +85,7 @@ test("previews a tracked edit, reverses it without losing a later integration, a
   expect(response.ok()).toBe(true);
   const { session: copy } = await response.json();
   await expect(page.getByRole("navigation", { name: "Open tabs" })
-    .getByRole("button", { name: copy.title, exact: true })).toBeVisible();
+    .getByText(copy.title, { exact: true })).toBeVisible();
   await expect(page.getByText(/Started from Sidebar redesign/)).toBeVisible();
   expect(fixtureGit(copy.integration_wt_path, "rev-parse", "HEAD").trim()).toBe(first);
   expect(existsSync(join(copy.integration_wt_path, "login.ts"))).toBe(false);

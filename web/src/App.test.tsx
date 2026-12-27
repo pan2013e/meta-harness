@@ -19,7 +19,8 @@ import { TurnActivityTimeline } from "./components/chat/TurnActivityTimeline";
 import { DiffReviewModal } from "./components/modals/DiffReviewModal";
 import { FilePreviewModal } from "./components/modals/FilePreviewModal";
 import { FolderPickerModal } from "./components/modals/FolderPickerModal";
-import { MemoryModal } from "./components/modals/MemoryModal";
+import { MemorySettings } from "./components/modals/MemorySettings";
+import { ModalDialog } from "./components/modals/ModalDialog";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { SharedAntigravityUsage } from "./components/modals/SharedAntigravityUsage";
@@ -497,8 +498,8 @@ it("decodes Git's quoted UTF-8 filenames and falls back when a selected file dis
 
 it("leaves the modal open after a drag from its content to the backdrop", () => {
   const onClose = vi.fn();
-  render(<MemoryModal onClose={onClose} />);
-  const dialog = screen.getByRole("dialog", { name: "Project memory" });
+  render(<ModalDialog label="Test" className="" onClose={onClose}><h2>Test</h2></ModalDialog>);
+  const dialog = screen.getByRole("dialog", { name: "Test" });
   const heading = within(dialog).getByRole("heading");
   fireEvent.pointerDown(heading);
   fireEvent.click(dialog);
@@ -518,7 +519,7 @@ it("keeps project memory search results out of the shared memory store", async (
   useAppStore.setState({ memoryFacts: globalFacts });
   const search = vi.spyOn(api, "getMemory").mockResolvedValue({ jobs: [], facts: [] });
 
-  const { unmount } = render(<MemoryModal onClose={() => {}} />);
+  const { unmount } = render(<MemorySettings />);
   fireEvent.change(screen.getByPlaceholderText("Search jobs and project facts"), {
     target: { value: "no matches" },
   });
@@ -526,7 +527,7 @@ it("keeps project memory search results out of the shared memory store", async (
   expect(useAppStore.getState().memoryFacts).toBe(globalFacts);
   unmount();
 
-  render(<MemoryModal onClose={() => {}} />);
+  render(<MemorySettings />);
   expect(screen.getByText(savedFact.summary)).toBeTruthy();
 });
 
@@ -652,25 +653,26 @@ describe("Opening project folders", () => {
     expect(screen.queryByRole("button", { name: "Pull from upstream" })).toBeNull();
     const files = screen.getByRole("button", { name: "Files" });
     fireEvent.click(files);
+    await screen.findByRole("searchbox", { name: "Filter workspace files" });
     const toolbarButton = await screen.findByRole<HTMLButtonElement>("button", { name: /^Git$/ });
     toolbarButton.focus();
     fireEvent.keyDown(toolbarButton, { key: "f", ctrlKey: true });
     expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Filter workspace files" }));
     fireEvent.click(toolbarButton);
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pull from upstream/ }));
-    expect(toolbarButton.disabled).toBe(true);
+    fireEvent.click(await screen.findByRole("button", { name: /^Pull from upstream/ }));
+    expect((screen.getByRole("button", { name: /^Pull from upstream/ }) as HTMLButtonElement).disabled).toBe(true);
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Updated main to its upstream.", severity: "success" }),
     ));
     expect(pull).toHaveBeenCalledWith(project.id);
     fireEvent.click(toolbarButton);
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pull from upstream/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Pull from upstream/ }));
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Set an upstream for main before pulling.", severity: "error" }),
     ));
   });
 
-  it("pushes from the selected project's Files toolbar and reports the result", async () => {
+  it("pushes from the selected project's Git tab and reports the result", async () => {
     const project = { id: "demo", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     const push = vi.spyOn(api, "gitPushProject").mockResolvedValue({ message: "Pushed main to origin/main." });
@@ -679,7 +681,7 @@ describe("Opening project folders", () => {
     render(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Git$/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Push to upstream/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Push to upstream/ }));
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Pushed main to origin/main.", severity: "success" }),
     ));
@@ -1497,7 +1499,7 @@ describe("Session navigation", () => {
     await selectSession("previous");
     useAppStore.setState({ sessions: [{ ...useAppStore.getState().activeSession!, id: "first", title: "First session" }] });
     render(<WorkspaceTabs><ChatPane /></WorkspaceTabs>);
-    expect(screen.getByRole("button", { name: "previous" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "previous" })).toBeTruthy();
     let oldSelection!: Promise<void>;
     act(() => { oldSelection = selectSession("first"); });
     expect(screen.getByRole("status").textContent?.trim()).toBe("Loading session…");
@@ -1508,7 +1510,7 @@ describe("Session navigation", () => {
     await oldSelection;
 
     expect(useAppStore.getState().activeSession?.id).toBe("second");
-    expect(screen.getByRole("button", { name: "second" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "second" })).toBeTruthy();
     expect(screen.queryByText("Loading session…")).toBeNull();
     expect(vi.mocked(api.getSessionDiffSummary).mock.calls).toEqual([["previous"], ["second"]]);
   });
@@ -2186,6 +2188,7 @@ describe("UI primitives", () => {
   });
 
   it("renders consult questions and opens enabled demo links in sandboxed workspace tabs", async () => {
+    vi.spyOn(api, "listSideChats").mockResolvedValue({ sessions: [] });
     const src = "/port-preview/9999/test-grant/demo?a=1#result";
     const commit = "123456789abcdef123456789abcdef123456789a";
     const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({
@@ -2222,6 +2225,7 @@ describe("UI primitives", () => {
   });
 
   it("retries stopped demos, rechecks on return, and preserves a loaded iframe until refresh", async () => {
+    vi.spyOn(api, "listSideChats").mockResolvedValue({ sessions: [] });
     const first = "/port-preview/8000/first/";
     const second = "/port-preview/8000/second/";
     const ready = (src: string, expires_at = Date.now() + 60_000) => new Response(JSON.stringify({ status: "ready", src, expires_at }));
@@ -2236,10 +2240,10 @@ describe("UI primitives", () => {
     useAppStore.setState({
       workspaceTabs: [
         { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
-        { id: "other", kind: "session", sessionId: testSession.id, projectId: null, title: "Other tab" },
+        { id: "other", kind: "session", sessionId: "cached-chat", projectId: null, title: "Other tab" },
       ],
       activeTabId: "demo",
-      activeSession: testSession,
+      activeSession: { ...testSession, id: "cached-chat" },
     });
     const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
     const demoFrame = () => container.querySelector<HTMLIFrameElement>('iframe[title="Port 8000 preview"]');
@@ -2300,6 +2304,7 @@ describe("UI primitives", () => {
   });
 
   it("preserves a demo after a failed background check and removes it when access expires", async () => {
+    vi.spyOn(api, "listSideChats").mockResolvedValue({ sessions: [] });
     const src = "/port-preview/8000/current/";
     const ready = () => Response.json({ status: "ready", src, expires_at: Date.now() + 60_000 });
     const request = vi.fn().mockImplementationOnce(ready)
@@ -2309,8 +2314,8 @@ describe("UI primitives", () => {
     vi.stubGlobal("fetch", request);
     useAppStore.setState({ workspaceTabs: [
       { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
-      { id: "other", kind: "session", sessionId: testSession.id, projectId: null, title: "Other tab" },
-    ], activeTabId: "demo", activeSession: testSession });
+      { id: "other", kind: "session", sessionId: "cached-chat", projectId: null, title: "Other tab" },
+    ], activeTabId: "demo", activeSession: { ...testSession, id: "cached-chat" } });
     const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
     const frame = () => container.querySelector('iframe[title="Port 8000 preview"]');
     await waitFor(() => expect(frame()).toBeTruthy());
@@ -2443,8 +2448,15 @@ describe("UI primitives", () => {
       />
     );
     expect(
-      screen.getByRole("article", { name: "Your message" }).classList.contains("justify-end")
+      screen.getByRole("article", { name: "Your message" }).classList.contains("max-w-[48rem]")
     ).toBe(true);
+
+    // On desktop, Copy and Edit appear on hover or focus. Options and the time stay visible.
+    const actions = screen.getByRole("button", { name: "Copy your message" }).parentElement!;
+    expect(actions.className).toContain("md:pointer-fine:opacity-0");
+    expect(actions.className).toContain("md:group-hover:opacity-100");
+    expect(actions.className).toContain("md:group-focus-within:opacity-100");
+    expect(actions.contains(screen.getByRole("button", { name: "Message options" }))).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Copy your message" }));
     await screen.findByRole("button", { name: "Message copied" });
@@ -2530,7 +2542,7 @@ describe("UI primitives", () => {
     fireEvent.click(activity.getByRole("button", { name: "Stop @codex" }));
     expect(cancel).toHaveBeenCalledExactlyOnceWith("session", "codex");
     const agy = activity.getByRole("button", { name: /Working @antigravity/ });
-    const codex = activity.getByRole("button", { name: /Working @codex/ });
+    const codex = activity.getByRole("button", { name: /Running tool @codex/ });
     fireEvent.click(agy);
     expect(agy.getAttribute("aria-expanded")).toBe("true");
     expect(codex.getAttribute("aria-expanded")).toBe("false");
@@ -2545,6 +2557,9 @@ describe("UI primitives", () => {
         latest_activity: { kind, label, text },
       });
     act(() => preview("thought", "Thinking", "Checking the workspace layout", 2));
+    expect(activity.getByText("Thinking")).toBeTruthy();
+    expect(activity.queryByText("Checking the workspace layout")).toBeNull();
+    act(() => useAppStore.setState({ quietChat: false }));
     expect(activity.getByText("Checking the workspace layout")).toBeTruthy();
 
     act(() => preview("tool_call", "Running", "Read workspace files", 2));
@@ -2562,8 +2577,8 @@ describe("UI primitives", () => {
     expect(await activity.findByText("Read workspace files")).toBeTruthy();
 
     act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: reply }));
-    expect(activity.queryByRole("button", { name: /@antigravity/ })).toBeNull();
-    expect(activity.getByRole("button", { name: /Working @codex/ })).toBeTruthy();
+    expect(agy.getAttribute("aria-expanded")).toBe("true");
+    expect(activity.getByRole("button", { name: /Running tool @codex/ })).toBeTruthy();
 
     rerender(<MessageRow message={reply} consultReplies={[]} />);
     const replyTimeline = screen.getByRole("button", { name: /^Working/ });
@@ -2847,15 +2862,15 @@ describe("UI primitives", () => {
   it("opens project memory from a Quick Session without a harness or network request", () => {
     const getMemory = vi.spyOn(api, "getMemory");
     function QuickSessionComposer() {
-      const open = useAppStore((state) => state.memoryModalOpen);
-      return <><Composer />{open && <MemoryModal onClose={() => {}} />}</>;
+      const open = useAppStore((state) => state.settingsOpen && state.settingsSection === "memory");
+      return <><Composer />{open && <MemorySettings />}</>;
     }
     render(<QuickSessionComposer />);
     const textbox = screen.getByRole("textbox", { name: "Message group chat" });
     textbox.textContent = "/memory";
     fireEvent.input(textbox);
     fireEvent.keyDown(textbox, { key: "Enter" });
-    expect(screen.getByRole("dialog", { name: "Project memory" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Project memory" })).toBeTruthy();
     expect(screen.getByText("Open a project to view its saved jobs and pinned notes.")).toBeTruthy();
     expect(serializeMentionDom(textbox)).toBe("");
     expect(getMemory).not.toHaveBeenCalled();
@@ -2873,7 +2888,7 @@ describe("UI primitives", () => {
     } });
     render(<Composer />);
     fireEvent.click(screen.getByRole("button", { name: /Context usage for .*4% used · 17k \/ 475k/ }));
-    expect(await screen.findByText(/Context usage · @/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Context usage" })).toBeTruthy();
     expect(screen.queryByText("Unattributed harness context")).toBeNull();
   });
 
@@ -3182,9 +3197,10 @@ describe("UI primitives", () => {
 
     expect(screen.queryByText(/Obsidian/)).toBeNull();
     expect(screen.queryByText(/isolated worktrees · Auto-named/i)).toBeNull();
-    const openBtn = screen.getByRole("button", { name: /^Open$/i });
+    const openBtn = screen.getByRole("button", { name: "Open project folder…" });
     const newBtn = screen.getByRole("button", { name: /^New chat$/i });
-    expect(openBtn.className).toBe(newBtn.className);
+    expect(openBtn.textContent).toBe("");
+    expect(newBtn.textContent).toBe("New chat");
 
     fireEvent.click(screen.getByText("Archived (1)"));
     expect(screen.getByText("Old Archived Task")).toBeTruthy();
@@ -3226,7 +3242,7 @@ describe("UI primitives", () => {
       },
     });
     render(<DiffReviewModal onClose={() => {}} />);
-    expect(screen.queryByRole("button", { name: /Promote to/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Apply to/i })).toBeNull();
   });
 
 
@@ -3257,7 +3273,7 @@ describe("UI primitives", () => {
     render(<DiffReviewModal onClose={() => {}} />);
     expect(screen.getByRole("status").textContent).toContain("Loading session changes");
     expect(screen.queryByText(/cached version/)).toBeNull();
-    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Promote to main" });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Apply to main" });
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     expect(promote).not.toHaveBeenCalled();
@@ -3272,7 +3288,7 @@ describe("UI primitives", () => {
     const blocked = { ...stale, project_checkout: { branch: "main", head_sha: "fed123", blocked_reason: "Commit or stash your project changes first." } };
     vi.mocked(api.getSessionDiff).mockResolvedValueOnce({ diff: blocked });
     fireEvent.click(button);
-    fireEvent.click(screen.getByRole("button", { name: /Squash Merge/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Squash" }));
     await screen.findByText(blocked.project_checkout.blocked_reason);
     expect(promote).toHaveBeenCalledExactlyOnceWith("s_review", "squash", "def456");
     expect(screen.getByRole("alert").textContent).toContain("project checkout changed");
@@ -3309,8 +3325,8 @@ describe("UI primitives", () => {
     const refresh = vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: report });
     const onClose = vi.fn();
     render(<DiffReviewModal onClose={onClose} />);
-    fireEvent.click(screen.getByRole("button", { name: "Promote to main" }));
-    fireEvent.click(screen.getByRole("button", { name: /Fast-Forward \/ Merge/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply to main" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Merge" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("could not update the session worktree"));
     expect(promote).toHaveBeenCalledExactlyOnceWith("s_review", "merge", "def456");
     expect(refresh).toHaveBeenCalled();

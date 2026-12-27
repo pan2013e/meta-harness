@@ -1764,7 +1764,7 @@ impl SwitchEngine {
                     "Restore the session before sending a message.".into(),
                 ));
             }
-            let should_auto_title = current.title == "New session"
+            let should_auto_title = ephemeral::is_default_auto_title(&current)
                 && !self.store.has_newer_user_message(session_id, 0)?;
             let message = self.store.append_message_with_attachments(
                 NewMessageParams {
@@ -4323,6 +4323,13 @@ impl SwitchEngine {
                 }
                 Err(error @ (AcpError::RateLimited(_) | AcpError::AuthenticationRequired)) => {
                     let is_rate = matches!(error, AcpError::RateLimited(_));
+                    if matches!(error, AcpError::AuthenticationRequired) {
+                        // Retire the wedged worker immediately so its stale in-memory
+                        // credentials are never reused and its profile lease is freed.
+                        self.supervisor
+                            .retire_member(session_id, &member.handle)
+                            .await;
+                    }
                     let snapshot = if is_rate {
                         self.quota_after_rate_limit(&cfg, &member.adapter_id).await
                     } else {

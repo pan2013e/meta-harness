@@ -15,7 +15,9 @@ pub use sessions::{
     create_standalone_session, patch_session,
 };
 mod workspace_file_save;
-pub use workspace_file_save::save_workspace_file;
+pub use workspace_file_save::{
+    commit_workspace_changes, revert_workspace_file, save_workspace_file,
+};
 
 use std::{
     collections::HashMap,
@@ -616,6 +618,7 @@ pub(crate) async fn workspace_bootstrap(
     Ok(
         json!({"projects": projects, "project_id": project, "sessions": sessions, "activity_summary": activity_summary,
             "chat": chat, "adapters": adapters, "probes": probes,
+            "default_isolation_mode": IsolationMode::parse(&cfg.git.isolation_mode),
             "git_available": git.git_available, "git_inconclusive": git.git_inconclusive, "git_version": git.git_version}),
     )
 }
@@ -2980,6 +2983,23 @@ pub async fn mutate_workspace_tree(
         let path = mh_acp::worktree::mutate_workspace_tree(&root, &body.path, body.operation)
             .await
             .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+        if let Some(branch) = session.integration_branch.as_deref()
+            && let Ok(report) = mh_acp::get_session_diff_summary(
+                &repo,
+                &root,
+                session.base_branch.as_deref(),
+                session.base_commit_sha.as_deref(),
+                branch,
+            )
+            .await
+        {
+            let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                session_id: id.clone(),
+                integration_branch: branch.to_owned(),
+                ahead_commits: report.ahead_commits,
+                diff_stat: report.diff_stat,
+            });
+        }
         Ok(Json(json!({ "renamed_path": path })))
     })
     .await

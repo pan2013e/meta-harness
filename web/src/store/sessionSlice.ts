@@ -1,3 +1,4 @@
+import { tabGroup, withoutTabSelections } from "./tabGroups";
 import type { StoreApi } from "zustand";
 import { api, WsHubClient, type ChatSnapshot } from "../api/client";
 import { notifyInApp, reportInAppError } from "../inAppNotifications";
@@ -6,7 +7,7 @@ import type {
   PermissionRule, Session, SessionContextReport, SessionDiffReport, SessionDiffSummary,
   SessionMember, TurnTrajectory, WsEvent,
 } from "../types/api";
-import { composerDraftKey, discardResolvedQuestionDrafts, EMPTY_COMPOSER_DRAFT, saveComposerModelOverrides, type PendingDraftSession } from "./draftSlice";
+import { canChooseWorkspace, composerDraftKey, discardResolvedQuestionDrafts, EMPTY_COMPOSER_DRAFT, saveComposerModelOverrides, type PendingDraftSession } from "./draftSlice";
 import { selectOrchestrator } from "./orchestratorSelection";
 import type { AppState } from "./useAppStore";
 import type { WorkspaceTab } from "./workspaceSlice";
@@ -42,7 +43,7 @@ export interface SessionSlice {
   loadOlderMessages: () => Promise<void>;
   trajectories: TurnTrajectory[];
   connectSideChat: (sessionId: string) => () => void;
-  selectSession: (sessionId: string, preload?: ChatSnapshot) => Promise<void>;
+  selectSession: (sessionId: string, preload?: ChatSnapshot, restore?: boolean) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   setSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
   forkSession: (sessionId: string, throughSeq?: number) => Promise<void>;
@@ -113,7 +114,7 @@ interface SessionDependencies {
   catchUpTurn: (turnId: string) => Promise<void>;
   cancelTurnLoads: () => void;
   clearSessionWhiteboards: () => void;
-  showSessionTab: (session: Session, activate?: boolean) => void;
+  showSessionTab: (session: Session, activate?: boolean, restore?: boolean) => void;
   closeSessionTabs: (sessionId: string) => void;
 }
 
@@ -187,7 +188,7 @@ export function createSessionSlice(
   const dropSession = (id: string) => {
     const state = get();
     const lostSession = state.activeSession?.id === id || sessionLoad?.id === id;
-    const belongsToSession = (tab: WorkspaceTab) => "sessionId" in tab && tab.sessionId === id
+    const belongsToSession = (tab: WorkspaceTab) => tabGroup(tab) === `session:${id}` || ("sessionId" in tab && tab.sessionId === id)
       || tab.kind === "side" && tab.sideId === id;
     const tabs = state.workspaceTabs.filter((tab) => !belongsToSession(tab));
     const lostTab = state.activeTabId === `session:${id}` || state.workspaceTabs.some(t =>
@@ -204,11 +205,13 @@ export function createSessionSlice(
       tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, pendingDraftSessions, questionDrafts,
       sessionActivity: Object.fromEntries(Object.entries(state.sessionActivity).filter(([id]) => !removed.has(id))),
-      ...(state.splitWorkspaceTabId && !tabs.some((tab) => tab.id === state.splitWorkspaceTabId) ? { splitWorkspaceTabId: null } : {}),
+      ...withoutTabSelections(state, tabs),
+      sideChatUpdates: Object.fromEntries(Object.entries(state.sideChatUpdates)
+        .filter(([side, update]) => side !== id && update.side_chat_parent_id !== id)),
       ...(lostTab && { activeTabId: null }) });
     if (lostTab) {
-      const next = tabs.at(-1);
-      if (next) void get().activateTab(next.id);
+      const parent = get().activeSession;
+      if (parent && parent.id !== id) showSessionTab(parent);
       else get().startSessionDraft();
     }
   };
@@ -274,12 +277,12 @@ export function createSessionSlice(
       };
     },
 
-    selectSession: async (sessionId: string, preload?: ChatSnapshot) => {
+    selectSession: async (sessionId: string, preload?: ChatSnapshot, restore = false) => {
       if (get().deletingSessionIds.includes(sessionId)) return;
       const state = get();
       const current = state.activeSession?.id === sessionId;
       const unverified = current && Boolean(state.sessionLoading || state.workspaceLoadError);
-      if (!current) set({ activeTabId: `session:${sessionId}` });
+      if (!current) set({ activeTabId: `session:${sessionId}`, splitWorkspaceTabId: null, whiteboardSplitOpen: false });
       const cached = !current ? recentChats.get(sessionId) : undefined;
       if (!current && sessionLoad?.id !== sessionId) clearSession({ sessionId }, cached);
       if (unverified && state.workspaceLoadError) set({ sessionLoading: { sessionId }, workspaceLoadError: null });
@@ -345,7 +348,7 @@ export function createSessionSlice(
         });
         if (!reuseDetails) detailsAt = 0;
         if (!current || get().workspaceTabs.some(({ id }) => id === `session:${sessionId}`)) {
-          showSessionTab(detail.session, get().activeTabId === `session:${sessionId}`);
+          showSessionTab(detail.session, get().activeTabId === `session:${sessionId}`, restore && !current);
         }
         sessionLoad = null;
         const trajectory = ++trajectoryRequest;
@@ -355,11 +358,17 @@ export function createSessionSlice(
           set({ trajectories });
         }).catch(() => undefined);
         if (!detail.context && (!reuseDetails || !cached.sessionContext)) void get().refreshSessionContext();
-        if (!detail.session.side_chat_parent_id && (!reuseDetails || !cached.sessionDiffSummary || get().diffModalOpen)) {
-          void get().refreshSessionDiff(!get().diffModalOpen);
+        const workspace = get();
+        const selected = workspace.workspaceTabs.find(tab => tab.id === workspace.activeTabId);
+        const split = workspace.splitTabByGroup[`session:${sessionId}`];
+        const needsDiff = workspace.diffModalOpen || selected?.kind === "diff" || split === `diff:${sessionId}`;
+        if (!detail.session.side_chat_parent_id && (!reuseDetails || !cached.sessionDiffSummary || needsDiff)) {
+          void workspace.refreshSessionDiff(!needsDiff);
         }
-        if (!detail.session.side_chat_parent_id && (!detail.session.project_id || detail.session.active_whiteboard_id)) {
-          void get().loadWhiteboards({ selectBoardId: detail.session.active_whiteboard_id ?? undefined });
+        const board = selected?.kind === "whiteboard" ? selected.boardId
+          : split?.startsWith("board:") ? split.slice(6) : detail.session.active_whiteboard_id;
+        if (!detail.session.side_chat_parent_id && (!detail.session.project_id || board)) {
+          void workspace.loadWhiteboards({ selectBoardId: board ?? undefined });
         }
         for (const event of load.events) get().handleWsEvent(event);
       } catch (error) {
@@ -520,7 +529,7 @@ export function createSessionSlice(
       let sid = current.activeSession?.id;
       let draft: PendingDraftSession | undefined;
       if (!sid) {
-        const { orchestrator_member: preferredHandle, ...settings } = current.composerDrafts[draftKey]?.settings ?? {};
+        const { orchestrator_member: preferredHandle, isolation_mode, ...settings } = current.composerDrafts[draftKey]?.settings ?? {};
         const { max_hops, guidance_mode, ...initial } = settings;
         let pending = current.pendingDraftSessions.get(project);
         const retrying = !!pending;
@@ -531,7 +540,9 @@ export function createSessionSlice(
         const orchestrator = currentHandle ? { orchestrator_member: currentHandle } : {};
         if (!pending) {
           const payload = { title: "New session", permission_policy: initial.permission_policy ?? "approve_for_me" as const,
-            ...initial, ...orchestrator };
+            ...initial, ...orchestrator,
+            // The mode is immutable after creation, including when the first send is retried.
+            ...(isolation_mode && canChooseWorkspace(current) && { isolation_mode }) };
           const { session, members } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
           pending = { session, members, defaultMaxHops: session.max_hops };
           savePendingDraft(project, pending);

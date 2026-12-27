@@ -327,7 +327,7 @@ describe("WhiteboardPane and integrations", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Auth Design/ }));
     fireEvent.click(screen.getByRole("button", { name: /^Rollout Design/ }));
 
-    await waitFor(() => expect(useAppStore.getState().activeTabId).toBe("whiteboard:wb_2"));
+    await waitFor(() => expect(useAppStore.getState().activeTabId).toBe("whiteboard:session:s_1:wb_2"));
     expect(useAppStore.getState().activeWhiteboard?.id).toBe(other.id);
     expect(getBoard).toHaveBeenCalledExactlyOnceWith(other.id);
   });

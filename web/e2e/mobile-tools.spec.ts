@@ -1,5 +1,5 @@
 import { expect, type Locator } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import { openMemorySettings, clickWorkspaceAction, openWorkspace, test } from "./fixtures";
 
 test("opens file actions on hold and keeps the Sketchboard header on one row", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -23,9 +23,16 @@ test("opens file actions on hold and keeps the Sketchboard header on one row", a
   await expect(header.getByRole("button", { name: "More Sketchboard actions" })).toBeVisible();
   await expect(header.getByRole("button", { name: "Focus", exact: true })).toHaveCount(1);
   expect((await header.boundingBox())?.height).toBeLessThanOrEqual(56);
+  await header.getByRole("button", { name: "More Sketchboard actions" }).click();
+  await page.getByRole("menuitem", { name: "Filter cards" }).click();
+  const search = page.getByRole("dialog", { name: "Filter cards" });
+  await search.getByRole("searchbox").fill("example");
+  await search.getByRole("button", { name: "Done" }).click();
+  await header.getByRole("button", { name: "Clear filter" }).click();
+  await expect(header.getByRole("button", { name: "Focus", exact: true })).toBeVisible();
 });
 
-test("lists open tabs in the compact workspace actions", async ({ page, workspace, hasTouch }) => {
+test("switches and closes tabs from the compact header", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   await page.setViewportSize({ width: 390, height: 844 });
   await clickWorkspaceAction(page, "Sketchboard", hasTouch);
@@ -39,13 +46,26 @@ test("lists open tabs in the compact workspace actions", async ({ page, workspac
     const rect = element.getBoundingClientRect();
     return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   })).toBe(true);
+  await trigger.click();
+  const switcher = header.getByRole("button", { name: /^Open tabs,/ });
+  await expect(switcher).toContainText("Project Sketchboard");
+  await expect(header.locator(".workspace-tab-strip")).toHaveCount(0);
+  await switcher.click();
   const list = header.getByRole("region", { name: "Open tabs" });
-  await expect(list.getByRole("button", { name: "Project Sketchboard" })).toHaveAttribute("aria-current", "page");
+  await expect(list.getByRole("button", { name: "Project Sketchboard", exact: true })).toHaveAttribute("aria-current", "page");
   if (hasTouch) await expectTouchTarget(trigger);
-  const chat = list.getByRole("button", { name: workspace.title });
+  await page.keyboard.press("Escape");
+  await expect(switcher).toBeFocused();
+  await switcher.click();
+  const chat = list.getByRole("button", { name: workspace.title, exact: true });
   if (hasTouch) await expectTouchTarget(chat);
   await chat.click();
   await expect(list).toBeHidden();
+  await expect(switcher).toContainText(workspace.title);
+  await switcher.click();
+  await list.getByRole("button", { name: "Close Project Sketchboard tab" }).click();
+  await expect(switcher).toHaveCount(0);
+  await expect(header.getByRole("heading", { name: workspace.title })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Message group chat" })).toBeVisible();
 });
 
@@ -96,8 +116,8 @@ test("keeps keyboard reference scroll and project memory filters reachable", asy
   await reference.focus();
   await expect(reference).toBeFocused();
   await shortcuts.getByRole("button", { name: "Close keyboard shortcuts" }).click();
-  await clickWorkspaceAction(page, "Memory", hasTouch);
-  const memory = page.getByRole("dialog", { name: "Project memory" });
+  await openMemorySettings(page, hasTouch);
+  const memory = page.getByRole("region", { name: "Project memory" });
   const jobs = memory.getByRole("button", { name: "Jobs", exact: true });
   if (hasTouch) await expectTouchTarget(jobs);
   await jobs.click();
@@ -106,6 +126,7 @@ test("keeps keyboard reference scroll and project memory filters reachable", asy
   }
   await memory.getByRole("button", { name: "Facts", exact: true }).click();
   await expect(memory.getByRole("button", { name: "Facts", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await memory.getByRole("button", { name: "Add fact" }).click();
   const category = memory.getByRole("button", { name: "Owner", exact: true });
   if (hasTouch) await expectTouchTarget(category);
   await category.click();
@@ -178,7 +199,7 @@ test("keeps the header and composer usable after resizing back to portrait", asy
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(page.getByRole("banner")).toBeVisible();
-  await expect(page.getByRole("banner").getByRole("button", { name: "Orchestrator @codex" })).toBeInViewport();
+  await expect(page.getByRole("banner").getByRole("button", { name: "Session actions" })).toBeInViewport();
   await page.setViewportSize({ width: 390, height: 844 });
   const menu = page.getByRole("button", { name: "Workspace actions", exact: true });
   if (hasTouch) await menu.tap(); else await menu.click();
@@ -188,15 +209,17 @@ test("keeps the header and composer usable after resizing back to portrait", asy
   await expect(page.getByText("Approval mode", { exact: true })).toBeVisible();
   await page.mouse.click(12, 100);
   await page.getByRole("button", { name: /Context usage for/ }).click();
-  await expect(page.getByText(/Context usage · @/)).toBeVisible();
+  const usage = page.getByRole("region", { name: "Context usage" });
+  await expect(usage.getByText("@codex")).toBeVisible();
+  await expect(usage.getByText("@claude")).toBeVisible();
+  await expect(usage.getByRole("button")).toHaveCount(0);
   await page.setViewportSize(size);
 });
 
 test("switches orchestrator from the workspace header", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   const header = page.getByRole("banner");
-  const actions = header.getByRole("button", { name: "Workspace actions" });
-  if (await actions.isVisible()) await actions.click();
+  await header.getByRole("button", { name: hasTouch ? "Workspace actions" : "Session actions", exact: true }).click();
   const picker = header.getByRole("button", { name: "Orchestrator @codex", exact: true });
   const menu = page.getByRole("menu", { name: "Choose orchestrator" });
   const toggle = () => hasTouch ? picker.tap() : picker.click();

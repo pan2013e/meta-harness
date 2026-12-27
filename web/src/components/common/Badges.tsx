@@ -1,3 +1,4 @@
+import { HarnessLogo } from "./HarnessLogo";
 import { Tooltip } from "./Tooltip";
 import { User } from "lucide-react";
 import type { MemberStatus, QuotaSnapshot, ThemeId } from "../../types/api";
@@ -15,7 +16,7 @@ export const THEMES: Array<{
   {
     id: "obsidian",
     label: "Obsidian Studio",
-    desc: "Deep slate & indigo",
+    desc: "Warm charcoal & terracotta",
   },
   {
     id: "tokyo-night",
@@ -36,42 +37,25 @@ export const THEMES: Array<{
 
 export function HarnessAvatar({
   handle,
-  accentColor,
+  adapterId,
   status,
   isUser = false,
   size = "md",
 }: {
   handle: string;
-  accentColor?: string;
+  adapterId?: string;
   status?: MemberStatus;
   isUser?: boolean;
   size?: "sm" | "md";
 }) {
   const dim = size === "sm" ? "w-6 h-6 text-2xs" : "w-8 h-8 text-xs";
-  const ring = accentColor ?? "var(--mh-brand)";
-  const mono = isUser
-    ? null
-    : handle.replace(/^@/, "").slice(0, 2).toUpperCase();
-
-
   return (
     <div className="relative shrink-0">
       <div
-        className={`${dim} rounded-full flex items-center justify-center font-mono font-bold border text-ink`}
-        style={
-          isUser
-            ? {
-                backgroundColor: "var(--mh-brand-soft)",
-                borderColor: "var(--mh-brand)",
-                color: "var(--mh-brand-ink)",
-              }
-            : {
-                backgroundColor: `color-mix(in srgb, ${ring} 12%, transparent)`,
-                borderColor: `color-mix(in srgb, ${ring} 33%, transparent)`,
-              }
-        }
+        className={`${dim} flex items-center justify-center rounded-full border font-mono font-bold text-ink ${isUser
+          ? "border-brand bg-brand-soft text-brand-ink" : "border-line bg-elevated"}`}
       >
-        {isUser ? <User className="w-4 h-4" /> : mono}
+        {isUser ? <User className="w-4 h-4" /> : <HarnessLogo adapterId={adapterId} handle={handle} size={size} />}
       </div>
       {status && status !== "hibernated" && (
         <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-panel p-0.5">
@@ -136,24 +120,22 @@ export function QuotaMeter({
 }) {
   const unavailable = !rateLimited && pct === null;
   const val = rateLimited ? 0 : unavailable ? 0 : Math.max(0, Math.min(100, pct ?? 0));
-  const barColor = val > 50 ? "bg-pos" : val >= 20 ? "bg-warn" : "bg-neg";
+  const barColor = val > 50 ? "bg-pos/60" : val >= 20 ? "bg-warn" : "bg-neg";
   const countdown = formatResetCountdown(resetsAt);
 
   return (
-    <div className="space-y-1">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 text-xs">
-        <span className="line-clamp-2 break-words text-ink-soft">{label}</span>
-        <span className="whitespace-nowrap text-right font-medium tabular-nums text-ink">
-          {unavailable ? "—" : `${Math.round(val)}% left`}
-        </span>
-        {countdown && !unavailable && <p className="col-span-2 text-xs text-ink-muted">
-          {countdown === "Resets soon" ? countdown : `Resets in ${countdown}`}
-        </p>}
-      </div>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-inset">
+    <div className="grid grid-cols-[minmax(0,1fr)_min(32%,8rem)_auto] items-center gap-x-2 text-xs">
+      <span className="line-clamp-2 break-words text-ink-soft">{label}</span>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
         {!unavailable && <div className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-150 ${barColor}`}
           style={{ width: `${val}%` }} />}
       </div>
+      <span className="whitespace-nowrap text-right font-medium tabular-nums text-ink">
+        {unavailable ? "—" : `${Math.round(val)}% left`}
+      </span>
+      {countdown && !unavailable && <p className="col-span-3 text-2xs text-ink-muted">
+        {countdown === "Resets soon" ? countdown : `Resets in ${countdown}`}
+      </p>}
     </div>
   );
 }

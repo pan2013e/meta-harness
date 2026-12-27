@@ -93,7 +93,7 @@ impl SwitchEngine {
         };
 
         tracing::debug!(adapter = %member.adapter_id, workspace_ready_ms, acp_ready_ms = launch_start.elapsed().as_millis(), "Harness startup timings");
-        *managed.active_turn_id.write().await = Some(turn_id.to_owned());
+        managed.begin_turn(turn_id).await;
 
         let adapter_pref = self
             .store

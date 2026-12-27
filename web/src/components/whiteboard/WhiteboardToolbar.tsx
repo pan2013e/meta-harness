@@ -3,7 +3,7 @@ import { IconButton } from "../common/IconButton";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { ModalDialog } from "../modals/ModalDialog";
 import { Tooltip } from "../common/Tooltip";
-import { MoreHorizontal, Play } from "lucide-react";
+import { MoreHorizontal, Play, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   Archive,
@@ -108,6 +108,7 @@ export function WhiteboardToolbar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [mobileHistory, setMobileHistory] = useState(false);
   const { openMenu, contextMenu } = useContextMenu("Sketchboard actions");
   const boardMenu = useRef<HTMLDivElement>(null);
@@ -143,10 +144,11 @@ export function WhiteboardToolbar({
 
   return (
     <div role="toolbar" aria-label="Sketchboard tools"
-      className="sketchboard-toolbar relative z-30 flex flex-nowrap items-center justify-between gap-2 border-b border-line bg-panel px-2 py-1 max-sm:h-12 sm:flex-wrap">
+      data-split={isSplit || undefined}
+      className="sketchboard-toolbar relative z-30 flex h-10 flex-nowrap items-center justify-between gap-1 border-b border-line bg-panel px-2 pointer-coarse:h-12">
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Board selector dropdown */}
-        <div className="relative min-w-0" ref={boardMenu}>
+        <div className="relative min-w-0 max-w-52" ref={boardMenu}>
           <Button variant="plain"
             type="button"
             aria-expanded={boardMenuOpen}
@@ -155,11 +157,11 @@ export function WhiteboardToolbar({
               setHistoryOpen(false);
               setExportOpen(false);
             }}
-            className="inline-flex h-7 max-w-52 items-center gap-2 rounded-md border border-line bg-elevated px-2 text-xs font-medium text-ink hover:border-line-strong hover:bg-hover max-sm:min-h-10 max-sm:max-w-[53vw]"
+            className="flex h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-ink hover:bg-hover pointer-coarse:min-h-11"
           >
             <span className="truncate">{activeBoard ? sketchboardTitle(activeBoard.title) : "Select Sketchboard"}</span>
             {activeBoard && (
-              <span className="shrink-0 text-2xs tabular-nums text-ink-muted" aria-label="Board revision">
+              <span className="board-wide shrink-0 text-2xs tabular-nums text-ink-muted" aria-label="Board revision">
                 Rev {activeBoard.revision}
               </span>
             )}
@@ -319,22 +321,24 @@ export function WhiteboardToolbar({
         </div>
 
         {hasActiveSession && activeBoard && activeBoard.archived_at == null && (
-          <div className="hidden sm:block">
+          <div className="board-wide shrink-0">
             <Button size="sm" icon={Pin} aria-pressed={isSessionFocused}
               onClick={() => void onFocusForSession(isSessionFocused ? null : activeBoard.id)}>
               {isSessionFocused ? "Focused" : "Focus"}
             </Button>
           </div>
         )}
-        {activeBoard && <Button size="sm" className="min-h-10 sm:hidden" onClick={onFitBoard}>Focus</Button>}
-        {onRunPlan && <div className="hidden sm:block">
+        {searchQuery
+          ? <Button size="sm" className="board-compact" icon={X} onClick={() => onSearchChange("")}>Clear filter</Button>
+          : activeBoard && <Button size="sm" className="board-compact" onClick={onFitBoard}>Focus</Button>}
+        {onRunPlan && <div className="board-wide shrink-0">
           <Tooltip text={canRunPlan ? "Preview and run selected tasks" : "Choose a group or select a task card"}>
             <Button size="sm" icon={Play} disabled={!canRunPlan} onClick={onRunPlan}>Run as plan</Button>
           </Tooltip>
         </div>}
 
         {/* Quick Search */}
-        <div className="sketchboard-label">
+        <div className="board-wide">
           <SearchInput
             size="sm"
             ariaLabel="Filter cards"
@@ -346,14 +350,19 @@ export function WhiteboardToolbar({
         </div>
       </div>
 
-      <div className="sm:hidden">
+      <div className="board-compact">
+        {canSplit && <IconButton icon={isSplit ? Maximize2 : Columns2} label={isSplit ? "Full tab, open Sketchboard" : "Split Sketchboard beside chat"} onClick={onToggleSplit} />}
         <IconButton icon={MoreHorizontal} label="More Sketchboard actions" aria-haspopup="menu"
           onClick={(event) => openMenu(contextMenuLocation(event, event.currentTarget), [
+            { label: "Filter cards", icon: Search, action: () => setFilterOpen(true) },
             { label: "Undo", icon: Undo2, disabled: !canUndo, action: onUndo },
             { label: "Redo", icon: Redo2, disabled: !canRedo, action: onRedo },
             { label: "Arrange", icon: LayoutGrid, disabled: !activeBoard, action: onAutoArrange },
             { label: "History", icon: History, disabled: !activeBoard, action: () => { setMobileHistory(true); onOpenHistory(); } },
             { label: "Export Markdown", icon: Download, disabled: !activeBoard, action: () => onExportDownload("markdown") },
+            { label: "Export JSON", icon: Download, disabled: !activeBoard, action: () => onExportDownload("json") },
+            { label: "Copy Markdown", icon: Copy, disabled: !activeBoard, action: onCopyMarkdown },
+            { label: "Quote board in chat", icon: MessageSquareQuote, disabled: !activeBoard, action: onQuote },
             { label: "Copy board link", icon: Link2, disabled: !activeBoard, action: onCopyLink },
             ...(hasActiveSession && activeBoard && activeBoard.archived_at == null ? [{
               label: isSessionFocused ? "Unpin board from session" : "Pin board to session", icon: Pin,
@@ -361,8 +370,16 @@ export function WhiteboardToolbar({
             }] : []),
             ...(onRunPlan ? [{ label: "Run as plan", icon: Play, action: onRunPlan, disabled: !canRunPlan }] : []),
           ])} />
+        {isSplit && onCloseSplit && <IconButton icon={X} label="Close Sketchboard split" onClick={onCloseSplit} />}
       </div>
       {contextMenu}
+      {filterOpen && <ModalDialog label="Filter cards" className="max-w-sm bg-panel p-3" onClose={() => setFilterOpen(false)}>
+        <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); setFilterOpen(false); }}>
+          <SearchInput autoFocus ariaLabel="Filter cards" placeholder="Filter cards…" value={searchQuery}
+            onChange={onSearchChange} className="min-w-0 flex-1" />
+          <Button type="submit">Done</Button>
+        </form>
+      </ModalDialog>}
       {mobileHistory && activeBoard && (
         <ModalDialog label="Sketchboard history" className="max-w-lg border border-line bg-panel"
           onClose={() => setMobileHistory(false)}>
@@ -371,7 +388,7 @@ export function WhiteboardToolbar({
         </ModalDialog>
       )}
       {/* Desktop action bar */}
-      <div className="hidden items-center gap-1 sm:flex">
+      <div className="board-wide shrink-0 items-center gap-1">
         <Button variant="plain"
           type="button"
           aria-label="Undo"

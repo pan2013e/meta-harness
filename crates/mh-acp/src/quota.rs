@@ -1,7 +1,9 @@
 mod claude;
 mod profile_account;
-pub(crate) use claude::prepare_claude_turn;
 use claude::probe_claude_live;
+pub(crate) use claude::{
+    ClaudeWorkerLease, acquire_claude_worker_lease, claude_needs_refresh, prepare_claude_turn,
+};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

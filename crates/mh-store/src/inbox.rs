@@ -172,74 +172,6 @@ impl Store {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_position_stops_before_an_unfinished_reply() {
-        let store = Store::open_in_memory().unwrap();
-        store.conn().unwrap().execute_batch(
-            "INSERT INTO sessions(id,title,created_at,updated_at) VALUES ('chat','Chat',1,2);
-             INSERT INTO turn_trajectories(turn_id,session_id,member_handle,adapter_id,status,started_at)
-                 VALUES ('turn','chat','codex','codex','running',1);
-             INSERT INTO messages(seq,id,session_id,chain_id,sender_kind,sender_id,kind,content,turn_id,metadata_json,created_at) VALUES
-                 (5,'partial','chat','chain','member','codex','text','working','turn','{\"streaming\":true}',2),
-                 (6,'later','chat','chain','user','user','text','next',NULL,'{}',3);",
-        ).unwrap();
-        assert_eq!(store.mark_inbox_seen("chat", 6).unwrap(), 4);
-        assert_eq!(store.inbox_message_positions("chat").unwrap(), (6, 4));
-        store.conn().unwrap().execute_batch(
-            "UPDATE turn_trajectories SET status = 'completed' WHERE turn_id = 'turn';
-             UPDATE messages SET metadata_json = '{\"turn_complete\":true}', content = 'completed' WHERE id = 'partial';",
-        ).unwrap();
-        let recap = store.inbox_recap_messages("chat", 4, None).unwrap();
-        assert_eq!(recap[0].content, "completed");
-        assert_eq!(store.mark_inbox_seen("chat", 6).unwrap(), 6);
-    }
-
-    #[test]
-    fn inbox_filters_and_indexes_recovery_dispatches_and_recent_results() {
-        let store = Store::open_in_memory().unwrap();
-        store.conn().unwrap().execute_batch(
-            "INSERT INTO sessions(id,title,created_at,updated_at) VALUES
-                ('active','Active',1,2),('old','Old',1,2),('failed','Failed',1,2);
-             INSERT INTO messages(id,session_id,chain_id,sender_kind,sender_id,kind,content,metadata_json,created_at) VALUES
-                ('malformed','active','chain','member','codex','text','bad','{',1),
-                ('resolved','active','chain','member','codex','text','bad','{\"error_reason\":\"merge_unresolved\"}',2),
-                ('new-task','active','chain','user','user','text','new task','{}',3),
-                ('latest','active','chain','member','codex','text','bad','{\"error_reason\":\"worker_branch\"}',4),
-                ('pending','active','chain','member','codex','dispatch_card','approval','{\"status\":\"awaiting_confirmation\"}',5),
-                ('forked','old','chain','member','codex','dispatch_card','approval','{\"status\":\"awaiting_confirmation\",\"forked_history\":true}',5);
-             INSERT INTO turn_trajectories(turn_id,session_id,member_handle,adapter_id,status,started_at,finished_at) VALUES
-                ('t1','active','codex','codex','completed',1,50),
-                ('t2','active','codex','codex','completed',1,60),
-                ('t3','old','codex','codex','completed',1,5),
-                ('t4','failed','codex','codex','failed',1,70);",
-        ).unwrap();
-        assert_eq!(
-            store.inbox_dispatch_sessions().unwrap(),
-            HashSet::from(["active".into()])
-        );
-        let recoveries = store.inbox_recoveries().unwrap();
-        assert_eq!(recoveries.len(), 1);
-        assert_eq!(recoveries["active"].0, "latest");
-        assert_eq!(
-            store.inbox_recent_results(10).unwrap(),
-            HashMap::from([("active".into(), 60)])
-        );
-        assert_eq!(
-            store.inbox_recent_review_sessions(10).unwrap(),
-            HashSet::from(["active".into()])
-        );
-        let query =
-            format!("EXPLAIN QUERY PLAN SELECT id FROM messages WHERE {RECOVERY_CANDIDATE}");
-        let conn = store.conn().unwrap();
-        let plan: String = conn.query_row(&query, [], |row| row.get(3)).unwrap();
-        assert!(plan.contains("idx_messages_inbox_recovery"), "{plan}");
-    }
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct InboxProgress {
     pub seen_seq: i64,
@@ -326,5 +258,73 @@ impl Store {
         Ok(self.conn()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM inbox_dismissed_follow_ups WHERE session_id = ?1 AND follow_up = ?2)",
             params![session, key], |row| row.get(0))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_position_stops_before_an_unfinished_reply() {
+        let store = Store::open_in_memory().unwrap();
+        store.conn().unwrap().execute_batch(
+            "INSERT INTO sessions(id,title,created_at,updated_at) VALUES ('chat','Chat',1,2);
+             INSERT INTO turn_trajectories(turn_id,session_id,member_handle,adapter_id,status,started_at)
+                 VALUES ('turn','chat','codex','codex','running',1);
+             INSERT INTO messages(seq,id,session_id,chain_id,sender_kind,sender_id,kind,content,turn_id,metadata_json,created_at) VALUES
+                 (5,'partial','chat','chain','member','codex','text','working','turn','{\"streaming\":true}',2),
+                 (6,'later','chat','chain','user','user','text','next',NULL,'{}',3);",
+        ).unwrap();
+        assert_eq!(store.mark_inbox_seen("chat", 6).unwrap(), 4);
+        assert_eq!(store.inbox_message_positions("chat").unwrap(), (6, 4));
+        store.conn().unwrap().execute_batch(
+            "UPDATE turn_trajectories SET status = 'completed' WHERE turn_id = 'turn';
+             UPDATE messages SET metadata_json = '{\"turn_complete\":true}', content = 'completed' WHERE id = 'partial';",
+        ).unwrap();
+        let recap = store.inbox_recap_messages("chat", 4, None).unwrap();
+        assert_eq!(recap[0].content, "completed");
+        assert_eq!(store.mark_inbox_seen("chat", 6).unwrap(), 6);
+    }
+
+    #[test]
+    fn inbox_filters_and_indexes_recovery_dispatches_and_recent_results() {
+        let store = Store::open_in_memory().unwrap();
+        store.conn().unwrap().execute_batch(
+            "INSERT INTO sessions(id,title,created_at,updated_at) VALUES
+                ('active','Active',1,2),('old','Old',1,2),('failed','Failed',1,2);
+             INSERT INTO messages(id,session_id,chain_id,sender_kind,sender_id,kind,content,metadata_json,created_at) VALUES
+                ('malformed','active','chain','member','codex','text','bad','{',1),
+                ('resolved','active','chain','member','codex','text','bad','{\"error_reason\":\"merge_unresolved\"}',2),
+                ('new-task','active','chain','user','user','text','new task','{}',3),
+                ('latest','active','chain','member','codex','text','bad','{\"error_reason\":\"worker_branch\"}',4),
+                ('pending','active','chain','member','codex','dispatch_card','approval','{\"status\":\"awaiting_confirmation\"}',5),
+                ('forked','old','chain','member','codex','dispatch_card','approval','{\"status\":\"awaiting_confirmation\",\"forked_history\":true}',5);
+             INSERT INTO turn_trajectories(turn_id,session_id,member_handle,adapter_id,status,started_at,finished_at) VALUES
+                ('t1','active','codex','codex','completed',1,50),
+                ('t2','active','codex','codex','completed',1,60),
+                ('t3','old','codex','codex','completed',1,5),
+                ('t4','failed','codex','codex','failed',1,70);",
+        ).unwrap();
+        assert_eq!(
+            store.inbox_dispatch_sessions().unwrap(),
+            HashSet::from(["active".into()])
+        );
+        let recoveries = store.inbox_recoveries().unwrap();
+        assert_eq!(recoveries.len(), 1);
+        assert_eq!(recoveries["active"].0, "latest");
+        assert_eq!(
+            store.inbox_recent_results(10).unwrap(),
+            HashMap::from([("active".into(), 60)])
+        );
+        assert_eq!(
+            store.inbox_recent_review_sessions(10).unwrap(),
+            HashSet::from(["active".into()])
+        );
+        let query =
+            format!("EXPLAIN QUERY PLAN SELECT id FROM messages WHERE {RECOVERY_CANDIDATE}");
+        let conn = store.conn().unwrap();
+        let plan: String = conn.query_row(&query, [], |row| row.get(3)).unwrap();
+        assert!(plan.contains("idx_messages_inbox_recovery"), "{plan}");
     }
 }

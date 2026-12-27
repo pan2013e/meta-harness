@@ -1,3 +1,4 @@
+import { MemorySettings } from "./MemorySettings";
 import { NumberStepper } from "../common/NumberStepper";
 import { DEFAULT_HOPS } from "./HopLimitSettings";
 import { DraftSessionSettings } from "./DraftSessionSettings";
@@ -95,7 +96,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const [conversationHarness, setConversationHarness] = useState<string | null>(null);
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
-  const [mobileDetail, setMobileDetail] = useState(false);
+  const [mobileDetail, setMobileDetail] = useState(section === "memory");
   const [appHopDefault, setAppHopDefault] = useState<number>();
   const [savingHopDefault, setSavingHopDefault] = useState(false);
   useEffect(() => {
@@ -427,6 +428,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               </div>
               {section === "session" && activeSession && <p className="mt-0.5 truncate text-xs text-ink-muted">{activeSession.title}</p>}
             </header>}
+            {section === "memory" && <MemorySettings onNavigate={closeSettings} key={activeProjectId ?? "standalone"} />}
             {section === "personas" && <GlobalPersonas />}
             {section === "experimental" && <ExperimentalSettings />}
             {section === "notifications" && <NotificationSettings />}
@@ -749,7 +751,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               return (
               <div className="space-y-4">
                 <section className="settings-card space-y-2">
-                  <h3 className="settings-heading">Composer</h3>
+                  <h3 className="settings-heading">Chat</h3>
                   <SettingRow htmlFor="check-message-spelling" label="Check spelling in messages">
                     <Switch id="check-message-spelling" checked={checkMessageSpelling}
                       className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onChange={setCheckMessageSpelling} />
@@ -924,7 +926,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           header={
                             <div className="min-w-0 space-y-2">
                               <div className="flex min-w-0 items-center gap-2">
-                                <HarnessAvatar handle={probe.adapter_id} accentColor={probe.accent_color} size="sm" />
+                                <HarnessAvatar handle={probe.adapter_id} adapterId={probe.adapter_id} size="sm" />
                                 <Tooltip asChild text={probe.display_name}>
                                   <h3 tabIndex={0} className="min-w-0 truncate text-sm font-semibold">{probe.display_name}</h3>
                                 </Tooltip>
@@ -1020,7 +1022,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <div className="flex items-start gap-2.5 min-w-0">
                               <HarnessAvatar
                                 handle={probe.adapter_id}
-                                accentColor={probe.accent_color}
+                                adapterId={probe.adapter_id}
                                 size="sm"
                               />
                               <div className="min-w-0">

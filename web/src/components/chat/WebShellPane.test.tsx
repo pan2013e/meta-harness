@@ -237,6 +237,7 @@ it("keeps the shell connection across tab switches and closes it on middle-click
   await useAppStore.getState().openSessionTab(session.id);
   render(<WorkspaceTabs><p>Chat content</p></WorkspaceTabs>);
   fireEvent.click(screen.getByRole("button", { name: "Open shell" }));
+  expect(screen.getByRole("button", { name: "Close Shell test tab" })).toBeTruthy();
   const terminal = await screen.findByRole("region", { name: "In-web session shell" });
   await waitFor(() => expect(connect).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("button", { name: "Return to chat" }));
@@ -245,11 +246,11 @@ it("keeps the shell connection across tab switches and closes it on middle-click
   expect(screen.getByRole("region", { name: "In-web session shell" })).toBe(terminal);
   expect(close).not.toHaveBeenCalled();
 
-  const shellTab = screen.getByRole("button", { name: "Shell · Shell test" });
+  const shellTab = screen.getByRole("button", { name: "Shell" });
   fireEvent(shellTab, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
-  expect(screen.queryByRole("button", { name: "Shell · Shell test" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Shell" })).toBeNull();
   expect(close).toHaveBeenCalledOnce();
-  expect(screen.getByRole("button", { name: "Shell test" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("heading", { name: "Shell test" }).getAttribute("aria-current")).toBe("page");
 });
 
 it("uses the terminal selection and xterm's paste handling for the desktop menu", async () => {

@@ -57,32 +57,32 @@
 :root,
 [data-theme="obsidian"] {
   color-scheme: dark;
-  --mh-app: #090b10;
-  --mh-panel: #0e1219;
-  --mh-elevated: #151b26;
-  --mh-hover: #1c2433;
-  --mh-inset: #06080c;
+  --mh-app: #191817;
+  --mh-panel: #201f1d;
+  --mh-elevated: #282724;
+  --mh-hover: #302e2b;
+  --mh-inset: #141312;
   --mh-terminal-bg: var(--mh-inset);
-  --mh-terminal-selection: rgba(99, 102, 241, 0.28);
-  --mh-line: rgba(148, 163, 184, 0.14);
-  --mh-line-strong: rgba(148, 163, 184, 0.26);
-  --mh-ink: #f1f5f9;
-  --mh-ink-soft: #b8c4d6;
-  --mh-ink-muted: #8a97ad;
-  --mh-brand: #5658eb;
-  --mh-on-brand: #ffffff;
+  --mh-terminal-selection: rgba(217, 119, 87, 0.28);
+  --mh-line: rgba(244, 240, 232, 0.08);
+  --mh-line-strong: rgba(244, 240, 232, 0.16);
+  --mh-ink: #eeece7;
+  --mh-ink-soft: #b8b3aa;
+  --mh-ink-muted: #a39d94;
+  --mh-brand: #d97757;
+  --mh-on-brand: #140e09;
   --mh-on-neg: #19090d;
-  --mh-brand-hover: #4f46e5;
-  --mh-brand-soft: rgba(99, 102, 241, 0.15);
-  --mh-brand-ink: #a5b4fc;
-  --mh-pos: #34d399;
-  --mh-pos-soft: rgba(16, 185, 129, 0.13);
-  --mh-warn: #fbbf24;
-  --mh-warn-soft: rgba(245, 158, 11, 0.14);
-  --mh-neg: #fb7185;
-  --mh-neg-soft: rgba(244, 63, 94, 0.14);
-  --mh-skill: #38bdf8;
-  --mh-skill-soft: rgba(56, 189, 248, 0.14);
+  --mh-brand-hover: #e68a6b;
+  --mh-brand-soft: rgba(217, 119, 87, 0.14);
+  --mh-brand-ink: #eba085;
+  --mh-pos: #62c996;
+  --mh-pos-soft: rgba(82, 183, 136, 0.13);
+  --mh-warn: #e9b949;
+  --mh-warn-soft: rgba(233, 185, 73, 0.14);
+  --mh-neg: #f58989;
+  --mh-neg-soft: rgba(229, 107, 111, 0.14);
+  --mh-skill: #84c9ed;
+  --mh-skill-soft: rgba(132, 201, 237, 0.14);
 }
 
 /* 2. Tokyo Night */
@@ -95,8 +95,8 @@
   --mh-inset: #12131c;
   --mh-terminal-bg: var(--mh-inset);
   --mh-terminal-selection: rgba(122, 162, 247, 0.26);
-  --mh-line: rgba(122, 162, 247, 0.15);
-  --mh-line-strong: rgba(122, 162, 247, 0.30);
+  --mh-line: rgba(122, 162, 247, 0.09);
+  --mh-line-strong: rgba(122, 162, 247, 0.18);
   --mh-ink: #c8d3f5;
   --mh-ink-soft: #9aa5ce;
   --mh-ink-muted: #929dc5;
@@ -110,7 +110,7 @@
   --mh-pos-soft: rgba(158, 206, 106, 0.14);
   --mh-warn: #e0af68;
   --mh-warn-soft: rgba(224, 175, 104, 0.15);
-  --mh-neg: #f7768e;
+  --mh-neg: #ff899d;
   --mh-neg-soft: rgba(247, 118, 142, 0.14);
   --mh-skill: #7dcfff;
   --mh-skill-soft: rgba(125, 207, 255, 0.15);
@@ -126,8 +126,8 @@
   --mh-inset: #11111b;
   --mh-terminal-bg: var(--mh-inset);
   --mh-terminal-selection: rgba(203, 166, 247, 0.24);
-  --mh-line: rgba(180, 190, 254, 0.14);
-  --mh-line-strong: rgba(203, 166, 247, 0.30);
+  --mh-line: rgba(180, 190, 254, 0.09);
+  --mh-line-strong: rgba(203, 166, 247, 0.18);
   --mh-ink: #cdd6f4;
   --mh-ink-soft: #a6adc8;
   --mh-ink-muted: #a1a7bd;
@@ -141,7 +141,7 @@
   --mh-pos-soft: rgba(166, 227, 161, 0.14);
   --mh-warn: #f9e2af;
   --mh-warn-soft: rgba(249, 226, 175, 0.15);
-  --mh-neg: #f38ba8;
+  --mh-neg: #ff9ab4;
   --mh-neg-soft: rgba(243, 139, 168, 0.15);
   --mh-skill: #89dceb;
   --mh-skill-soft: rgba(137, 220, 235, 0.15);
@@ -150,31 +150,31 @@
 /* 4. Paper Daylight (high-contrast crisp light mode) */
 [data-theme="daylight"] {
   color-scheme: light;
-  --mh-app: #f4f6f9;
-  --mh-panel: #ffffff;
-  --mh-elevated: #f8fafc;
-  --mh-hover: #eef2f7;
-  --mh-inset: #f1f4f8;
-  --mh-terminal-bg: var(--mh-elevated);
-  --mh-terminal-selection: rgba(79, 70, 229, 0.22);
-  --mh-line: rgba(15, 23, 42, 0.10);
-  --mh-line-strong: rgba(15, 23, 42, 0.22);
-  --mh-ink: #0f172a;
-  --mh-ink-soft: #334155;
-  --mh-ink-muted: #526177;
-  --mh-brand: #4f46e5;
-  --mh-on-brand: #ffffff;
+  --mh-app: #faf9f5;
+  --mh-panel: #f4f2ec;
+  --mh-elevated: #ffffff;
+  --mh-hover: #ece9e1;
+  --mh-inset: #f0eee7;
+  --mh-terminal-bg: var(--mh-inset);
+  --mh-terminal-selection: rgba(198, 97, 63, 0.22);
+  --mh-line: rgba(31, 29, 25, 0.09);
+  --mh-line-strong: rgba(31, 29, 25, 0.18);
+  --mh-ink: #1f1e1b;
+  --mh-ink-soft: #54514a;
+  --mh-ink-muted: #676258;
+  --mh-brand: #c6613f;
+  --mh-on-brand: #160b05;
   --mh-on-neg: #ffffff;
-  --mh-brand-hover: #4338ca;
-  --mh-brand-soft: rgba(79, 70, 229, 0.10);
-  --mh-brand-ink: #4338ca;
-  --mh-pos: #047857;
+  --mh-brand-hover: #d37150;
+  --mh-brand-soft: rgba(198, 97, 63, 0.10);
+  --mh-brand-ink: #963f22;
+  --mh-pos: #036649;
   --mh-pos-soft: rgba(5, 150, 105, 0.10);
-  --mh-warn: #92400e;
+  --mh-warn: #873908;
   --mh-warn-soft: rgba(217, 119, 6, 0.12);
-  --mh-neg: #b91c1c;
+  --mh-neg: #ab2323;
   --mh-neg-soft: rgba(220, 38, 38, 0.10);
-  --mh-skill: #0369a1;
+  --mh-skill: #075983;
   --mh-skill-soft: rgba(2, 132, 199, 0.11);
 }
 
@@ -232,9 +232,28 @@ samp,
 }
 
 @layer components {
+  .workspace-action {
+    @apply flex min-h-8 w-full items-center justify-between gap-2.5 rounded-control px-2.5 py-1.5 text-left text-ink hover:bg-hover pointer-coarse:min-h-11;
+  }
+  .workspace-action-label {
+    @apply inline-flex shrink-0 items-center gap-2.5;
+  }
+  .workspace-action-label > svg {
+    @apply size-3.5 shrink-0 text-ink-muted;
+  }
+
+  .segment-group {
+    @apply inline-flex max-w-full flex-wrap gap-0.5 bg-inset p-[3px] ring-1 ring-line/70;
+    border-radius: calc(var(--corner-control) + 3px);
+  }
+
+  .segment-option {
+    @apply min-h-7 rounded-control px-2.5 text-xs text-ink-muted hover:text-ink aria-pressed:bg-elevated aria-pressed:font-medium aria-pressed:text-ink aria-pressed:shadow-xs aria-pressed:ring-1 aria-pressed:ring-line/60 pointer-coarse:min-h-11;
+  }
+
   .workspace-header {
     @apply flex shrink-0 items-center border-b border-line bg-panel;
-    --workspace-header-height: 2.75rem;
+    --workspace-header-height: 2.5rem;
     height: calc(var(--workspace-header-height) + var(--workspace-header-inset, 0px));
     padding-block-start: var(--workspace-header-inset, 0px);
   }
@@ -289,11 +308,11 @@ samp,
     --select-inset-right: env(safe-area-inset-right, 0px);
     --select-inset-bottom: env(safe-area-inset-bottom, 0px);
     --select-inset-left: env(safe-area-inset-left, 0px);
-    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl outline-none;
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-menu border-0 bg-elevated p-1 text-ink shadow-lg ring-1 ring-line-strong outline-none;
     overscroll-behavior: contain;
   }
 
-  .mh-select-popover::backdrop {
+  .action-menu::backdrop, .mh-select-popover::backdrop {
     pointer-events: none;
   }
 
@@ -379,7 +398,8 @@ samp,
   }
 
   dialog::backdrop {
-    background: rgb(3 6 14 / 68%);
+    background: rgb(0 0 0 / 42%);
+    backdrop-filter: blur(3px);
   }
 
   input[type="search"]::-webkit-search-cancel-button {
@@ -410,7 +430,7 @@ details[open] > summary .details-chevron {
   :where(button, select, summary, [role="button"]) { touch-action: manipulation; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 36px; }
   .workspace-header > div > button, .workspace-header > div > div > button { min-width: 36px; justify-content: center; }
-  .workspace-header nav { touch-action: pan-x; }
+  .workspace-tab-strip { touch-action: pan-x; }
   .sketchboard-toolbar button, .sketchboard-dock button { min-height: 36px; min-width: 36px; flex-shrink: 0; }
   .sketchboard-port { opacity: 1; }
   [data-wb-viewport] { -webkit-touch-callout: none; }
@@ -423,7 +443,20 @@ details[open] > summary .details-chevron {
 }
 
 @media (max-width: 639px) {
-  .workspace-header { --workspace-header-height: 46px; }
+  .draft-workspace-controls:has(.draft-mode-selector) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 10rem);
+  }
+  .draft-workspace-controls:has(.draft-mode-selector) .draft-project-trigger {
+    width: 100%;
+    padding-inline: .625rem;
+    gap: .375rem;
+  }
+  .draft-workspace-controls:has(.draft-mode-selector) .draft-project-trigger .font-mono { display: none; }
+  .draft-project-trigger svg { flex-shrink: 0; }
+  .draft-workspace-controls:has(.draft-mode-selector) .draft-project-menu { left: 0; translate: none; }
+  .draft-workspace-controls > p { grid-column: 1 / -1; }
+  .workspace-header { --workspace-header-height: 40px; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 32px; justify-content: center; }
   .workspace-header > button, .workspace-header > div > button { min-width: 34px; }
   .workspace-header [data-header-menu] button { min-height: 36px; justify-content: space-between; }
@@ -446,17 +479,20 @@ details[open] > summary .details-chevron {
   .turn-outcome button { grid-column: 3; grid-row: 1; min-height: 30px; }
   .turn-outcome summary { padding-block: 3px; }
 
-  .composer-field { padding: 10px; }
+  /* Match the 5px inset of the 34px discs and the text line’s top leading. */
+  .composer-field { padding: 8px 8px 8px 13px; }
+  .composer-field .mention-editor { margin-bottom: 4px; }
+  .composer-field .composer-toolbar { margin-bottom: 0; }
   .composer-field [contenteditable], .composer-field .editor-placeholder { font-size: 16px; line-height: 1.45; }
-  .composer-field [contenteditable], .composer-field .mention-editor { min-height: 36px; }
+  .composer-field [contenteditable], .composer-field .mention-editor { min-height: 32px; }
   .composer-field .mention-editor { max-height: min(180px, max(36px, calc(var(--workspace-height, 100dvh) * .35))); }
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
-  .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; min-width: 0; }
-  .composer-toolbar[data-running="true"] { flex-wrap: wrap; }
+  .composer-routing { flex: 1; justify-content: space-between; flex-wrap: nowrap; gap: 4px; min-width: 0; }
+  .composer-model-trigger > svg:first-child { display: none; }
   .composer-routing > div:first-child { min-width: 0; }
-  .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 3px; }
+  .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 4px; }
   .composer-model-trigger {
-    max-width: 100%; min-height: 34px; font-size: 13px; padding-inline: 8px;
+    max-width: 100%; min-height: 34px; font-size: 13px; padding-inline: 0; gap: 3px;
   }
   .composer-secondary { display: contents; }
   .composer-permission, .composer-meter button, .composer-send-actions > button {
@@ -466,7 +502,26 @@ details[open] > summary .details-chevron {
   .composer-permission, .composer-meter button { border: 0; background: transparent; }
   .composer-permission > :not(:first-child), .composer-meter button span { display: none; }
   .composer-permission > svg, .composer-meter svg { width: 18px; height: 18px; }
-  .composer-send-actions > button:last-child { margin-left: 3px; gap: 0; padding: 0; line-height: 0; }
+  /* Keep the button's full touch area around the smaller visual disc. */
+  .composer-send-actions > :is(.composer-stop-btn, .composer-send-btn) {
+    position: relative;
+    isolation: isolate;
+    border: none;
+    background: transparent;
+    border-radius: 50%;
+  }
+  .composer-send-actions > :is(.composer-stop-btn, .composer-send-btn)::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--mh-hover);
+  }
+  .composer-send-actions > .composer-send-btn::before { background: var(--mh-brand); }
+  .composer-send-actions > .composer-send-btn:enabled:hover::before { background: var(--mh-brand-hover); }
+  .composer-send-actions > button:last-child { margin-left: 0; gap: 0; padding: 0; line-height: 0; }
   .composer-send-actions > button > svg { width: 17px; height: 17px; }
   .composer-send-actions > button.composer-send-btn:not([aria-busy="true"]) > svg { transform: translate(-1px, 0.5px); }
   .composer-toolbar [class*="bottom-full"] {
@@ -474,10 +529,16 @@ details[open] > summary .details-chevron {
   }
 }
 
+@media (max-width: 389px) {
+  .composer-toolbar[data-running="true"] { flex-wrap: wrap; }
+  .composer-toolbar[data-running="true"] .composer-routing { flex-basis: 100%; }
+}
+
 @media (pointer: coarse) and (max-width: 639px) {
   .composer-permission, .composer-meter button, .composer-send-actions > button {
     width: 44px; height: 44px;
   }
+  .composer-model-trigger { min-height: 44px; }
   .workspace-header { --workspace-header-height: 54px; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 44px; min-width: 44px; }
   .workspace-header > div > button, .workspace-header > div > div > button,
@@ -572,6 +633,7 @@ body { margin: 0; }
 .composer-toolbar .composer-send-actions > button,
 .composer-toolbar .composer-routing button[aria-haspopup] { border-radius: var(--corner-control); }
 .mh-modal:modal {
+  box-shadow: 0 20px 64px rgb(0 0 0 / 22%), 0 4px 16px rgb(0 0 0 / 12%);
   --dialog-radius: var(--corner-dialog);
   --dialog-viewport-height: min(100dvh, var(--workspace-height, 100dvh));
   --dialog-viewport-top: var(--workspace-top, 0px);
@@ -675,6 +737,13 @@ body { margin: 0; }
   container: sketchboard / inline-size;
 }
 
+.sketchboard-toolbar .board-wide { display: none; }
+.sketchboard-toolbar .board-compact { display: flex; align-items: center; gap: 0.25rem; flex-shrink: 0; }
+@container sketchboard (min-width: 960px) {
+  .sketchboard-toolbar:not([data-split]) .board-wide { display: flex; }
+  .sketchboard-toolbar:not([data-split]) .board-compact { display: none; }
+}
+
 .sketchboard-label {
   display: none;
 }
@@ -706,4 +775,30 @@ body { margin: 0; }
    ligatures is on, so diffs and commands show the characters actually typed. */
 :root:not([data-code-ligatures="on"]) :where(code, pre, kbd, samp, .font-mono) {
   font-variant-ligatures: none;
+}
+
+.editor-actions:popover-open {
+  display: grid;
+  gap: .25rem;
+}
+.editor-actions:popover-open > :is(button, a, label) {
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+  gap: .625rem;
+  padding: .375rem .75rem;
+  min-height: 2.75rem;
+  font-weight: 400;
+  color: var(--mh-ink);
+  background: transparent;
+  border-radius: var(--corner-control);
+  box-shadow: none;
+}
+.editor-actions:popover-open > :is(button, a, label):not(:disabled):hover { background: var(--mh-hover); }
+.editor-actions:popover-open .apply-branch-icon { display: block; }
+.editor-actions:popover-open > button[aria-haspopup] > svg:last-child { margin-left: auto; }
+.editor-actions:popover-open > :is(button, a) svg:first-child { width: 1rem; height: 1rem; color: var(--mh-ink-muted); }
+.editor-actions:popover-open > button[aria-label] > span:first-child { width: 1rem; height: 1rem; }
+.editor-actions:popover-open > :is(button, a)[aria-label]::after {
+  content: attr(aria-label);
 }

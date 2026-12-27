@@ -4,14 +4,14 @@ import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useChatStore } from "../../store/chatStore";
 import { useMemo } from "react";
-import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Square, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, ShieldAlert, Sparkles, Square, Terminal } from "lucide-react";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TrajectoryRow } from "../drawer/TrajectoryRow";
 import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel } from "../drawer/trajectory";
 
 export function WaitingForTurn({ waitingForApproval = false }: { waitingForApproval?: boolean }) {
   return (
-    <div role="status" className="flex w-fit items-center gap-2 rounded-lg bg-elevated/45 px-2.5 py-1.5 text-xs font-medium text-ink-muted">
+    <div role="status" className="flex w-fit items-center gap-2 py-1.5 text-xs font-medium text-ink-muted">
       {waitingForApproval
         ? <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 text-warn" />
         : <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-brand-ink motion-reduce:animate-none" />}
@@ -30,7 +30,7 @@ export function TurnActivityTimeline({
   legacySkills,
   compact = false,
   quiet = false,
-  liveLabel,
+  livePeek = false,
 }: {
   turnId: string;
   sessionId: string;
@@ -41,7 +41,7 @@ export function TurnActivityTimeline({
   legacySkills?: string[];
   compact?: boolean;
   quiet?: boolean;
-  liveLabel?: string;
+  livePeek?: boolean;
 }) {
   const expansionKey = turnId;
   const expanded = useChatStore((state) => state.expandedTurnSteps[expansionKey] === true);
@@ -96,9 +96,9 @@ export function TurnActivityTimeline({
   }, [streaming, compact, quiet, expanded, latestActivity, fallbackNotes, actor]);
 
   const summaryLabel = compact ? "Turn steps" : streaming
-    ? liveLabel ?? (waitingForApproval ? "Waiting for approval" : "Working")
+    ? (waitingForApproval ? "Waiting for approval" : "Working")
     : [
-        elapsed === null ? "Worked" : `Worked ${elapsed}s`,
+        !elapsed ? "Worked" : `Worked ${elapsed}s`,
         totalSteps > 0 ? `${totalSteps} step${totalSteps === 1 ? "" : "s"}` : null,
         editsCount > 0 ? `${editsCount} file edit${editsCount === 1 ? "" : "s"}` : null,
       ]
@@ -109,20 +109,20 @@ export function TurnActivityTimeline({
       !legacySkills?.length && !hasQuestion && !snapshotFailed && !loading && !window?.hasOlder) {
     return null;
   }
-  if (!liveLabel && !compact && streaming && !expanded && !preview && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
+  if (!livePeek && !compact && streaming && !expanded && !preview && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
     return <WaitingForTurn waitingForApproval={waitingForApproval} />;
   }
 
   const StepChevron = expanded ? ChevronDown : ChevronRight;
 
   return (
-    <div className={`my-1 rounded-lg border border-line bg-elevated/45 overflow-hidden text-xs ${compact && !expanded ? "w-fit" : ""}`}>
-      <div className="flex items-stretch">
+    <div className={`my-1 min-w-0 text-xs ${compact && !expanded ? "w-fit" : ""}`}>
+      {!livePeek && <div className="flex items-center">
         <button
           type="button"
           onClick={() => setTurnStepsExpanded(expansionKey, !expanded)}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-1.5 text-left text-ink-muted transition-colors hover:bg-hover/60 hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink max-sm:min-h-8 max-sm:text-sm"
+          className="inline-flex min-w-0 items-center gap-2 rounded-md py-1.5 pr-1 pointer-coarse:min-h-11 text-left text-ink-muted transition-colors hover:bg-hover/60 hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink"
         >
           <span className="flex min-w-0 items-center gap-2">
             {waitingForApproval && streaming ? (
@@ -135,17 +135,6 @@ export function TurnActivityTimeline({
             <span className="truncate font-medium">{summaryLabel}</span>
             {streaming && <StepChevron aria-hidden="true" className="h-3 w-3 shrink-0" />}
           </span>
-          {editsCount > 0 ? (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-pos">
-              <FileDiff aria-hidden="true" className="h-3 w-3" />
-              {editsCount}
-            </span>
-          ) : !streaming && (counters?.tool_calls ?? 0) > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs">
-              <Terminal aria-hidden="true" className="h-3 w-3" />
-              {counters?.tool_calls}
-            </span>
-          )}
         </button>
         {streaming && activeHandle && (
           <Button variant="plain"
@@ -158,10 +147,10 @@ export function TurnActivityTimeline({
             Stop
           </Button>
         )}
-      </div>
+      </div>}
 
       {preview && (
-        <div className="flex items-start gap-2 border-t border-line bg-app/35 px-3 py-2 text-xs text-ink-soft">
+        <div className="flex items-start gap-2 pl-5 py-1 text-xs text-ink-soft">
           {preview.tool
             ? <Terminal aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-ink" />
             : <Sparkles aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-ink" />}
@@ -171,7 +160,7 @@ export function TurnActivityTimeline({
       )}
 
       {expanded && (
-        <div aria-busy={loading || undefined} className={`space-y-2 overflow-y-auto border-t border-line bg-app/50 p-2.5 ${liveLabel ? "max-h-[28dvh]" : "max-h-96"}`}>
+        <div aria-busy={loading || undefined} className={`space-y-2 overflow-y-auto overscroll-contain py-2 ${livePeek ? "max-h-[min(28dvh,18rem)]" : "max-h-96"}`}>
           {(window?.hasOlder || window?.historical) && (
             <div className="flex flex-wrap items-center gap-2">
               {window.hasOlder && <button type="button" className="settings-button" disabled={loading}
@@ -189,11 +178,10 @@ export function TurnActivityTimeline({
           {fallbackNotes.map((note, idx) => (
             <div
               key={`note-${idx}`}
-              className="rounded-lg border border-line bg-panel/70 px-3 py-2 text-xs text-ink-soft whitespace-pre-wrap"
+              className="ml-2 border-l border-line-strong pl-3 py-1 text-xs text-ink-soft"
             >
-              <div className="flex items-center gap-1.5 text-2xs uppercase tracking-wider text-ink-muted mb-1">
-                <Sparkles className="w-3 h-3 text-brand-ink" />
-                <span>Progress note</span>
+              <div className="mb-1 text-xs text-ink-muted">
+                Progress note
               </div>
               <MarkdownBlock content={note.trim()} sessionId={sessionId} />
             </div>

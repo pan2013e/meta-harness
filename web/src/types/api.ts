@@ -222,6 +222,7 @@ export interface ChatMessage {
 }
 
 export interface QuestionField {
+  allow_custom?: boolean;
   key: string;
   label: string;
   description?: string | null;
@@ -625,6 +626,8 @@ export interface ChangedFile {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** What the review saw on disk. Discarding the change needs it back. */
+  fingerprint?: string;
 }
 
 export interface FileDiff {

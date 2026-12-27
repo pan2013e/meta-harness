@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+## 3.0.0
+
+### Breaking Changes & Removed
+
+- Retire the standalone **Inbox** modal and **Since you were away** recap modal. Cross-project blockers, failed checks, and recovery items now surface via Sidebar live status dots and a compact **Attention** filter pill with Snooze and Dismiss actions; unread chat messages show a quiet inline hairline **New** divider.
+- Move **Project memory** out of the top workspace bar into **Settings → Project memory** (`/memory` and the Command Palette still open it directly).
+
+### Added
+
+- Add a VS Code-style **Source Control (`Git`)** sidebar tab with branch/upstream sync, inline commit form (`POST /api/sessions/{id}/diff/commit`), changed-file list, per-file discard that only replaces the content you reviewed (`POST /api/sessions/{id}/diff/revert`), and `Apply to <branch>` / `Saved versions` actions.
+- Support direct editable Monaco file tabs (preserving models, cursor position, and Undo/Redo history across edits and live Markdown/HTML `Preview` toggles) and ETag-guarded inline editing on the modified side of the Diff Editor.
+- Allow **Shared folder** workspace mode (`shared_cwd`) alongside **Isolated worktrees** for local Git projects (on New session and Settings → Session), editing files directly on disk without auto-committing to the primary checkout branch.
+- Isolate open workspace tabs (shells, files, diffs, side chats, Sketchboards) into independent per-group-chat tab groups so switching chats restores each chat's workspace without interrupting live terminals or losing unsaved drafts.
+- Curate descriptive titles automatically for default side chats on first message, and display side-chat titles alongside member handles in tabs and menus.
+- Add an optional **Other…** free-text input alternative (`allow_other: true` default in `user_ask_question`, `"x-allow-custom": true` / string `anyOf`/`oneOf` in ACP elicitation) on multiple-choice user questions.
+- Bundle original-color SVG brand marks (from MIT-licensed Lobe Icons) for Claude, Codex, Antigravity, and Gemini, with two-character monogram fallbacks for custom personas.
+- Add a pinned **Live agent activity** strip above the composer when agents run in parallel, with per-agent step peeks and stop controls that do not shift the reading scroll position.
+
+### Changed
+
+- Redesign the visual system around a calm native-app aesthetic inspired by Claude Desktop: AA-verified warm charcoal (`Obsidian`) and warm paper (`Daylight`) palettes, harmonized `Tokyo Night` and `Catppuccin` themes, matched custom Monaco and xterm themes, concentric segmented controls, uniform menus, and tonal layering instead of heavy `1px` box outlines (keeping `Plus Jakarta Sans` + `JetBrains Mono` typography and right-aligned user bubbles).
+- Simplify the workspace header and Diff Review toolbar: slim `40px` desktop header with icon-only utility actions and a unified **Session actions** menu, single-header mobile tab switcher, inline multi-agent **Context usage** breakdown, and a single-row Diff Review toolbar with narrow-viewport overflow menus.
+- Quiet multi-agent chat flow: aligned agent header metadata, borderless step disclosures, a balanced composer with 44px mobile touch targets, and default run-level folding of routine peer handoffs, answered consults, and clean merge notices while keeping final replies, warnings, conflicts, and open user decisions visible.
+
+### Fixed
+
+- Stop Discard when Git hides local edits or a safe rename is unavailable. Report saves made through an old file handle and keep recovery copies out of workspace commits.
+- Prevent Claude Code OAuth refresh-token revocation races by coordinating active `claude-agent-acp` worker leases, passive quota probes, cross-process advisory file locking, full turn-startup refresh waits, redacted failure diagnostics with cooldown, and immediate retirement of wedged workers on `AuthenticationRequired`.
+- Fix `ContextMenu` anchor click-reopen races, top-layer popover stacking behind `<dialog>`, keyboard-only initial item focus, `Select` positioning and scrolling, and `ModalDialog` focus restoration.
+- Bound the wait for another Meta-Harness process that is refreshing the same Claude Code profile, and keep workers that are about to start a turn.
+- Broadcast `GitBranchUpdated` after File Tree mutations and untracked file saves so Source Control and diff counts stay live.
+
 ## 2.19.1
 
 ### Fixed

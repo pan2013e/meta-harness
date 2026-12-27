@@ -356,6 +356,45 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     rename_entry_new(&source, old_name, &destination, new_name)
 }
 
+/// Move a file or symbolic link to a free name in an existing folder, without
+/// ever overwriting what is there.
+pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    move_new_using(from, to, rename_entry_new)
+}
+
+fn move_new_using(
+    from: &Path,
+    to: &Path,
+    rename: fn(&Dir, &OsStr, &Dir, &OsStr) -> io::Result<()>,
+) -> io::Result<()> {
+    let (source, old_name) = parent(from, false)?;
+    let (destination, new_name) = parent(to, false)?;
+    // A create-and-copy fallback is unsafe. If the copy fails, another
+    // writer may already have replaced the destination with a different file.
+    rename(&source, old_name, &destination, new_name).map_err(|error| {
+        if exclusive_rename_unsupported(&error) {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This filesystem cannot safely move files without replacing an existing file.",
+            )
+        } else {
+            error
+        }
+    })
+}
+
+/// Some filesystems, such as exFAT and network mounts, only offer a replacing rename.
+fn exclusive_rename_unsupported(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
+    ) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rename_entry_new(source: &Dir, old: &OsStr, destination: &Dir, new: &OsStr) -> io::Result<()> {
     use std::{
@@ -661,6 +700,62 @@ mod tests {
         std::fs::create_dir(&from).unwrap();
         super::rename_new(&from, &base.join("moved-folder")).unwrap();
         assert!(base.join("moved-folder").is_dir());
+    }
+
+    #[test]
+    fn unsupported_exclusive_rename_never_starts_a_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (from, to) = (base.join("source"), base.join("destination"));
+        std::fs::write(&from, "reviewed").unwrap();
+        let attempt = || {
+            super::move_new_using(&from, &to, |_, _, _, _| {
+                Err(std::io::ErrorKind::Unsupported.into())
+            })
+        };
+        assert_eq!(
+            attempt().unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert!(!to.exists());
+        std::fs::write(&to, "late save").unwrap();
+        assert!(attempt().is_err());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "late save");
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "reviewed");
+    }
+
+    #[test]
+    fn moving_to_a_new_name_never_overwrites() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (from, taken, next) = (base.join("from"), base.join("taken"), base.join("next"));
+        std::fs::write(&taken, "existing").unwrap();
+        std::fs::write(&from, "source").unwrap();
+        assert_eq!(
+            super::move_new(&from, &taken).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "existing");
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "source");
+        super::move_new(&from, &next).unwrap();
+        assert_eq!(std::fs::read_to_string(&next).unwrap(), "source");
+        assert!(!from.exists());
+        std::fs::remove_file(&next).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../missing", &from).unwrap();
+            assert_eq!(
+                super::move_new(&from, &taken).unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            super::move_new(&from, &next).unwrap();
+            assert_eq!(
+                std::fs::read_link(&next).unwrap(),
+                std::path::Path::new("../missing")
+            );
+            std::fs::remove_file(&next).unwrap();
+        }
     }
 
     #[test]

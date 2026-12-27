@@ -4,6 +4,7 @@ import { Bookmark, History } from "lucide-react";
 import { Badge } from "../common/Badge";
 import { confirm } from "../common/confirm";
 import { LongPressArea } from "../common/LongPressArea";
+import { IconButton } from "../common/IconButton";
 import { Button } from "../common/Button";
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
 import { saveGeneratedFile } from "../common/FileDownload";
@@ -11,32 +12,30 @@ import { SearchInput } from "../common/FormControls";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlarmClock,
   Archive,
   ArchiveRestore,
   Check,
   ChevronRight,
-
-  ChevronsUpDown,
+  ChevronDown,
   FileInput,
   Copy,
   Download,
-  FolderGit2,
   FolderOpen,
   GitBranch,
   GitFork,
   Loader2,
-  MessageSquare,
-  MessageSquarePlus,
+  SquarePen,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
   Pin,
   PinOff,
   X,
-  Sparkles,
   TerminalSquare,
   Trash2,
 } from "lucide-react";
+import { attentionReason, clearAttention, openAttentionChat } from "./AttentionSync";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -46,6 +45,7 @@ import { useProjectPush } from "../../projectPush";
 import type { Session } from "../../types/api";
 import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
 
+const SourceControlPane = lazy(() => import("./SourceControlPane"));
 const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
 
 function SshBadge() {
@@ -56,7 +56,8 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
   onOpenInterruptedGit?: (target: { id: string; archived: boolean }) => void;
 } = {}) {
-  const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "files" | "git">("chats");
+  const changedCount = useAppStore(state => state.sessionDiffSummary?.diff_stat.files_changed ?? 0);
   const fileSession = useAppStore((state) => state.activeSession);
   const sessionBaseBehind = useAppStore((state) => state.sessionBaseBehind);
   const [sessionFilter, setSessionFilter] = useState("");
@@ -109,6 +110,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
   })));
 
   const [projDropdownOpen, setProjDropdownOpen] = useState(false);
+  const projectTrigger = useRef<HTMLButtonElement>(null);
   const [pendingPulls, setPendingPulls] = useState<ReadonlySet<string>>(() => new Set());
   const pullingProject = activeProjectId != null && pendingPulls.has(activeProjectId);
   const pushingProject = useProjectPush(state => activeProjectId != null && state.pending.has(activeProjectId));
@@ -152,10 +154,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
   }, [drawer]);
 
   useEffect(() => {
-    if (!drawer || contextMenu) return;
+    if ((!drawer && !projDropdownOpen) || contextMenu) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (projDropdownOpen) setProjDropdownOpen(false);
+      if (projDropdownOpen) { setProjDropdownOpen(false); projectTrigger.current?.focus(); }
       else onClose?.();
     };
     window.addEventListener("keydown", onEscape);
@@ -200,6 +202,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
     }
   };
 
+  const attention = useAppStore(state => state.attentionChats);
+  const connected = useAppStore(state => state.wsStatus === "connected");
+  const [filterAttention, setFilterAttention] = useState(false);
+  useEffect(() => { if (!attention.length) setFilterAttention(false); }, [attention.length]);
+
   if (!drawer && sidebarCollapsed) {
     return null;
   }
@@ -211,7 +218,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
     : activeProject && activeProject.kind !== "ssh"
       ? { kind: "project" as const, id: activeProject.id }
       : null;
-  const visibleSessions = sessions.filter((s) => !deletingSessionIds.includes(s.id) &&
+  const filteredAttention = attention.filter(chat =>
+    chat.title.toLowerCase().includes(sessionFilter.trim().toLowerCase()));
+  const visibleSessions = sessions.filter((s) => !filterAttention && !deletingSessionIds.includes(s.id) &&
     s.title.toLowerCase().includes(sessionFilter.trim().toLowerCase()));
   const activeSessions = visibleSessions.filter((s) => s.archived_at == null);
   const archivedSessions = visibleSessions.filter((s) => s.archived_at != null);
@@ -279,7 +288,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       filterInput.current.select();
     }} className={`workspace-sidebar flex h-full w-[264px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "workspace-drawer absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
-      <div className="workspace-header justify-between gap-2 px-4">
+      <div className="workspace-header justify-between gap-2 border-b-0 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <img src="/meta-harness.svg" alt="" className="h-7 w-7 shrink-0" />
           <span className="workspace-brand truncate text-sm font-semibold tracking-tight text-ink">Meta-Harness</span>
@@ -296,53 +305,20 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
         </Button>
       </div>
 
-      {/* Project Switcher */}
-      <div className="shrink-0 space-y-2 border-b border-line p-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-ink-muted">
-            Project
-          </span>
-          <div className="flex items-center gap-1">
-            {window.metaHarnessDesktop?.selectProjectFolder && (
-              <>
-                <Button variant="plain" type="button" aria-label="Clone repository" tooltip="Clone repository" disabled={pickingFolder}
-                  onClick={() => setFolderModalOpen(true, "clone")}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40">
-                  <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
-                </Button>
-                <Button variant="plain" type="button" aria-label="Open SSH repository (Beta)" tooltip="Open SSH repository (Beta)" disabled={pickingFolder}
-                  onClick={() => setFolderModalOpen(true, "ssh")}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40">
-                  <TerminalSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                </Button>
-              </>
-            )}
-            <Button size="sm" icon={FolderOpen} className="pointer-coarse:min-h-11" loading={pickingFolder} onClick={() => void openProjectWithNativeOrModal()}>
-              Open
-            </Button>
-          </div>
-        </div>
-
+      <div className="shrink-0 space-y-2 px-3 pb-2">
         <div className="relative">
-          <Button variant="plain"
-            type="button"
-            aria-label={activeProject?.kind === "ssh" ? `${activeProject.name} SSH` : undefined}
-            onClick={() => setProjDropdownOpen((o) => !o)}
-            className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-line bg-inset px-2.5 text-xs text-ink transition-colors hover:border-line-strong hover:bg-elevated"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              {activeProject ? (
-                <FolderGit2 className="w-3.5 h-3.5 text-brand-ink shrink-0" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 text-brand-ink shrink-0" />
-              )}
-              <span className="truncate font-medium">
-                {activeProject ? activeProject.name : "Quick Sessions"}
-              </span>
+          <div className="flex items-center gap-1">
+            <Button variant="plain" ref={projectTrigger} aria-expanded={projDropdownOpen}
+              aria-label={activeProject?.kind === "ssh" ? `${activeProject.name} SSH` : undefined}
+              onClick={() => setProjDropdownOpen(value => !value)}
+              className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2 text-sm font-medium text-ink hover:bg-hover aria-expanded:bg-hover pointer-coarse:min-h-11">
+              <span className="truncate">{activeProject?.name ?? "Quick Sessions"}</span>
               {activeProject?.kind === "ssh" && <SshBadge />}
-            </span>
-            <ChevronsUpDown className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-          </Button>
+              <ChevronDown className="size-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+            </Button>
+            <IconButton icon={FolderOpen} label="Open project folder…" loading={pickingFolder}
+              onClick={() => void openProjectWithNativeOrModal()} />
+          </div>
 
           {projDropdownOpen && (
             <>
@@ -350,7 +326,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
                 className="fixed inset-0 z-30"
                 onClick={() => setProjDropdownOpen(false)}
               />
-              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
+              <div className="absolute left-0 right-0 z-40 mt-1 max-h-[60dvh] space-y-0.5 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
+                <Button variant="ghost" icon={FolderOpen} className="w-full justify-start" disabled={pickingFolder}
+                  onClick={() => { setProjDropdownOpen(false); void openProjectWithNativeOrModal(); }}>Open project folder…</Button>
+                {window.metaHarnessDesktop?.selectProjectFolder && <>
+                  <Button variant="ghost" icon={GitFork} className="w-full justify-start" disabled={pickingFolder}
+                    onClick={() => { setProjDropdownOpen(false); setFolderModalOpen(true, "clone"); }}>Clone repository</Button>
+                  <Button variant="ghost" icon={TerminalSquare} className="w-full justify-start" disabled={pickingFolder}
+                    onClick={() => { setProjDropdownOpen(false); setFolderModalOpen(true, "ssh"); }}>Open SSH repository (Beta)</Button>
+                </>}
+                <div className="my-1 border-t border-line" />
                 <Button variant="plain"
                   type="button"
                   onClick={() => {
@@ -423,23 +408,20 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       </div>
 
       {fileTarget && (
-        <div className="flex shrink-0 border-b border-line px-3">
+        <div className="segment-group mx-3 mb-2 grid shrink-0 grid-cols-3">
           {([
             { id: "chats", label: "Chats" },
             { id: "files", label: "Files" },
+            { id: "git", label: "Git" },
           ] as const).map(({ id, label }) => (
             <Button variant="plain"
               type="button"
               key={id}
               aria-pressed={sidebarTab === id}
-              className={`-mb-px flex-1 rounded-none border-b-2 px-2 py-2 text-xs font-medium transition-colors pointer-coarse:min-h-11 ${
-                sidebarTab === id
-                  ? "border-brand text-ink"
-                  : "border-transparent text-ink-muted hover:text-ink-soft"
-              }`}
+              className="segment-option min-w-0 px-1 transition-colors"
               onClick={() => setSidebarTab(id)}
             >
-              {label}
+              {label}{id === "git" && changedCount > 0 && <span aria-hidden="true" className="ml-1 tabular-nums text-2xs text-ink-muted">{changedCount}</span>}
             </Button>
           ))}
         </div>
@@ -448,6 +430,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
         ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading files…</p>}>
           <FileTreePane key={`${fileTarget.kind}:${fileTarget.id}`} target={fileTarget} onNavigate={onNavigate}
             filterRef={filterInput}
+            writable={fileTarget.kind === "session" && !fileSession?.side_chat_parent_id && activeProject?.kind !== "ssh"} />
+        </Suspense>
+        : sidebarTab === "git" && fileTarget ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading changes…</p>}>
+          <SourceControlPane key={fileTarget.id} onNavigate={onNavigate}
+            session={fileTarget.kind === "session" ? fileSession : null}
             projectId={activeProject?.is_git_repo ? activeProject.id : undefined}
             writable={fileTarget.kind === "session" && !fileSession?.side_chat_parent_id && activeProject?.kind !== "ssh"}
             pull={activeProject?.is_git_repo && activeProject.kind !== "ssh"
@@ -457,28 +444,40 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
         </Suspense>
         : <div className="contents">
       {/* Sessions List */}
-      <div className="p-3 flex-1 overflow-y-auto space-y-2">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <SearchInput
-            size="sm"
-            inputRef={filterInput}
-            ariaLabel="Filter sessions"
-            placeholder="Filter chats"
-            value={sessionFilter}
-            onChange={setSessionFilter}
-            className="flex-1 min-w-40"
-          />
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Button size="sm" icon={MessageSquarePlus} className="pointer-coarse:min-h-11"
-              onClick={() => { startSessionDraft(); onNavigate?.(); }}>New chat</Button>
-            <Button size="sm" icon={FileInput} className="pointer-coarse:min-h-11"
-              aria-label="Import harness session" onClick={() => {
-                useAppStore.getState().setImportModalOpen(true);
-                onNavigate?.();
-              }}>Import</Button>
-          </div>
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3">
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" icon={SquarePen} className="min-w-0 flex-1 justify-start px-2 text-ink"
+            onClick={() => { startSessionDraft(); onNavigate?.(); }}>New chat</Button>
+          <IconButton icon={FileInput} label="Import harness session" onClick={() => {
+            useAppStore.getState().setImportModalOpen(true);
+            onNavigate?.();
+          }} />
         </div>
+        <SearchInput size="sm" inputRef={filterInput} ariaLabel="Filter sessions" placeholder="Filter chats"
+          value={sessionFilter} onChange={setSessionFilter} inputClassName="border-0 pointer-coarse:min-h-11" />
+        {attention.length > 0 && <Button variant="ghost" size="sm" aria-pressed={filterAttention}
+          className="w-fit self-start rounded-md px-2.5" onClick={() => setFilterAttention(value => !value)}>
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />Attention · {attention.length}
+        </Button>}
         <div className="space-y-0.5">
+          {filterAttention && filteredAttention.map(chat => {
+            const { label, clear } = attentionReason(chat);
+            return <div key={chat.session_id} className="flex items-center">
+            <Button variant="ghost" size="custom" disabled={!connected}
+              className="min-w-0 flex-1 justify-start px-2 py-2 text-left text-xs"
+              onClick={() => void openAttentionChat(chat, onNavigate)}>
+              <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-warn" />
+              <span className="min-w-0">
+                <span className="block truncate text-ink">{chat.title}</span>
+                <span className="block truncate text-ink-muted">{[label, chat.project_name, chat.parent?.[1]].filter(Boolean).join(" · ")}</span>
+              </span>
+            </Button>
+            {clear && <IconButton size="sm" disabled={!connected}
+              icon={clear === "snooze" ? AlarmClock : X} className="shrink-0 text-ink-muted"
+              label={clear === "snooze" ? `Snooze ${chat.title} for 1 hour` : `Dismiss ${chat.title}`}
+              onClick={() => void clearAttention(chat)} />}
+            </div>;
+          })}
           {activeSessions.map((s) => {
             const active = s.id === selectedSessionId;
             const isEditing = editingSessionId === s.id;
@@ -500,23 +499,20 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
                   e.preventDefault();
                   setContextMenu({ sessionId: s.id, location: contextMenuLocation(e, e.currentTarget) });
                 }}
-                className={`group relative flex cursor-pointer items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
+                className={`group relative flex min-h-8 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2.5 py-1 text-sm pointer-coarse:min-h-11 transition-colors ${
                   active
-                    ? "bg-brand-soft/80 font-medium text-ink before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-brand"
+                    ? "bg-hover font-medium text-ink"
                     : "text-ink-soft hover:bg-hover hover:text-ink"
                 }`}
               >
                 {isEditing ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
                 <Button variant="plain" type="button" aria-current={active ? "page" : undefined} aria-busy={loadingSessionId === s.id || undefined}
                   className="flex items-center gap-2 min-w-0 flex-1 text-left">
-                  {loadingSessionId === s.id ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink motion-safe:animate-spin" /> : <MessageSquare
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      active ? "text-brand-ink" : "text-ink-muted"
-                    }`}
-                  />}
                   {sessionTitle(s)}
                 </Button>}
-                <SessionActivityBadge sessionId={s.id} />
+                {loadingSessionId === s.id
+                  ? <Loader2 aria-hidden="true" className="size-3.5 shrink-0 text-ink-soft motion-safe:animate-spin" />
+                  : <SessionActivityBadge sessionId={s.id} />}
 
                 {!isEditing && (
                   <Button variant="plain"
@@ -526,9 +522,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
                     onClick={(e) => {
                       e.stopPropagation();
                       const rect = e.currentTarget.getBoundingClientRect();
+                      if (contextMenu?.location.anchor === e.currentTarget) return closeContextMenu();
                       setContextMenu({
                         sessionId: s.id,
-                        location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
+                        location: { toggleOnAnchor: true, keyboard: e.detail === 0, x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                       });
                     }}
                     className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 grid size-6 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
@@ -539,9 +536,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
               </LongPressArea>
             );
           })}
-          {activeSessions.length === 0 && (
+          {(filterAttention ? !filteredAttention.length : !activeSessions.length) && (
             <p className="text-xs text-ink-muted px-1 py-2">
-              Send a message or click New to start a session.
+              {sessionFilter ? "No matching chats." : "Send a message or click New to start a session."}
             </p>
           )}
         </div>
@@ -594,9 +591,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
                       onClick={(e) => {
                         e.stopPropagation();
                         const rect = e.currentTarget.getBoundingClientRect();
+                        if (contextMenu?.location.anchor === e.currentTarget) return closeContextMenu();
                         setContextMenu({
                           sessionId: s.id,
-                          location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
+                          location: { toggleOnAnchor: true, keyboard: e.detail === 0, x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                         });
                       }}
                       className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 grid size-6 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
@@ -612,7 +610,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
       </div>
 
       </div>}
-      <WorkspaceMenu onNavigate={onNavigate} />
+      <WorkspaceMenu />
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}
@@ -643,7 +641,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
             }] : []),
             { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
             ...(contextTarget.archived_at == null && contextTarget.project_id && contextTarget.isolation_mode === "worktree_per_member" ? [{
-              label: "Fork chat (uses current files)",
+              label: "Fork chat with current files",
               icon: GitFork,
               action: () => runSessionAction(forkSession(contextTarget.id)),
             }] : []),

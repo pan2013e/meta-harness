@@ -16,6 +16,7 @@ import {
   CircleStop,
   Copy, Check, RotateCcw,
   Crown,
+  ExternalLink,
   GitCommitHorizontal,
   GitFork,
   LayoutTemplate,
@@ -25,7 +26,6 @@ import {
   Reply,
   Send,
   ShieldAlert,
-  Sparkles,
 } from "lucide-react";
 import { reportInAppError } from "../../inAppNotifications";
 import { api, messageImageUrl } from "../../api/client";
@@ -151,10 +151,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const dispatched = message.metadata.dispatched === true;
   const failedCheckCommit = useChatStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
-  const accent = useChatStore((state) => {
-    const member = state.members.find((m) => m.handle === message.sender_id);
-    return (member && state.adapters[member.adapter_id]?.accent_color);
-  });
+  const adapterId = members.find(m => m.handle === message.sender_id)?.adapter_id;
   const [resuming, setResuming] = useState(false);
   const consultKey = `consult:${message.id}`;
   const [copied, setCopied] = useState(false);
@@ -261,8 +258,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
       );
     }
     return (
-      <div className="px-6 py-1 flex items-center justify-center">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-sm bg-elevated border border-line text-xs text-ink-muted">
+      <div className="mx-auto max-w-[48rem] px-4 py-1 sm:px-6">
+        <div className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
           <Activity className="w-3 h-3 text-brand-ink shrink-0" />
           <span>{message.content}</span>
         </div>
@@ -275,9 +272,12 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     if (publication?.url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(publication.url)) {
       return (
         <div className="px-4 py-2 sm:px-6">
-          <section aria-label="Published pull request" className="mx-auto max-w-[48rem] space-y-1 rounded-lg border border-line bg-elevated px-3 py-2 text-xs text-ink">
-            <p>{message.content}</p>
-            <a href={publication.url} target="_blank" rel="noopener noreferrer" className="text-brand-ink underline">View pull request</a>
+          <section aria-label="Published pull request" className="mx-auto flex max-w-[48rem] flex-wrap items-center justify-between gap-x-2 rounded-card border border-line bg-panel/70 px-3 py-1.5 text-xs text-ink-soft">
+            <p className="min-w-32 flex-1 [overflow-wrap:anywhere]">{message.content}</p>
+            <a href={publication.url} target="_blank" rel="noopener noreferrer"
+              className="ml-auto inline-flex min-h-7 items-center gap-1.5 rounded-md px-1.5 text-ink-soft hover:bg-hover hover:text-ink pointer-coarse:min-h-11">
+              View pull request <ExternalLink aria-hidden="true" className="size-3.5 text-ink-muted" />
+            </a>
           </section>
         </div>
       );
@@ -302,20 +302,16 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
       return <div className="px-4 sm:px-6"><PostMergeCheckCard message={message} currentCommit={failedCheckCommit} /></div>;
     }
     if (outcome) {
-      return <div onContextMenu={handleTextMenu} className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">{outcomeCard}{contextMenu}</div>;
+      return <div onContextMenu={handleTextMenu} className="mx-auto max-w-[48rem] px-4 py-2 sm:px-6">{outcomeCard}{contextMenu}</div>;
     }
     return (
-      <div className="px-6 py-1 flex items-center justify-center">
-        <div
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs ${
-            message.metadata.error
-              ? "border-neg/25 bg-neg-soft text-neg"
-              : "border-line bg-elevated text-ink-soft"
-          }`}
-        >
+      <div className="mx-auto max-w-[48rem] px-4 py-1 sm:px-6">
+        <div className={`flex items-start gap-1.5 text-xs wrap-anywhere ${message.metadata.error
+          ? "text-neg" : message.metadata.warning || message.metadata.conflict_unresolved || message.metadata.blocked_paths
+            ? "text-warn" : "text-ink-muted"}`}>
           {message.metadata.resumed_turn_id
             ? <Play aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />
-            : <GitCommitHorizontal aria-hidden="true" className="h-3.5 w-3.5" />}
+            : <GitCommitHorizontal aria-hidden="true" className="size-3.5 shrink-0" />}
           <span className="select-text">{message.content}</span>
         </div>
       </div>
@@ -326,10 +322,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const proposal = message.metadata.proposal as AgentActionProposal | undefined;
     if (!proposal) return null;
     const inherited = message.metadata.forked_history === true && (proposal.decision === "pending" || proposal.decision === "waiting");
-    return <div className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">
+    return <div className="mx-auto max-w-[48rem] px-4 py-2 sm:px-6">
       {inherited ? <p className="text-xs text-ink-muted">{message.content} · Open the original chat to decide</p> : (
         <Suspense fallback={null}>
-          <AgentActionCard proposal={proposal} onDecide={async (decision) => {
+          <AgentActionCard proposal={proposal} adapterId={members.find(m => m.handle === proposal.actor)?.adapter_id} onDecide={async (decision) => {
             const updated = await api.decideJobAction(message.session_id, message.id, decision === "approve");
             chatStore.getState().handleWsEvent({ type: "chat.message_completed", message: updated });
           }} />
@@ -348,7 +344,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
 
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] space-y-2 rounded-lg border border-line bg-elevated/60 p-3.5 text-xs">
+        <div className="mx-auto max-w-[48rem] space-y-2 rounded-lg border border-line bg-elevated/60 p-3.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-warn">
               <Crown className="w-3.5 h-3.5" />
@@ -407,7 +403,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const target = String(message.metadata.target ?? "peer");
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] rounded-lg border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
+        <div className="mx-auto max-w-[48rem] rounded-lg border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
           <Button variant="plain"
             type="button"
             onClick={() => setExpanded(consultKey, !consultExpanded)}
@@ -469,7 +465,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     return (
       <article
         aria-label="Your message"
-        className="group mx-auto flex max-w-[50rem] justify-end px-4 py-2.5 sm:px-6"
+        className="group mx-auto flex max-w-[48rem] justify-end px-4 py-2.5 sm:px-6"
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
           <div onContextMenu={handleTextMenu}
@@ -491,6 +487,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             )}
           </div>
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
+            {/* With a mouse on wider screens, these stay out of the way until the message is hovered or focused. */}
             {message.content.trim() && <div className="flex items-center gap-1 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <Button variant="plain" type="button" className={messageActionClass} onClick={copyMessage}
                 aria-label={copied ? "Message copied" : "Copy your message"}>
@@ -511,99 +508,89 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   return (
-    <article aria-label={`Message from @${message.sender_id}`} className="mx-auto max-w-[50rem] px-4 py-3.5 sm:px-6">
-      <div className="flex items-start gap-3">
-        <LongPressArea className="shrink-0" onHold={openContentMenu}>
-          <HarnessAvatar handle={message.sender_id} accentColor={accent} size="sm" />
-        </LongPressArea>
-
-        <div className="flex-1 min-w-0 space-y-2">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm sm:text-sm font-semibold text-ink">
-                @{message.sender_id}
-              </span>
-              {message.sender_kind === "orchestrator" && (
-                <span className="inline-flex items-center gap-1 text-xs sm:text-2xs px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
-                  <Sparkles className="w-2.5 h-2.5" />
-                  <span>Orchestrator</span>
-                </span>
-              )}
-              {message.sender_kind === "member" && (dispatched || message.sender_id === orchestrator) &&
-                <span className="text-xs text-ink-muted">{dispatched ? "Dispatched executor" : "Executor"}</span>}
-              {model && (
-                <span className="text-xs text-ink-muted">
-                  <ModelLabel catalog={modelCatalog(message.sender_id)} model={model} />
-                  {effort ? ` · ${effort}` : ""}
-                </span>
-              )}
-              {message.recipients.length > 0 && message.metadata.via === "mcp_chat_send_message" && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-brand-ink">
-                  <Send aria-hidden="true" className="h-3 w-3" />
-                  To {message.recipients.map((handle) => `@${handle}`).join(", ")}
-                </span>
-              )}
-              {onViewSourceTurn && sourceTurnId && (
-                <Button variant="plain" type="button" className="text-xs text-brand-ink hover:underline"
-                  onClick={() => onViewSourceTurn(sourceTurnId)}>
-                  View source turn
-                </Button>
-              )}
-            </div>
-            <span className="shrink-0 text-xs sm:text-xs text-ink-muted ml-auto">{time}</span>
+    <article aria-label={`Message from @${message.sender_id}`} className="group mx-auto max-w-[48rem] px-4 py-3 sm:px-6">
+      <div className="min-w-0 space-y-2">
+        <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
+          <LongPressArea className="shrink-0" onHold={openContentMenu}>
+            <HarnessAvatar handle={message.sender_id} adapterId={adapterId} size="sm" />
+          </LongPressArea>
+          <div className="flex min-w-0 flex-1 items-baseline gap-2 text-xs text-ink-muted">
+            <span className="max-w-[45%] truncate text-sm font-semibold text-ink">@{message.sender_id}</span>
+            {message.sender_kind === "orchestrator" && <span className="truncate">Orchestrator</span>}
+            {message.sender_kind === "member" && (dispatched || message.sender_id === orchestrator) &&
+              <span className="truncate">{dispatched ? "Dispatched executor" : "Executor"}</span>}
+            {model && <span className="truncate">
+              <ModelLabel catalog={modelCatalog(message.sender_id)} model={model} />
+              {effort ? ` · ${effort}` : ""}
+            </span>}
+            <span className="ml-auto shrink-0">{time}</span>
           </div>
-
-          {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}
-
-          {showTimeline && message.turn_id && !sourceTurnId && (
-            <TurnActivityTimeline
-              turnId={message.turn_id}
-              sessionId={message.session_id}
-              streaming={turnRunning}
-              waitingForApproval={waitingForApproval}
-              intermediateNotes={intermediateNotes}
-              legacySkills={legacySkills}
-              compact={!!outcome}
-              quiet={quiet}
-              actor={message.sender_kind === "orchestrator" ? "Orchestrator" : `@${message.sender_id}`}
-            />
-          )}
-
-          {!message.turn_id && streaming && !message.content.trim() && (
-            <WaitingForTurn waitingForApproval={waitingForApproval} />
-          )}
-
-          {!outcome && message.content.trim() && (
-            <div onContextMenu={handleTextMenu}>
-              <MarkdownBlock content={message.content} sessionId={message.session_id} />
-            </div>
-          )}
-          {finalResponse && (
-            <div role="group" aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
-              <Button variant="plain" type="button" aria-label="Copy message as Markdown" tooltip="Copy Markdown"
-                className={messageActionClass}
-                onClick={copyMessage}>
-                {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
-              </Button>
-              {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here (uses current files)"
-                className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
-                <GitFork className="h-4 w-4" />
-              </Button>}
-              {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${replyHandle}`}
-                className={messageActionClass} onClick={() => {
-                  onReply(replyHandle);
-                  if (dispatched || (message.sender_kind === "orchestrator" && replyHandle !== "orchestrator")) {
-                    const source = `@${message.sender_id} · #${message.seq}`;
-                    const excerpt = message.content.length > 600 ? message.content.slice(0, 600) + "…" : message.content;
-                    onQuote?.(message.session_id, `${source}\n${excerpt}`, source);
-                  }
-                }}>
-                <Reply className="h-4 w-4" />
-              </Button>}
-              {messageMenuButton}
-            </div>
-          )}
         </div>
+        {message.metadata.via === "mcp_chat_send_message" && (message.recipients.length > 0 || onViewSourceTurn) && <div className="flex flex-wrap items-center gap-2">
+            {message.recipients.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-brand-ink">
+                <Send aria-hidden="true" className="h-3 w-3" />
+                To {message.recipients.map((handle) => `@${handle}`).join(", ")}
+              </span>
+            )}
+            {onViewSourceTurn && sourceTurnId && (
+              <Button variant="plain" type="button" className="text-xs text-brand-ink hover:underline"
+                onClick={() => onViewSourceTurn(sourceTurnId)}>
+                View source turn
+              </Button>
+            )}
+        </div>}
+
+        {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}
+
+        {showTimeline && message.turn_id && !sourceTurnId && (
+          <TurnActivityTimeline
+            turnId={message.turn_id}
+            sessionId={message.session_id}
+            streaming={turnRunning}
+            waitingForApproval={waitingForApproval}
+            intermediateNotes={intermediateNotes}
+            legacySkills={legacySkills}
+            compact={!!outcome}
+            quiet={quiet}
+            actor={message.sender_kind === "orchestrator" ? "Orchestrator" : `@${message.sender_id}`}
+          />
+        )}
+
+        {!message.turn_id && streaming && !message.content.trim() && (
+          <WaitingForTurn waitingForApproval={waitingForApproval} />
+        )}
+
+        {!outcome && message.content.trim() && (
+          <div className="agent-reply" onContextMenu={handleTextMenu}>
+            <MarkdownBlock content={message.content} sessionId={message.session_id} />
+          </div>
+        )}
+        {finalResponse && (
+          <div role="group" aria-label="Response actions" className="flex items-center gap-0.5 text-ink-muted max-sm:opacity-85 sm:gap-1 motion-safe:transition-opacity pointer-fine:opacity-80 group-hover:opacity-100 group-focus-within:opacity-100">
+            <Button variant="plain" type="button" aria-label="Copy message as Markdown" tooltip="Copy Markdown"
+              className={messageActionClass}
+              onClick={copyMessage}>
+              {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
+            </Button>
+            {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here (uses current files)"
+              className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
+              <GitFork className="h-4 w-4" />
+            </Button>}
+            {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${replyHandle}`}
+              className={messageActionClass} onClick={() => {
+                onReply(replyHandle);
+                if (dispatched || (message.sender_kind === "orchestrator" && replyHandle !== "orchestrator")) {
+                  const source = `@${message.sender_id} · #${message.seq}`;
+                  const excerpt = message.content.length > 600 ? message.content.slice(0, 600) + "…" : message.content;
+                  onQuote?.(message.session_id, `${source}\n${excerpt}`, source);
+                }
+              }}>
+              <Reply className="h-4 w-4" />
+            </Button>}
+            {messageMenuButton}
+          </div>
+        )}
       </div>
       {contextMenu}
     </article>
@@ -662,7 +649,7 @@ export function PermissionInlineCard({
 
   return (
     <div ref={card} tabIndex={-1} className="px-5 py-1.5">
-      <div className="mx-auto max-w-[50rem] rounded-lg border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
+      <div className="mx-auto max-w-[48rem] rounded-lg border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />

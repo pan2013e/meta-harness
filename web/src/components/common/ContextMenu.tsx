@@ -15,55 +15,76 @@ export interface MenuLocation {
   x: number;
   y: number;
   anchor: HTMLElement;
+  keyboard?: boolean;
+  toggleOnAnchor?: boolean;
   followAnchor?: boolean;
 }
 
-export function contextMenuLocation(event: Pick<MouseEvent, "clientX" | "clientY">, anchor: HTMLElement): MenuLocation {
-  if (event.clientX || event.clientY) return { x: event.clientX, y: event.clientY, anchor };
+export function contextMenuLocation(event: Pick<MouseEvent, "clientX" | "clientY"> & { type?: string; detail?: number }, anchor: HTMLElement): MenuLocation {
+  const toggleOnAnchor = event.type === "click";
+  // WebKit supplies the button center even for keyboard-generated clicks.
+  const keyboard = toggleOnAnchor ? event.detail === 0 : !event.clientX && !event.clientY;
+  if (!toggleOnAnchor && !keyboard) return { x: event.clientX, y: event.clientY, anchor };
   const rect = anchor.getBoundingClientRect();
-  return { x: rect.left, y: rect.bottom + 4, anchor };
+  return { x: rect.left, y: rect.bottom + 4, keyboard, anchor, toggleOnAnchor };
 }
 
-export function useContextMenu(label: string, toggleOnAnchor = false) {
+export function useContextMenu(label: string) {
   const [request, setRequest] = useState<{ location: MenuLocation; items: ContextMenuItem[] } | null>(null);
   const close = useCallback(() => setRequest(null), []);
   const openMenu = useCallback((location: MenuLocation, items: ContextMenuItem[]) => {
-    setRequest(current => toggleOnAnchor && current?.location.anchor === location.anchor ? null : { location, items });
-  }, [toggleOnAnchor]);
+    setRequest(current => location.toggleOnAnchor && current?.location.anchor === location.anchor ? null : { location, items });
+  }, []);
   return {
     openMenu,
-    contextMenu: request && <ContextMenu {...request} label={label} onClose={close} toggleOnAnchor={toggleOnAnchor} />,
+    contextMenu: request && <ContextMenu {...request} label={label} onClose={close} />,
   };
 }
 
-export function ContextMenu({ location, items, label, onClose, toggleOnAnchor = false }: {
+export function ContextMenu({ location, items, label, onClose }: {
   location: MenuLocation;
   items: ContextMenuItem[];
   label: string;
   onClose: () => void;
-  toggleOnAnchor?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const { x, y, anchor, followAnchor } = location;
+  const { x, y, anchor, followAnchor, toggleOnAnchor } = location;
   const doc = anchor.ownerDocument;
   const root = anchor.closest("dialog[open]") ?? doc.body;
+
+  const nativePopover = typeof anchor.showPopover === "function";
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!nativePopover || !node) return;
+    node.showPopover();
+    return () => { if (node.matches(":popover-open")) node.hidePopover(); };
+  }, [nativePopover, root]);
 
   useLayoutEffect(() => {
     const node = ref.current;
     const view = doc.defaultView;
     if (!node || !view) return;
     const position = (left: number, top: number) => {
-      const { width, height } = node.getBoundingClientRect();
+      const width = node.offsetWidth;
       const topEdge = (doc.querySelector(".desktop-title-bar")?.getBoundingClientRect().bottom ?? 0) + 8;
+      if (toggleOnAnchor) {
+        // Keep the trigger clickable even when the menu opens near an edge.
+        const above = anchor.getBoundingClientRect().top - 4 - topEdge;
+        const below = view.innerHeight - top - 8;
+        const flip = node.scrollHeight + 2 > below && above > below;
+        node.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
+        if (flip) top = topEdge + above - node.offsetHeight;
+      }
+      const height = node.offsetHeight;
       node.style.left = `${Math.max(8, Math.min(left, view.innerWidth - width - 8))}px`;
       node.style.top = `${Math.max(topEdge, Math.min(top, view.innerHeight - height - 8))}px`;
     };
     const original = anchor.getBoundingClientRect();
     position(x, y);
     if (!node.contains(doc.activeElement)) {
-      opener.current = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
-      (node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? node).focus({ preventScroll: true });
+      opener.current = toggleOnAnchor ? anchor : doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+      if (location.keyboard) (node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? node).focus({ preventScroll: true });
     }
     if (!followAnchor) return;
     const track = () => {
@@ -80,7 +101,7 @@ export function ContextMenu({ location, items, label, onClose, toggleOnAnchor = 
       doc.removeEventListener("scroll", track, true);
       view.removeEventListener("resize", track);
     };
-  }, [anchor, doc, followAnchor, onClose, x, y]);
+  }, [anchor, doc, followAnchor, location.keyboard, onClose, toggleOnAnchor, x, y]);
 
   useEffect(() => {
     const dismissOutside = (event: Event) => {
@@ -89,12 +110,28 @@ export function ContextMenu({ location, items, label, onClose, toggleOnAnchor = 
       if (toggleOnAnchor && event.type === "pointerdown" && event.target instanceof Node && anchor.contains(event.target)) return;
       onClose();
     };
+    const handleKey = (event: KeyboardEvent) => {
+      if (ref.current?.contains(doc.activeElement)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      } else if (event.key === "Tab") onClose();
+      else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        const entries = ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)');
+        if (entries?.length) entries[event.key === "ArrowDown" ? 0 : entries.length - 1].focus();
+      }
+    };
+    doc.addEventListener("keydown", handleKey, true);
     doc.addEventListener("pointerdown", dismissOutside, true);
     if (!followAnchor) {
       doc.addEventListener("scroll", dismissOutside, true);
       doc.defaultView?.addEventListener("resize", onClose);
     }
     return () => {
+      doc.removeEventListener("keydown", handleKey, true);
       doc.removeEventListener("pointerdown", dismissOutside, true);
       doc.removeEventListener("scroll", dismissOutside, true);
       doc.defaultView?.removeEventListener("resize", onClose);
@@ -110,10 +147,11 @@ export function ContextMenu({ location, items, label, onClose, toggleOnAnchor = 
     <>
       <div
         ref={ref}
+        popover={nativePopover ? "manual" : undefined}
         role="menu"
         aria-label={label}
         tabIndex={-1}
-        className="action-menu fixed z-[100] grid w-max min-w-[min(10rem,calc(100vw-1rem))] max-w-[min(20rem,calc(100vw-1rem))] max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl focus:outline-none"
+        className="action-menu fixed inset-auto m-0 text-ink z-[100] grid w-max min-w-[min(10rem,calc(100vw-1rem))] max-w-[min(20rem,calc(100vw-1rem))] max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl focus:outline-none"
         onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
         onKeyDown={(event) => {
           if (event.key === "Escape" || event.key === "Tab") {

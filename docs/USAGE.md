@@ -95,15 +95,13 @@ The import creates a separate chat with searchable messages and their recorded t
 
 Choose **Upload trajectory file…** to import a Codex, Claude Code, or Antigravity CLI JSONL transcript up to 64 MiB. Choose an existing project or a Quick Session. The upload creates a fresh harness conversation that uses the copied transcript as context.
 
-### Find requests in the Inbox
+### Find chats that need you
 
-In **Usage and settings** on desktop or **Workspace actions** on mobile, open **Inbox** to find questions, permissions, dispatch confirmations and paused handoffs across your projects and Quick Sessions. Expand a chat to see its open requests, or choose **Next request** to return to the next waiting request. **Open request** takes you to its chat card. Snoozed requests have their own section and return to the waiting count and queue when they expire. Their snooze and read state follow the workspace across browsers. **Recent results** shows up to ten chats with completed turns from the past 24 hours.
+When a chat needs a decision, the sidebar shows **Attention** with a count above the chat list. It covers questions, permissions, dispatch confirmations, paused handoffs, failed checks, paused tasks, and interrupted Git work across your projects and Quick Sessions. On mobile, a dot on the sidebar button shows that something is waiting.
 
-A dot on the menu button marks unread requests, and the Inbox menu item shows their count. The Inbox keeps the last known list while reconnecting and verifies requests before you open them. Choose **Open Inbox on startup** to start there in this browser.
+Select **Attention** to list those chats, then choose one to open its request, message, or diff. Use the clock button to snooze a chat's open requests for an hour. Use **×** to dismiss a failed check or interrupted Git work you don't plan to fix. Dismissing keeps the recovery data, and a new failure appears again. Snooze, dismissal, and read state follow the workspace across browsers.
 
-When a chat has updates, open its recap above the messages. **Since you were away** is also in the chat actions menu for browsing older changes. The recap links pending decisions, recorded check failures, Git activity and agent reports to their messages. Reaching the latest message in a visible chat or choosing **Mark caught up** advances the read position. **Summarize with agent…** asks your selected harness to summarize the displayed evidence in a read-only side chat.
-
-**Ready to review** lists settled integration changes in chats with a completed turn in the past 24 hours. The current check must have passed when a check is configured. Use **Mark reviewed** in the diff to record the displayed revision, or dismiss that revision from the Inbox. New changes can appear again. Dismissing an interrupted-work follow-up keeps the recovery data available.
+A **New** divider marks the first message you haven't read in a chat. Reaching the latest message advances the read position. Use **Mark reviewed** in the diff to record that you reviewed the displayed revision.
 
 ## 2. Multi-Agent Group Chat & Routing
 
@@ -253,7 +251,7 @@ Open **Files** in the sidebar to browse the selected workspace. Press `Ctrl+P` o
 
 Right-click an entry for actions such as **Open**, **Download**, and **Copy relative path**. In a local session, you can also create files or folders, rename entries, and delete files or empty folders. These operations make working-tree changes.
 
-Open a text or HTML file from an active workspace and choose **Edit file** where workspace editing is available. Choose **Save** to apply it or **Discard** to leave the last saved contents in place. Saving a tracked file in a clean isolated Git workspace creates an integration checkpoint. If the file changed on disk while you edited it, choose **Reload file** or review your draft before choosing **Overwrite**. Auto-save is opt-in under **Settings → Appearance → Code Editor**.
+Open a text or HTML file from an active workspace and edit it directly in its tab where workspace editing is available. Choose **Save** or press Ctrl+S (⌘S on macOS) to apply your edits. Saving a tracked file in a clean isolated Git workspace creates an integration checkpoint. If the file changed on disk while you edited it, choose **Reload file** or review your draft before choosing **Overwrite**. Auto-save is opt-in under **Settings → Appearance → Code Editor**.
 
 ---
 
@@ -376,13 +374,13 @@ On an HTTPS Docker deployment, turn on **Mobile push** under **Settings → Noti
 
 New devices receive waiting and failure alerts by default. Enable **Ready to review** or **Finished replies** separately. Finished replies alert you once after all agents and handoffs for your request finish. A newer reply alert replaces the previous one for that chat. Existing scheduled-job subscriptions keep their preferences and can turn on **Chat alerts** separately. Quiet hours use the device time zone selected when saving them. Finished reply alerts are skipped during quiet hours. When quiet hours end, one catch-up alert can point to work that still needs you. Questions resolved or snoozed elsewhere do not trigger catch-up during their snooze.
 
-Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request in **Inbox**. For alerts about work that needs attention, **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
+Push previews show the event type. Tap a notification and choose **Open** to reach the current chat card or diff. If the device login that received the alert has expired, sign in and find the request under **Attention** in the sidebar. For alerts about work that needs attention, **Snooze 1h** also works from the authenticated alert dialog on devices without push action buttons.
 
 ### Recovering paused chat work
 
-After upgrading, new interactive turns pause when they hit a subscription limit, including dispatched turns in existing chats. Open **Inbox → Follow-up** or the original chat to see the affected quota pool, its reset if known, and the saved work and remaining steps. For expired access, choose **Sign in** to open harness settings.
+After upgrading, new interactive turns pause when they hit a subscription limit, including dispatched turns in existing chats. Open the chat from **Attention** in the sidebar to see the affected quota pool, its reset if known, and the saved work and remaining steps. For expired access, choose **Sign in** to open harness settings.
 
-**Wait** keeps the task paused. Turn on **Resume when available** to authorize one attempt while the backend is running. Review any recorded actions shown in the wait dialog before saving. The wait defaults to 24 hours and can be edited or stopped. A quota reset by itself doesn't start the task. The backend needs a fresh verified observation of usable quota, and some providers can supply that only after a normal quota refresh. If the wait expires, the task remains in Inbox. Review the task again after a restart, changed instructions, permissions, sign-in, or checkout.
+**Wait** keeps the task paused. Turn on **Resume when available** to authorize one attempt while the backend is running. Review any recorded actions shown in the wait dialog before saving. The wait defaults to 24 hours and can be edited or stopped. A quota reset by itself doesn't start the task. The backend needs a fresh verified observation of usable quota, and some providers can supply that only after a normal quota refresh. If the wait expires, the task stays under **Attention**. Review the task again after a restart, changed instructions, permissions, sign-in, or checkout.
 
 Use **Resume** to review the evidence and continue with the same agent. **Hand off** shows eligible agents, quota, context, access, and the exact revision before confirmation. Inspect or integrate unrecovered private Git work before transferring a task. The new agent keeps the original restrictions and continues in the same chat.
 

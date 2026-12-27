@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 export function ModalDialog({ label, describedBy, initialFocus, className, onClose, onKeyDown, children, dismissible = true, presentation = "centered" }: {
@@ -13,15 +13,26 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
   presentation?: "centered" | "ios-sheet" | "mobile-sheet" | "mobile-full-height" | "responsive-panel";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const pressedBackdrop = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (element && !element.open) {
+      const active = element.ownerDocument.activeElement;
+      opener.current = active instanceof HTMLElement ? active : null;
       element.showModal();
       initialFocus?.current?.focus({ preventScroll: true });
     }
   }, [initialFocus]);
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    return () => {
+      if (element?.open) element.close?.();
+      if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+    };
+  }, []);
 
   return createPortal(
     <dialog
@@ -36,7 +47,7 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
         event.stopPropagation();
         if (!dismissible) event.preventDefault();
       }}
-      onClose={(event) => { event.stopPropagation(); onClose(); }}
+      onClose={(event) => { event.stopPropagation(); if (!event.currentTarget.open) onClose(); }}
       onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}
       onClick={(event) => {
         if (dismissible && pressedBackdrop.current && event.target === event.currentTarget) dialog.current?.close();

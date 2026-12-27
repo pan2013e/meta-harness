@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { canChooseWorkspace } from "./store/draftSlice";
 import { api } from "./api/client";
 import { cachedChatMessage, setupAppTest, testSession } from "./appTestFixtures";
 import { ChatPane } from "./components/chat/ChatPane";
 import { Composer } from "./components/chat/Composer";
 import { serializeMentionDom } from "./components/chat/MentionEditor";
 import { MessageRow } from "./components/chat/MessageRow";
+import { DraftWorkspaceMode } from "./components/common/DraftWorkspaceMode";
 import { OrchestratorPicker } from "./components/common/OrchestratorPicker";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 import { Sidebar } from "./components/sidebar/Sidebar";
@@ -36,7 +38,7 @@ it("retries a failed welcome-screen send in the same session", async () => {
   };
   const claude = { ...codexProbe, adapter_id: "claude", display_name: "Claude" };
   const selectSession = vi.fn().mockResolvedValue(undefined);
-  useAppStore.setState({ selectSession, probes: [claude] });
+  useAppStore.setState({ selectSession, probes: [claude], gitStatus: { git_available: true, git_version: "2.47" } });
   const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [draftMember(claude, session.id)] });
   const post = vi.spyOn(api, "postMessage")
     .mockRejectedValueOnce(new Error("Connection lost"))
@@ -46,7 +48,7 @@ it("retries a failed welcome-screen send in the same session", async () => {
       turn_id: null, metadata: {}, created_at: 0,
     } });
   const { sendMessage, updateComposerDraft } = useAppStore.getState();
-  const settings = { orchestrator_member: "claude", confirm_before_dispatch: true, permission_policy: "require_approval" as const };
+  const settings = { isolation_mode: "shared_cwd" as const, orchestrator_member: "claude", confirm_before_dispatch: true, permission_policy: "require_approval" as const };
   const patch = vi.spyOn(api, "patchSession").mockResolvedValue({ session });
   updateComposerDraft("welcome:", () => ({ settings }));
   expect(create).not.toHaveBeenCalled();
@@ -153,8 +155,9 @@ it("keeps a new session draft across tab switches without creating a sidebar ent
   editor().textContent = "Unsent draft";
   fireEvent.input(editor());
   const tabs = within(screen.getByRole("navigation", { name: "Open tabs" }));
-  fireEvent.click(tabs.getByRole("button", { name: "Existing chat" }));
-  fireEvent.click(tabs.getByRole("button", { name: "New session" }));
+  expect(tabs.queryByText("Existing chat")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Existing chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "New chat" }));
   expect(editor().textContent).toBe("Unsent draft");
   expect(create).not.toHaveBeenCalled();
   expect(useAppStore.getState().sessions).toEqual([session]);
@@ -304,4 +307,40 @@ it("clears a closed new-session draft while preserving it across open tabs", () 
   store.closeTab(draft);
   store.startSessionDraft();
   expect(useAppStore.getState().composerDrafts[key]).toBeUndefined();
+});
+
+it.each([null, "project"])("uses the configured workspace mode until explicitly changed (%s)", async project => {
+  useAppStore.setState({
+    activeProjectId: project, activeSession: null, probes: [codexProbe],
+    projects: [{ id: "project", name: "Local", root_path: "/project", is_git_repo: true, created_at: 0, last_opened_at: 0 }],
+    gitStatus: { git_available: true, git_version: "2.47" }, defaultIsolationMode: "shared_cwd",
+  });
+  const quick = vi.spyOn(api, "createStandaloneSession").mockRejectedValue(new Error("Offline"));
+  const local = vi.spyOn(api, "createSession").mockRejectedValue(new Error("Offline"));
+  const { unmount } = render(<DraftWorkspaceMode />);
+  const mode = screen.getByRole("combobox", { name: "Workspace mode" });
+  expect(mode.textContent).toContain("Shared folder");
+  expect(screen.getByText(/review or discard changes per chat/).textContent)
+    .toContain(project ? "current branch" : "Quick Session");
+  unmount();
+  const { sendMessage, updateComposerDraft } = useAppStore.getState();
+  const request = () => project ? local.mock.calls.at(-1)?.[1] : quick.mock.calls.at(-1)?.[0];
+  await expect(sendMessage("Hello")).rejects.toThrow("Offline");
+  expect(request()).toBeDefined();
+  expect(request()).not.toHaveProperty("isolation_mode");
+  updateComposerDraft(composerDraftKey(undefined, project), () => ({ settings: { isolation_mode: "worktree_per_member" } }));
+  await expect(sendMessage("Hello")).rejects.toThrow("Offline");
+  expect(request()).toHaveProperty("isolation_mode", "worktree_per_member");
+});
+
+it("offers a workspace choice for Git-backed local drafts only", () => {
+  const state = createAppStore().getState();
+  const gitStatus = { git_available: true, git_version: "2.47" };
+  const project = { id: "project", name: "Local", root_path: "/project", is_git_repo: true, created_at: 0, last_opened_at: 0 };
+  expect(canChooseWorkspace({ ...state, gitStatus })).toBe(true);
+  expect(canChooseWorkspace({ ...state, gitStatus: { ...gitStatus, git_available: false } })).toBe(false);
+  const local = { ...state, projects: [project], activeProjectId: project.id };
+  expect(canChooseWorkspace(local)).toBe(true);
+  expect(canChooseWorkspace({ ...local, projects: [{ ...project, kind: "ssh" }] })).toBe(false);
+  expect(canChooseWorkspace({ ...local, projects: [{ ...project, is_git_repo: false }] })).toBe(false);
 });

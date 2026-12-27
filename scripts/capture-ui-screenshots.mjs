@@ -24,6 +24,7 @@ Options:
   --no-mobile       Skip mobile (390x844) captures
   --safe-area-top <px>     Simulated top inset for mobile captures (default 59 when simulating)
   --safe-area-bottom <px>  Simulated bottom inset for mobile captures (default 34 when simulating)
+  --mobile-tabs-out <file>  Also capture the Daylight tab switcher at this PNG path
   --header-comparison     Capture the iPhone workspace, drawer, Settings and a sheet with simulated insets
   --headed          Launch the browser on an available display
   --help            Show this help message`);
@@ -56,6 +57,8 @@ function parseArgs(argv) {
       if (args.safeAreaBottom > 100) throw new Error("Bottom safe-area inset must be 0–100px");
     } else if (flag === "--headed") {
       args.headed = true;
+    } else if (flag === "--mobile-tabs-out" && argv[i + 1]?.endsWith(".png")) {
+      args.mobileTabsOut = resolve(root, argv[++i]);
     } else if (flag === "--header-comparison") {
       args.headerComparison = true;
     } else if (flag === "--out" && argv[i + 1]) {
@@ -162,6 +165,10 @@ async function launchBrowser(playwright, preference, headed) {
 }
 
 async function hideFixtureStoragePaths(context) {
+  await context.route(/\/api\/skills(?:\?|$)/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), skills_dir: "/data/meta-harness/skills" } });
+  });
   await context.route("**/api/storage", async route => {
     const response = await route.fetch();
     const body = await response.json();
@@ -286,13 +293,20 @@ async function captureMemoryReview(browser, baseUrl, workspace, theme, take, inc
       const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
       await selectSidebarProject(sidebar, workspace.project.name);
       await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
-      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
-      await page.getByRole("button", { name: "Memory", exact: true }).click();
-      const memory = page.getByRole("dialog", { name: "Project memory" });
+      if (mobile) {
+        await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+      } else {
+        await sidebar.getByRole("button", { name: "Usage and settings" }).click();
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+      }
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      await settings.getByRole("button", { name: "Project memory", exact: true }).click();
+      const memory = settings.getByRole("region", { name: "Project memory" });
       await memory.getByRole("button", { name: /Suggested \([1-9]/ }).click();
       await memory.getByText("Run the project checks before promotion", { exact: true }).waitFor();
       await take(page, mobile ? "38-mobile-memory-review.png" : "37-memory-review.png", "Suggested Project memory fact",
-        "Workspace", mobile ? "390×844" : "1440×900", "Edit, accept or dismiss an agent's suggested fact.");
+        "Workspace", mobile ? "390×844" : "1440×900", "Edit, accept or dismiss an agent's suggested fact inside Settings.");
     } finally {
       await context.close();
     }
@@ -471,6 +485,8 @@ async function captureStorageCaches(browser, baseUrl, workspace, theme, take, in
       await dialog.getByRole("button", { name: "Advanced", exact: true }).click();
       const details = dialog.getByRole("region", { name: "Shared dependency cache details" });
       await details.getByText("Cache limit · 20 GiB").waitFor();
+      await dialog.getByRole("region", { name: "Harness conversations" })
+        .getByRole("button", { name: /^Manage .* conversations$/ }).first().waitFor();
       await details.evaluate(element => element.scrollIntoView({ block: "center" }));
       await take(page, mobile ? "mobile-cache-details.png" : "desktop-cache-details.png", "Shared dependency cache details",
         "Settings", viewport, "Cache size by tool and the configured limit.");
@@ -552,11 +568,11 @@ async function seedWorkspace(baseUrl, projectPath) {
 
   const { session: secondary } = await apiJson(baseUrl, `/api/projects/${project.id}/sessions`, {
     method: "POST",
-    body: JSON.stringify({ title: "Investigate merge broker", orchestrator_member: "codex" }),
+    body: JSON.stringify({ title: "Check the release build", orchestrator_member: "codex" }),
   });
   const { session: primary } = await apiJson(baseUrl, `/api/projects/${project.id}/sessions`, {
     method: "POST",
-    body: JSON.stringify({ title: "Refine v1.3 UI polish", orchestrator_member: "codex" }),
+    body: JSON.stringify({ title: "Review the workspace update", orchestrator_member: "codex" }),
   });
 
   // Create a clean multi-line edit diff on preview.html before setting a check command so the demo chat stays clean
@@ -592,12 +608,12 @@ async function seedWorkspace(baseUrl, projectPath) {
     body: JSON.stringify({ check_command: "npm test", cow_seed_dirs: ["web/node_modules"] }),
   });
 
-  // Seed a pinned Project Fact so Memory modal has rich realistic data
+  // Populate Project memory in Settings.
   await apiJson(baseUrl, `/api/projects/${project.id}/memory/facts`, {
     method: "POST",
     body: JSON.stringify({
       category: "architecture",
-      summary: "Keep workbench controls on 6px radius and overlay cards on 10px radius.",
+      summary: "Use the shared corner tokens so controls follow the platform settings.",
     }),
   });
 
@@ -620,7 +636,7 @@ async function seedWorkspace(baseUrl, projectPath) {
             id: "node_tokens",
             kind: "note",
             title: "Workbench Geometry",
-            body: "- Controls: `6px` radius\n- Cards & Popovers: `10px` radius\n- Accessible custom `Select`, `Switch`, `Checkbox`",
+            body: "- Use the shared corner tokens\n- Check mobile touch targets\n- Verify keyboard navigation",
             x: 40,
             y: 40,
             w: 280,
@@ -734,7 +750,7 @@ async function captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, 
       await take(page, mobile ? "62-mobile-recovered-branch.png" : "61-recovered-branch.png",
         "Recovered executor branch", "Git recovery", mobile ? "Pixel 7" : "1440×900",
         "Decide whether to integrate changes from a saved off-branch executor turn.");
-      await page.getByRole("region", { name: "What survived" }).getByText("Staged (1)", { exact: true }).click();
+      await page.getByRole("region", { name: "What survived" }).getByText("Staged 1", { exact: true }).click();
       await page.getByRole("region", { name: "Workspace checkpoint" }).waitFor();
       await take(page, mobile ? "66-mobile-git-handoff.png" : "65-git-handoff.png",
         "Git handoff and checkpoint", "Git recovery", mobile ? "Pixel 7" : "1440×900",
@@ -777,11 +793,11 @@ async function captureDraftControls(page, sidebar, mobile, viewport, take) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Session", exact: true }).click();
-  await settings.getByRole("button", { name: /^Orchestrator @/ }).click();
-  await page.getByRole("menuitem", { name: "@claude", exact: true }).waitFor();
-  await take(page, mobile ? "78-mobile-draft.png" : "77-draft.png", "Choose a draft orchestrator", "Settings", viewport,
-    "Select an available member and review session preferences before the first send.");
-  await page.getByRole("menuitem", { name: "@claude", exact: true }).click();
+  await settings.getByRole("combobox", { name: "Workspace mode" }).click();
+  await page.getByRole("option", { name: "Shared folder", exact: true }).waitFor();
+  await take(page, mobile ? "78-mobile-draft.png" : "77-draft.png", "Choose a workspace mode", "Settings", viewport,
+    "Keep agent edits in isolated worktrees or edit a shared folder directly.");
+  await page.getByRole("option", { name: "Shared folder", exact: true }).click();
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
   if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
@@ -848,16 +864,16 @@ async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take,
       await selectSidebarProject(sidebar, workspace.project.name);
       await captureDraftControls(page, sidebar, mobile, viewport, take);
       await sidebar.getByRole("button", { name: session.title, exact: true }).click();
-      await page.getByRole("button", { name: "View posted handoff" }).waitFor();
+      await page.getByRole("button", { name: "View posted handoff" }).click();
       await page.getByRole("link", { name: "Open the guide" }).waitFor();
       await take(page, mobile ? "68-mobile-queued-review.png" : "67-queued-review.png", "Queued review and published PR", "Chat", viewport,
         "The owner can continue the existing handoff or stop the chain.");
       await page.getByRole("button", { name: /Context usage for/ }).click();
-      await page.getByText(/Context usage · @/).waitFor();
+      await page.getByRole("region", { name: "Context usage" }).waitFor();
       await take(page, mobile ? "80-mobile-context.png" : "79-context.png", "Context usage", "Chat", viewport,
-        "Review the context total for a session member.");
+        "Compare context usage for all session members.");
       await page.getByRole("button", { name: /Context usage for/ }).press("Enter");
-      await page.getByText(/Context usage · @/).waitFor({ state: "hidden" });
+      await page.getByRole("region", { name: "Context usage" }).waitFor({ state: "hidden" });
       await page.getByRole("link", { name: "Open the guide" }).click();
       await page.getByText(/Outside managed checkout/).waitFor();
       await page.frameLocator('iframe[title="Port 8010 preview"]').getByRole("heading", { name: "Publishing a release" }).waitFor();
@@ -923,9 +939,9 @@ async function captureHeaderComparison(browser, baseUrl, workspace, theme, take,
     const settingsTop = await take(page, "settings-top.png", "Settings top", "iPhone header", "390×120", "Settings sheet and simulated top inset.", clip);
     await page.getByRole("button", { name: "Close settings" }).click();
     await page.getByRole("button", { name: "Workspace actions", exact: true }).click();
-    await page.getByRole("button", { name: "Memory", exact: true }).click();
-    await page.getByRole("dialog", { name: "Project memory" }).waitFor();
-    await take(page, "safe-area-sheet.png", "Bottom sheet safe areas", "iPhone safe areas", "390×844", "Project Memory reaches the home-indicator area and the backdrop covers the workspace.");
+    await page.getByRole("button", { name: "Saved versions", exact: true }).click();
+    await page.getByRole("dialog", { name: /Saved versions/i }).waitFor();
+    await take(page, "safe-area-sheet.png", "Bottom sheet safe areas", "iPhone safe areas", "390×844", "Saved versions bottom sheet reaches the home-indicator area and the backdrop covers the workspace.");
     const offline = await context.newPage();
     await offline.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
     await offline.goto(baseUrl);
@@ -939,6 +955,114 @@ async function captureHeaderComparison(browser, baseUrl, workspace, theme, take,
   } finally {
     await comparison?.close();
     await context.close();
+  }
+}
+
+// Use the same offline conversation in both layouts without displaying mock
+// command syntax. The secondary session illustrates two overlapping turns.
+async function installWorkbenchChat(context, workspace) {
+  for (const session of [workspace.primary, workspace.secondary]) {
+    await context.route(`**/api/sessions/${session.id}?view=chat`, async route => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      const common = { session_id: session.id, chain_id: "preview", parent_msg_id: null,
+        kind: "text", turn_id: null, created_at: Date.now(), metadata: {} };
+      const parallel = session === workspace.secondary;
+      snapshot.messages = [{
+        ...common, id: "preview-request", seq: 1, sender_kind: "user", sender_id: "user",
+        recipients: parallel ? ["codex", "claude"] : ["codex"],
+        content: parallel ? "@codex @claude Check the release build and review the changes in parallel."
+          : "Update the preview page and show me how to run the checks.",
+      }, {
+        ...common, id: "preview-result", seq: 2, sender_kind: "orchestrator", sender_id: "codex",
+        recipients: [], turn_id: "preview-turn",
+        content: [
+          "The preview is ready to review.", "",
+          "I updated the title, added a status badge, and kept the changes on the session branch.", "",
+          "Run the checks before applying the changes to `main`.", "",
+          "```ts", "export const check = 'npm test';", "```", "",
+          "```", "All checks passed", "```",
+        ].join("\n"),
+        metadata: { turn_complete: true, intermediate_notes: ["Checked the project files and verified the preview markup."] },
+      }];
+      if (parallel) {
+        snapshot.messages[1] = { ...common, id: "handoff", seq: 2, sender_kind: "member", sender_id: "codex",
+          recipients: ["claude"], content: "Please check the deployment guide while I run the build.",
+          metadata: { via: "mcp_chat_send_message" } };
+        snapshot.statuses = { codex: ["running_tool", "build"], claude: ["thinking", "review"] };
+        snapshot.live_turn_chains = { build: "preview", review: "preview" };
+      }
+      await route.fulfill({ response, json: snapshot });
+    });
+  }
+  await context.route("**/api/trajectories/preview-turn*", route => route.fulfill({ json: {
+    trajectory: { turn_id: "preview-turn", session_id: workspace.primary.id, member_handle: "codex",
+      adapter_id: "codex", status: "completed", started_at: 0, finished_at: 4000, touched_files: ["preview.html"] },
+    events: [],
+  } }));
+}
+
+async function captureParallel(page, sidebar, workspace, take, mobile) {
+  await sidebar.getByRole("button", { name: workspace.secondary.title, exact: true }).click();
+  const live = page.getByRole("region", { name: "Live agent activity" });
+  await live.getByRole("button", { name: "Stop @claude" }).waitFor();
+  await page.getByRole("region", { name: "Request progress" }).waitFor();
+  await page.getByRole("textbox", { name: "Message group chat" }).fill("Summarize the results when both checks finish.");
+  await take(page, mobile ? "82-mobile-parallel.png" : "81-parallel.png", "Parallel work", "Chat & Files",
+    mobile ? "390×844" : "1440×900", "One run summary groups the handoff. Live agent controls stay above the composer.");
+}
+
+async function captureAttention(browser, baseUrl, workspace, theme, take, includeMobile) {
+  const { session } = await apiJson(baseUrl, `/api/projects/${workspace.project.id}/sessions`, {
+    method: "POST", body: JSON.stringify({ title: "Choose a rollout strategy", orchestrator_member: "codex" }),
+  });
+  const path = `/api/sessions/${session.id}`;
+  const question = JSON.stringify({ question: "Which strategy should I use?", options: ["Conservative", "Balanced"] });
+  await apiJson(baseUrl, path + "/messages", {
+    method: "POST", body: JSON.stringify({ content: `@codex [MOCK:MCP tool="user_ask_question" args=${question}]` }),
+  });
+  const deadline = Date.now() + 15_000;
+  while (!(await apiJson(baseUrl, path + "?view=chat")).messages.some(message => message.kind === "user_question")) {
+    if (Date.now() > deadline) throw new Error("The fixture question did not arrive.");
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await apiJson(baseUrl, `/api/inbox/${session.id}/seen`, {
+    method: "PUT", body: JSON.stringify({ through: 1 }),
+  });
+  const viewport = { width: 1440, height: 900 };
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext({
+      viewport: mobile ? { width: 390, height: 844 } : viewport, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 2,
+    });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      await context.route(`**${path}?view=chat`, async route => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        for (const message of snapshot.messages) {
+          if (message.sender_kind === "user") message.content = "Help me choose a rollout strategy for this release.";
+        }
+        await route.fulfill({ response, json: snapshot });
+      });
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      if (!mobile) {
+        await sidebar.getByRole("button", { name: session.title, exact: true }).click();
+        await page.getByRole("separator", { name: "New messages" }).waitFor();
+        await page.getByRole("combobox", { name: "Your answer" }).click();
+        await page.getByRole("option", { name: "Other…" }).click();
+        await page.getByPlaceholder("Type your own answer…").fill("Start with the beta group, then expand.");
+      }
+      await sidebar.getByRole("button", { name: /^Attention/ }).click();
+      await sidebar.getByRole("button", { name: /Choose a rollout strategy.*meta-harness-demo/ }).waitFor();
+      await take(page, mobile ? "87-mobile-attention.png" : "86-attention.png", "Chats needing attention", "Chat & Files",
+        mobile ? "390×844" : "1440×900", "The Attention filter surfaces a pending question in the project.");
+    } finally {
+      await context.close();
+    }
   }
 }
 
@@ -959,13 +1083,22 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       await simulateSafeAreas(page, args);
       simulatedPages.add(page);
     }
+    const visible = await page.locator("body").innerText();
+    if (visible.includes(root) || visible.includes("mh-fixtures.") || visible.includes(workspace.project.root_path)) {
+      throw new Error(`Unexpected local path in ${theme}/${filename}. Replace it with a fixture path before capture.`);
+    }
     const target = join(themeDir, filename);
+    await page.evaluate(() => document.fonts.ready);
     const image = await page.screenshot({ path: target, animations: "disabled", clip });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
     return image;
   };
   if (args.headerComparison) {
     await captureHeaderComparison(browser, baseUrl, workspace, theme, take, devices, args);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_ATTENTION) {
+    await captureAttention(browser, baseUrl, workspace, theme, take, includeMobile);
     return shots;
   }
   if (process.env.MH_SCREENSHOT_RELEASE_WORKFLOWS) {
@@ -1009,6 +1142,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     return shots;
   }
 
+  const sideTitle = "Check the preview layout";
   // --- Desktop Captures (1440x900 @2x) ---
   const desktopContext = await browser.newContext({
     viewport: { width: 1440, height: 900 },
@@ -1019,6 +1153,19 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     window.localStorage.setItem("mh_theme", selectedTheme);
   }, theme);
   await hideFixtureStoragePaths(desktopContext);
+  await installWorkbenchChat(desktopContext, workspace);
+  // Never show a host prompt, container ID or absolute checkout path.
+  await desktopContext.routeWebSocket(/\/api\/sessions\/[^/]+\/pty\?/, socket => {
+    socket.send(JSON.stringify({ type: "ready", terminal: "preview-shell", os: "linux" }));
+    socket.send(JSON.stringify({ type: "output", seq: 1, data: [
+      "demo $ git diff --stat main",
+      " preview.html | 18 +++++++++++++++++-",
+      " 1 file changed, 17 insertions(+), 1 deletion(-)",
+      "",
+      "demo $ git status --short",
+      "demo $ ",
+    ].join("\r\n") }));
+  });
 
   const page = await desktopContext.newPage();
   try {
@@ -1042,7 +1189,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Empty Project — Read-Only Files",
       "Chat & Files",
       "1440×900",
-      "Opening a project with zero chats keeps the underline Files tab available and previews project files read-only.",
+      "The Files tab previews project files read-only before the first chat.",
     );
     await openTabsNav.getByRole("button", { name: /Close README\.md tab/i }).click();
     await sidebar.getByRole("button", { name: /^chats$/i }).click();
@@ -1051,31 +1198,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await selectSidebarProject(sidebar, workspace.project.name);
     await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).waitFor({ state: "visible" });
     await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
-    await openTabsNav.getByRole("button", { name: workspace.primary.title, exact: true }).waitFor({ state: "visible" });
+    await openTabsNav.getByText(workspace.primary.title, { exact: true }).waitFor({ state: "visible" });
 
-    // Seed one user message + rich agent reply with TypeScript and untagged plain-text blocks
-    const replyText = "Refined the Meta-Harness workbench controls and file header.";
-    if ((await page.getByText(replyText, { exact: true }).count()) === 0) {
-      const markdownReply = [
-        replyText,
-        "",
-        "- Replaced native `<select>` elements with top-layer custom dropdowns",
-        "- Unified Settings groups, help bubbles, and pill toggles",
-        "",
-        "```ts",
-        "export const radius = '6px';",
-        "```",
-        "",
-        "```",
-        "raw build output without language label",
-        "```",
-      ].join("\n");
-      await sendPrompt(page, `[MOCK:REPLY text="${markdownReply}"]`);
-      await page.getByText(replyText, { exact: true }).waitFor({ state: "visible", timeout: 15_000 });
-      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden", timeout: 15_000 });
-      await page.getByText(/^Worked /).waitFor({ state: "visible", timeout: 15_000 });
-    }
-    await page.waitForTimeout(250);
+    await page.getByText("The preview is ready to review.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Worked/ }).first().waitFor();
 
     // 02. Chat Workspace & Sidebar
     await take(
@@ -1084,13 +1210,20 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Chat Workspace & Sidebar",
       "Chat & Files",
       "1440×900",
-      "Underline Chats/Files tabs, compact Filter + New row, full TypeScript label, omitted label on raw block, and clean Worked toggle.",
+      "The sidebar groups Chats, Files, and Git. Plus Jakarta Sans carries both prompts and replies, with JetBrains Mono for code.",
     );
 
+    const actions = page.getByRole("button", { name: "Session actions", exact: true });
+    await actions.click();
+    await page.getByRole("button", { name: "Search chat" }).waitFor();
+    await take(page, "88-session-actions.png", "Session actions", "Chat & Files", "1440×900",
+      "Switch the orchestrator, change Quiet updates, search this chat, or open saved versions.");
+    await page.keyboard.press("Escape");
+
     // 03. Expanded Turn Steps
-    const workedToggle = page.getByRole("button", { name: /^Worked / }).first();
+    const workedToggle = page.getByRole("button", { name: /^Worked/ }).first();
     await workedToggle.click();
-    await page.getByText(/Mock planning/i).first().waitFor({ state: "visible" });
+    await page.getByText("Checked the project files and verified the preview markup.", { exact: true }).waitFor();
     await page.waitForTimeout(200);
     await take(
       page,
@@ -1102,23 +1235,24 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     );
     await workedToggle.click();
 
-    // 04. Sidebar Files tab + File Editor mode
+    await captureParallel(page, sidebar, workspace, take, false);
+    await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+    await openTabsNav.getByText(workspace.primary.title, { exact: true }).waitFor();
+
+    // 04. Sidebar Files tab + Direct Monaco File Editor
     await sidebar.getByRole("button", { name: /^files$/i }).click();
-    await sidebar.getByRole("button", { name: /^README\.md/ }).waitFor({ state: "visible" });
-    await sidebar.getByRole("button", { name: /^README\.md/ }).click();
-    await page.getByRole("button", { name: "Edit file" }).waitFor({ state: "visible" });
-    await page.getByRole("button", { name: "Edit file" }).click();
+    await sidebar.getByRole("button", { name: /^preview\.html/ }).waitFor({ state: "visible" });
+    await sidebar.getByRole("button", { name: /^preview\.html/ }).click();
     await page.getByRole("button", { name: "Save", exact: true }).waitFor({ state: "visible" });
-    await page.waitForTimeout(350);
+    await page.locator(".monaco-editor .view-lines").first().waitFor();
     await take(
       page,
       "04-sidebar-files-and-edit.png",
-      "Files Explorer & Inline Editor",
+      "Files Explorer & Direct Monaco Editor",
       "Chat & Files",
       "1440×900",
-      "Sidebar Files tree alongside the single slim file breadcrumb toolbar in Monaco Edit mode (Save / Discard).",
+      "Sidebar Files tree alongside the single slim file breadcrumb toolbar in direct editable Monaco mode.",
     );
-    await page.getByRole("button", { name: "Discard", exact: true }).click();
 
     // Return to Chats tab & main chat tab
     await sidebar.getByRole("button", { name: /^chats$/i }).click();
@@ -1126,23 +1260,25 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       .getByRole("button", { name: workspace.primary.title, exact: true })
       .click();
 
-    // 05. Side chats popover with custom Select open
+    // 05. Use a named conversation so the title and agent can be reviewed separately.
+    await apiJson(baseUrl, `/api/sessions/${workspace.primary.id}/side-chats`, {
+      method: "POST", body: JSON.stringify({ member: "codex", title: sideTitle }),
+    });
     await page.getByRole("button", { name: "Side chats", exact: true }).click();
     const sideMenu = page.getByRole("region", { name: "Side chats", exact: true });
-    await sideMenu.getByRole("combobox", { name: "New side chat agent" }).click();
+    await sideMenu.getByRole("button", { name: sideTitle, exact: true }).waitFor();
     await page.waitForTimeout(150);
     await take(
       page,
       "05-side-chats-menu.png",
-      "Side Chats Menu & Custom Select",
+      "Side chats and agent names",
       "Overlays",
       "1440×900",
-      "Side chats popover with themed custom Select listbox and full-width New side chat action.",
+      "Named side chats show their assigned agent under the title.",
     );
 
     // 06. Side chat pane with no second top bar & merged Agent + Model menu
-    await page.getByRole("option", { name: "@codex", exact: true }).click();
-    await sideMenu.getByRole("button", { name: "New side chat" }).click();
+    await sideMenu.getByRole("button", { name: sideTitle, exact: true }).click();
     const sideRegion = page.getByRole("region", { name: "Side chat", exact: true });
     await sideRegion.getByText("Read-only", { exact: true }).waitFor({ state: "visible" });
     await sideRegion.getByRole("button", { name: "Model and reasoning effort" }).click();
@@ -1161,6 +1297,8 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     // 07. Docked Diff Review
     await page.getByRole("button", { name: "Return to chat" }).click();
     await page.getByRole("button", { name: "Review & Promote" }).click();
+    await sidebar.getByRole("button", { name: "Git", exact: true }).click();
+    await sidebar.getByRole("button", { name: "Review preview.html" }).waitFor();
     const changesRegion = page.getByRole("region", { name: "File changes" });
     await changesRegion.waitFor({ state: "visible" });
     await changesRegion.getByText(/Loading changes|Loading editor/i).waitFor({ state: "hidden", timeout: 15_000 }).catch(() => {});
@@ -1172,26 +1310,18 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Diff Review & Promote",
       "Workspace",
       "1440×900",
-      "Docked diff review with custom Changed file Select, Checkbox controls, SearchInput filter, and Monaco diff editor.",
+      "Source control and the editable Monaco diff share one view. The toolbar includes change navigation, discard, and apply actions.",
     );
 
-    // 08. Desktop Top Bar Tab/Control Separation
+    await sidebar.getByRole("button", { name: "Chats", exact: true }).click();
+    // Open the shell in this same group before taking the tab overview.
     await page.getByRole("navigation", { name: "Open tabs" })
       .getByRole("button", { name: workspace.primary.title, exact: true })
       .click();
-    await page.waitForTimeout(200);
-    await take(
-      page,
-      "08-multi-tab-header.png",
-      "Desktop Top Bar Separation",
-      "Workspace",
-      "1440×900",
-      "Multi-tab desktop top bar showing clear border, gradient fade, and shadow separation between Open tabs and right controls.",
-    );
-
     // 09. Web Shell tab
     await page.getByRole("button", { name: "Open shell" }).click();
-    await page.locator(".xterm").first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+    await page.mouse.move(0, 0);
+    await page.locator(".xterm-rows").filter({ hasText: /preview.html/ }).first().waitFor();
     await page.waitForTimeout(350);
     await take(
       page,
@@ -1199,25 +1329,38 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Integrated Web Shell",
       "Workspace",
       "1440×900",
-      "Interactive PTY shell workspace tab with target selector and command controls.",
+      "Terminal controls with a simulated Git transcript in the integration checkout.",
     );
     await page.getByRole("navigation", { name: "Open tabs" })
       .getByRole("button", { name: workspace.primary.title, exact: true })
       .click();
 
-    // 10. Project memory modal
-    await page.getByRole("button", { name: "Memory", exact: true }).click();
-    await page.getByRole("dialog", { name: "Project memory", exact: true }).waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "08-multi-tab-header.png",
+      "Desktop Top Bar Separation",
+      "Workspace",
+      "1440×900",
+      "One chat owns its editor, side chat, review and shell tabs.",
+    );
+
+    // 10. Project memory in Settings
+    await sidebar.getByRole("button", { name: "Usage and settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const memorySettings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await memorySettings.getByRole("button", { name: "Project memory", exact: true }).click();
+    await memorySettings.getByRole("region", { name: "Project memory" }).waitFor({ state: "visible" });
     await page.waitForTimeout(200);
     await take(
       page,
       "10-project-memory.png",
-      "Project memory modal",
+      "Project memory settings",
       "Overlays",
       "1440×900",
-      "Searchable project facts and curated episodic memory viewer.",
+      "Searchable project facts and curated episodic memory inside Settings.",
     );
-    await page.getByRole("button", { name: "Close memory" }).click();
+    await memorySettings.getByRole("button", { name: "Close settings" }).click();
 
     // 11. Sketchboard split view
     await page.getByRole("button", { name: /^Sketchboard(?: \d+)?$/ }).click();
@@ -1234,7 +1377,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Sketchboard Split View",
       "Workspace",
       "1440×900",
-      "Sketchboard docked beside chat with refined toolbar, search bar, cards, and custom checklist checkboxes.",
+      "Sketchboard docked beside chat with a single toolbar and additional actions in the overflow menu.",
     );
     const closeSplit = page.getByRole("button", { name: "Close Sketchboard split" });
     if (await closeSplit.isVisible()) await closeSplit.click();
@@ -1325,7 +1468,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Settings — Harnesses & models",
       "Settings",
       "1440×900",
-      "Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default model / Effort dropdowns.",
+      "Offline harness cards show usage, model selection, and reasoning effort.",
     );
 
     // 18. Settings -> Personas
@@ -1342,7 +1485,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
 
     // 19. Settings -> Skills
     await settingsDialog.getByRole("button", { name: "Skills", exact: true }).click();
-    await page.waitForTimeout(200);
+    await settingsDialog.getByText("/data/meta-harness/skills", { exact: true }).waitFor();
     await take(
       page,
       "19-settings-skills.png",
@@ -1362,7 +1505,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Settings — Appearance & Editor Font Size",
       "Settings",
       "1440×900",
-      "Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.",
+      "Choose the chat font, color theme, and code editor preferences.",
     );
 
     // 21. Settings -> Storage & data
@@ -1426,6 +1569,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       window.localStorage.setItem("mh_theme", selectedTheme);
     }, theme);
 
+    await installWorkbenchChat(mobileContext, workspace);
     const mobilePage = await mobileContext.newPage();
     try {
       await mobilePage.goto(baseUrl, { waitUntil: "networkidle" });
@@ -1447,7 +1591,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "Mobile Chat & Folded Top Bar",
         "Mobile",
         "390×844",
-        "Spacious mobile tab strip with secondary actions folded into the top-right overflow trigger.",
+        "A single chat title with workspace actions in the top-right menu.",
       );
 
       // 24. Mobile Workspace Actions Menu Open
@@ -1460,7 +1604,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "Mobile Workspace Actions Menu",
         "Mobile",
         "390×844",
-        "Folded mobile header overflow menu exposing Review & Promote, Shell, Memory, Sketchboard, Side chats, and Settings.",
+        "Folded mobile header overflow menu exposing Saved versions, Review & Promote, Shell, Sketchboard, Side chats, and Settings.",
       );
       await mobilePage.keyboard.press("Escape");
 
@@ -1474,8 +1618,56 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "Mobile Sidebar Drawer",
         "Mobile",
         "390×844",
-        "Slide-over sidebar drawer with underline Chats/Files tabs and compact search + New toolbar.",
+        "The mobile drawer groups the project picker, workspace tabs, New chat, and search.",
       );
+
+      await captureParallel(mobilePage, drawer, workspace, take, true);
+      await mobilePage.getByRole("button", { name: "Toggle sidebar" }).tap();
+      await drawer.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      await mobilePage.getByRole("button", { name: "Toggle sidebar" }).tap();
+      await drawer.getByRole("button", { name: "Git", exact: true }).click();
+      const review = drawer.getByRole("button", { name: "Review preview.html" });
+      await review.waitFor();
+      await take(mobilePage, "83-mobile-git.png", "Source control", "Mobile", "390×844",
+        "The Git tab lists session changes alongside branch and upstream controls.");
+      await review.click();
+      await mobilePage.locator(".monaco-diff-editor .modified .view-lines:not(.line-delete)").first().waitFor();
+      await mobilePage.getByRole("button", { name: "More diff actions" }).click();
+      await mobilePage.getByRole("button", { name: "Discard file", exact: true }).waitFor();
+      await take(mobilePage, "84-mobile-diff.png", "Inline diff and actions", "Mobile", "390×844",
+        "The compact menu keeps file and review actions reachable on narrow screens.");
+      await mobilePage.getByRole("button", { name: "Open file", exact: true }).click();
+      await mobilePage.getByRole("button", { name: "Save", exact: true }).waitFor();
+      await mobilePage.locator(".monaco-editor:visible .view-lines").first().waitFor();
+      await take(mobilePage, "85-mobile-editor.png", "File editor", "Mobile", "390×844",
+        "The writable session file opens directly in Monaco.");
+      if (theme === "daylight" && args.mobileTabsOut) {
+        const action = async name => {
+          await mobilePage.getByRole("button", { name: "Workspace actions" }).tap();
+          await mobilePage.getByRole("button", { name, exact: true }).tap();
+        };
+        const sidebar = async () => {
+          await mobilePage.getByRole("button", { name: "Toggle sidebar" }).tap();
+          await drawer.getByRole("button", { name: "Chats", exact: true }).click();
+          await drawer.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+        };
+        await sidebar();
+        await action("Side chats");
+        await mobilePage.getByRole("button", { name: sideTitle, exact: true }).click();
+        await mobilePage.getByRole("button", { name: "Return to chat" }).tap();
+        await mobileContext.routeWebSocket(/\/api\/sessions\/[^/]+\/pty\?/, socket => {
+          socket.send(JSON.stringify({ type: "ready", terminal: "preview-shell", os: "linux" }));
+        });
+        await action("Open shell");
+        await mobilePage.getByRole("button", { name: "Return to chat" }).tap();
+        await mobilePage.getByRole("button", { name: /^Open tabs,/ }).tap();
+        const tabs = mobilePage.getByRole("region", { name: "Open tabs" });
+        await tabs.getByRole("button", { name: "Shell", exact: true }).waitFor();
+        await mobilePage.screenshot({ path: args.mobileTabsOut, scale: "css", animations: "disabled" });
+        await mobilePage.keyboard.press("Escape");
+      }
+      await mobilePage.getByRole("button", { name: "Toggle sidebar" }).tap();
+      await drawer.getByRole("button", { name: "Chats", exact: true }).click();
 
       // 26. Mobile Settings
       await mobilePage.getByRole("button", { name: "Usage and settings" }).click();
@@ -1515,6 +1707,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
 
   await captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, take, includeMobile, devices);
   await captureReleaseWorkflows(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+  await captureAttention(browser, baseUrl, workspace, theme, take, includeMobile);
   return shots;
 }
 
@@ -1556,7 +1749,7 @@ function buildGalleryHtml(manifest) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Meta-Harness UI Review Gallery</title>
   <style>
-    :root { color-scheme: dark; --bg: #090b10; --panel: #0e1219; --elev: #151b26; --line: rgba(148,163,184,0.18); --ink: #f1f5f9; --muted: #94a3b8; --brand: #6366f1; }
+    :root { color-scheme: dark; --bg: #191817; --panel: #201f1d; --elev: #282724; --line: rgba(244,240,232,0.16); --ink: #eeece7; --muted: #b8b3aa; --brand: #d97757; }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); padding: 24px; }
     header { max-width: 1440px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
@@ -1564,8 +1757,8 @@ function buildGalleryHtml(manifest) {
     .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
     .filters { display: flex; flex-wrap: wrap; gap: 6px; }
     .filter-pill { border: 1px solid var(--line); background: var(--elev); color: var(--muted); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
-    .filter-pill.active { border-color: var(--brand); color: var(--ink); background: rgba(99,102,241,0.18); font-weight: 600; }
-    .grid { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 18px; }
+    .filter-pill.active { border-color: var(--brand); color: var(--ink); background: rgba(217,119,87,0.14); font-weight: 600; }
+    .grid { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap: 18px; }
     .card[hidden] { display: none; }
     .card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
     .thumb-btn { border: 0; padding: 0; background: #05070b; cursor: zoom-in; display: block; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; }
@@ -1577,7 +1770,7 @@ function buildGalleryHtml(manifest) {
     .badges { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
     .badge { border: 1px solid var(--line); background: var(--elev); padding: 2px 6px; border-radius: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    .path { font-size: 11px; color: #a5b4fc; margin-top: auto; }
+    .path { font-size: 11px; color: #eba085; margin-top: auto; }
     dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); max-width: 95vw; max-height: 94vh; padding: 12px; }
     dialog::backdrop { background: rgba(0, 0, 0, 0.82); }
     .lb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }

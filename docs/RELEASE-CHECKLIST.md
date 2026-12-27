@@ -16,7 +16,7 @@ The owner authorized merging PR #33 and publishing v1.5.0 on December 8, 2026, s
 
 ## Version 2.19.1
 
-The [offline gallery](media/screenshots/v2.19.1/README.md) covers the workspace, drawer, Settings, bottom sheet, and connection status in the iPhone WebKit profile with simulated insets. Pixel assertions check all four themes, and the workspace and Settings checks cover the opaque surfaces used for native tint sampling.
+The [offline gallery](https://github.com/pan2013e/meta-harness/blob/v2.19.1/docs/media/screenshots/v2.19.1/README.md) covers the workspace, drawer, Settings, bottom sheet, and connection status in the iPhone WebKit profile with simulated insets. Pixel assertions check all four themes, and the workspace and Settings checks cover the opaque surfaces used for native tint sampling.
 
 - [ ] After upgrading and re-adding the Home Screen icon, verify the native status-bar tint, clock contrast, and header clarity on a physical iPhone in Obsidian and Daylight. Check the resting workspace, open drawer, Settings, and a bottom sheet. Close and reopen the app if the native tint retains the previous theme.
 

@@ -40,10 +40,10 @@ export function PromptCacheBanner({
         @{stale.handle} has been idle for {idle}. Resuming may reprocess about {formatCompactTokens(stale.used_tokens)} tokens.
         Compacting summarizes this chat and starts fresh agent context.
       </p>
-      <div className="mt-2 flex flex-wrap gap-1">
-        <Button type="button" variant="secondary" onClick={onCompact}>Compact and send</Button>
-        <Button type="button" variant="plain" onClick={onSend}>Send without compacting</Button>
-        <Button type="button" variant="plain" onClick={() => {
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button type="button" variant="secondary" size="sm" onClick={onCompact}>Compact and send</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onSend}>Send without compacting</Button>
+        <Button type="button" variant="ghost" size="sm" className="text-ink-muted sm:ml-auto" onClick={() => {
           sessionStorage.setItem(preference, "off");
           setDisabled(true);
         }}>Don’t ask again</Button>

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import { openMemorySettings, openWorkspace, test } from "./fixtures";
 
 test("reviews and accepts an agent's suggested fact", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -15,8 +15,8 @@ test("reviews and accepts an agent's suggested fact", async ({ page, request, wo
     const response = await request.get(`/api/projects/${session.project_id}/memory/suggestions`);
     return response.ok() ? (await response.json()).length : 0;
   }, { timeout: 15_000 }).toBe(1);
-  await clickWorkspaceAction(page, "Memory", hasTouch);
-  const dialog = page.getByRole("dialog", { name: "Project memory" });
+  await openMemorySettings(page, hasTouch);
+  const dialog = page.getByRole("region", { name: "Project memory" });
   await dialog.getByRole("button", { name: "Suggested (1)" }).click();
   await expect(dialog.getByText("Run fixture checks before promotion")).toBeVisible();
   await dialog.getByRole("button", { name: "Edit", exact: true }).click();

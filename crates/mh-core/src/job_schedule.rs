@@ -323,6 +323,15 @@ pub struct ScheduledJobRun {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobEventKind {
+    NeedsReview,
+    NeedsApproval,
+    Failed,
+    Skipped,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,13 +393,4 @@ mod tests {
         schedule.time_zone = "Unsupported/Zone".into();
         assert_eq!(schedule.parsed().unwrap_err(), JobScheduleError::TimeZone);
     }
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum JobEventKind {
-    NeedsReview,
-    NeedsApproval,
-    Failed,
-    Skipped,
 }

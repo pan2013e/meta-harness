@@ -83,7 +83,7 @@ export function Tooltip({ text, children, className = "", asChild = false }: {
           id={id}
           role="tooltip"
           popover={typeof HTMLElement.prototype.showPopover === "function" ? "manual" : undefined}
-          className="pointer-events-none fixed inset-auto z-50 m-0 w-max max-w-44 rounded-md border border-line-strong bg-elevated px-2 py-1 text-xs text-ink shadow-sm"
+          className="pointer-events-none fixed inset-auto z-50 m-0 w-max max-w-44 [overflow-wrap:anywhere] rounded-md border border-line-strong bg-elevated px-2 py-1 text-xs text-ink shadow-sm"
           style={{ left: position.left, top: position.top, transform: position.above ? "translate(-50%, -100%)" : "translateX(-50%)" }}
         >{text}</span>,
         document.body,

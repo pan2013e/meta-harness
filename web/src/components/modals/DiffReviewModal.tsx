@@ -1,26 +1,21 @@
-import { Tooltip } from "../common/Tooltip";
+import { ApplyChanges, blockedPromotion } from "../common/ApplyChanges";
+import { IconButton } from "../common/IconButton";
 import { Button } from "../common/Button";
 import { FileDiffPanel } from "./FileDiffPanel";
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { useEffect, useMemo, useState } from "react";
 import {
-  ChevronDown,
-  CircleAlert,
   ExternalLink,
   FileCode2,
   FileImage,
-  GitMerge,
   Loader2,
   RefreshCw,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import { notifyInApp } from "../../inAppNotifications";
-import { useProjectPush } from "../../projectPush";
 import { SessionFileLink } from "../common/SessionFileLink";
 import { useAppStore } from "../../store/useAppStore";
-import type { PromoteMode, SessionDiffReport } from "../../types/api";
 import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 
 export function DiffReviewModal({ onClose, docked = false, visible = true }: { onClose: () => void; docked?: boolean; visible?: boolean }) {
@@ -36,10 +31,9 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
     refreshSessionDiff: state.refreshSessionDiff,
   })));
 
+  const draftOpen = useAppStore(state => state.workspaceTabs.some(tab => tab.kind === "diff" && tab.sessionId === activeSession?.id && tab.draft));
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [promotionReview, setPromotionReview] = useState<SessionDiffReport | null>(null);
   const [promotionError, setPromotionError] = useState<string | null>(null);
-  const [promoting, setPromoting] = useState(false);
   const [marking, setMarking] = useState(false);
   const [reviewError, setReviewError] = useState("");
   const [fixRequestedFor, setFixRequestedFor] = useState<string>();
@@ -51,27 +45,22 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
   useEffect(() => {
     if (!visible) return;
     const onFocus = () => {
-      if (!promoting && useAppStore.getState().sessionDiffStatus !== "loading") void refreshSessionDiff();
+      if (useAppStore.getState().sessionDiffStatus !== "loading") void refreshSessionDiff();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshSessionDiff, promoting, visible]);
+  }, [refreshSessionDiff, visible]);
 
   if (!activeSession) return null;
 
   const baseBranch = activeSession.base_branch ?? sessionDiff?.base_branch ?? "project checkout";
-  const stat = sessionDiff?.diff_stat;
-  const hasChanges =
-    (stat?.files_changed ?? 0) > 0 || (sessionDiff?.ahead_commits ?? 0) > 0;
-
   const ready = sessionDiffStatus === "ready";
   const review = sessionDiff?.review;
   const checkout = sessionDiff?.project_checkout;
   const head = checkout?.head_sha;
   const base = sessionDiff?.base_commit_sha;
   const baseChanged = checkout?.branch === baseBranch && head && base && head !== base;
-  const blockedReason = checkout?.blocked_reason ?? (!head ? "The project checkout could not be verified. Refresh to check again." : null);
-  const promoteOpen = ready && !!sessionDiff && promotionReview === sessionDiff && !blockedReason;
+  const blockedReason = activeSession.project_id && sessionDiff ? blockedPromotion(sessionDiff) : null;
   const markReviewed = async () => {
     if (!ready || !review?.revision || marking) return;
     setMarking(true);
@@ -96,180 +85,29 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
       setReviewError(cause instanceof Error ? cause.message : "Could not request a fix.");
     } finally { setMarking(false); }
   };
-  const handlePromote = async (mode: PromoteMode) => {
-    const current = useAppStore.getState();
-    if (current.activeSession?.id !== activeSession.id || current.sessionDiffStatus !== "ready" ||
-        current.sessionDiff !== promotionReview || !head || blockedReason || promoting) return;
-    setPromotionReview(null);
-    setPromotionError(null);
-    setPromoting(true);
-    try {
-      const res = await api.promoteSession(activeSession.id, mode, head);
-      // The target branch moved even when the session could not be updated.
-      const projectId = activeSession.project_id;
-      const branch = res.result.target_branch;
-      const pushedCommit = res.result.new_head_sha;
-      const push = projectId && pushedCommit ? {
-        label: `Push ${branch}`,
-        run: () => void useProjectPush.getState().push(projectId, { expected_branch: branch, expected_head_sha: pushedCommit }),
-      } : undefined;
-      notifyInApp(res.warning ?? res.result.summary, res.warning ? "warning" : "success", push);
-      if (useAppStore.getState().activeSession?.id !== activeSession.id) return;
-      if (res.warning) {
-        setPromotionError(res.warning);
-        await refreshSessionDiff();
-        return;
-      }
-      onClose();
-      void refreshSessionDiff();
-    } catch (e) {
-      if (useAppStore.getState().activeSession?.id === activeSession.id) {
-        setPromotionError(e instanceof Error ? e.message : String(e));
-        await refreshSessionDiff();
-      }
-    } finally {
-      setPromoting(false);
-    }
-  };
-
+  const actions = <>
+    {ready && review?.state === "ready" && <Button size="sm" variant="ghost" disabled={marking || draftOpen} onClick={() => void markReviewed()}>Mark reviewed</Button>}
+    <IconButton size="sm" label="Refresh changes" icon={RefreshCw} disabled={sessionDiffStatus === "loading"}
+      onClick={() => { setPromotionError(null); void refreshSessionDiff(); }} />
+    <ApplyChanges onApplied={onClose} onError={setPromotionError} />
+    <IconButton size="sm" label="Close diff review" icon={X} onClick={onClose} />
+  </>;
+  const warning = promotionError || reviewError || blockedReason ||
+    (baseChanged && `${baseBranch} has moved since this session started. Applying uses its current commit.`) ||
+    (review?.state === "failed" && "Check failed for this revision.") ||
+    (sessionDiff?.truncated && !sessionDiff.files && "Only part of the diff fits in this preview.");
+  const notice = ready && warning && <div role={promotionError || reviewError ? "alert" : "status"}
+    className="flex shrink-0 items-center gap-2 border-b border-line bg-warn-soft px-3 py-1 text-xs text-ink">
+    <span className="min-w-0 wrap-anywhere">{warning}{blockedReason && warning !== blockedReason && <span> {blockedReason}</span>}</span>
+    {review?.state === "failed" && review.revision && <Button size="sm" disabled={marking || fixRequestedFor === review.revision.head}
+      onClick={() => void requestFix()}>{fixRequestedFor === review.revision.head ? "Fix requested" : "Request fix"}</Button>}
+  </div>;
   const panel = (
-      <div className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${docked ? "flex-1" : "h-[calc(var(--workspace-height,100dvh)*0.84)]"}`}>
-        {/* Header */}
-        <header className="@container relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-elevated/60 px-5 py-3.5">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-pos-soft border border-pos/30 flex items-center justify-center text-pos shrink-0">
-              <GitMerge className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-ink truncate">
-                Review Session Changes
-              </h2>
-              <div className="flex items-center gap-2 text-xs font-mono text-ink-muted truncate">
-                <span className="select-text">{sessionDiff?.integration_branch ?? activeSession.integration_branch}</span>
-                {activeSession.project_id ? (
-                  <>
-                    <span>→</span>
-                    <span className="select-text text-ink">{baseBranch}</span>
-                  </>
-                ) : (
-                  <span className="text-ink-muted">(standalone workspace)</span>
-                )}
-                {ready && stat && stat.files_changed > 0 && (
-                  <span>
-                    · {stat.files_changed} {stat.files_changed === 1 ? "file" : "files"} (
-                    <span className="text-pos">+{stat.insertions}</span> /{" "}
-                    <span className="text-neg">-{stat.deletions}</span>)
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 @min-[36rem]:relative">
-            <Button variant="plain" type="button" aria-label="Refresh changes" tooltip="Refresh changes" disabled={sessionDiffStatus === "loading" || promoting}
-              className="rounded-md p-2 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
-              onClick={() => { setPromotionReview(null); setPromotionError(null); void refreshSessionDiff(); }}>
-              <RefreshCw className="h-4 w-4" />
-            </Button>
-            {hasChanges && activeSession.project_id !== null && (
-              <div className="@min-[36rem]:relative">
-                <Button variant="plain"
-                  type="button"
-                  disabled={promoting || !ready || !!blockedReason}
-                  aria-expanded={promoteOpen}
-                  onClick={() => setPromotionReview(promoteOpen ? null : sessionDiff)}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-pos/30 bg-pos-soft px-3 py-2 text-xs font-semibold text-pos hover:border-pos disabled:opacity-50"
-                >
-                  {promoting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Promote to {baseBranch}</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </Button>
-
-                {promoteOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-20"
-                      onClick={() => setPromotionReview(null)}
-                    />
-                    <div className="absolute right-3 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-5rem)] space-y-0.5 rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl @min-[36rem]:right-0">
-                      <Button variant="plain"
-                        type="button"
-                        onClick={() => void handlePromote("merge")}
-                        className="w-full px-3 py-2 rounded-md text-left hover:bg-hover transition-colors"
-                      >
-                        <div className="font-medium text-ink">Fast-Forward / Merge</div>
-                        <div className="text-xs text-ink-muted">
-                          Preserve branch history cleanly
-                        </div>
-                      </Button>
-                      <Button variant="plain"
-                        type="button"
-                        onClick={() => void handlePromote("squash")}
-                        className="w-full px-3 py-2 rounded-md text-left hover:bg-hover transition-colors"
-                      >
-                        <div className="font-medium text-ink">Squash Merge</div>
-                        <div className="text-xs text-ink-muted">
-                          Single clean commit on {baseBranch}
-                        </div>
-                      </Button>
-                      <Button variant="plain"
-                        type="button"
-                        onClick={() => void handlePromote("patch")}
-                        className="w-full px-3 py-2 rounded-md text-left hover:bg-hover transition-colors"
-                      >
-                        <div className="font-medium text-ink">Apply Uncommitted Patch</div>
-                        <div className="text-xs text-ink-muted">
-                          Leave the applied changes unstaged in your checkout
-                        </div>
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-            <Button variant="plain"
-              type="button"
-              aria-label="Close diff review"
-              onClick={onClose}
-              className="p-2 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </Button>
-          </div>
-        </header>
-        {ready && review && <div className="flex flex-wrap items-center gap-3 border-b border-line bg-panel px-5 py-2.5 text-xs">
-          <span className="font-medium">{review.changed_since_review && review.state !== "reviewed" ? "Changes since your review" : {
-            working: "Integration in progress", checking: "Checking changes", unverified: "Current changes unverified",
-            failed: "Check failed", ready: "Ready to review", reviewed: "Reviewed", applied: "Applied to project checkout",
-          }[review.state]}</span>
-          {review.revision && <code className="text-ink-muted">{review.revision.head.slice(0, 8)}</code>}
-          <span className="text-ink-muted">{!review.check_configured ? "No check configured" : {
-            working: "Check pending", checking: "Check running", unverified: "Awaiting current check evidence",
-            failed: "Check failed for this revision", ready: "Check passed", reviewed: "Check passed", applied: "Check passed",
-          }[review.state]}</span>
-          {review.state === "ready" && <Button size="sm" disabled={marking} onClick={() => void markReviewed()}>{marking ? "Saving…" : "Mark reviewed"}</Button>}
-          {review.state === "failed" && review.revision && <Button size="sm" disabled={marking || fixRequestedFor === review.revision.head}
-            onClick={() => void requestFix()}>{fixRequestedFor === review.revision.head ? "Fix requested" : "Request fix"}</Button>}
-        </div>}
-        {reviewError && <p role="alert" className="px-5 py-2 text-xs text-neg">{reviewError}</p>}
-        {ready && activeSession.project_id && sessionDiff && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-panel px-5 py-2.5 text-xs">
-            {base && <span className="text-ink-muted">Session base <Tooltip asChild text={base}><code className="ml-1 select-text text-ink-soft">{base.slice(0, 8)}</code></Tooltip></span>}
-            {head && <span className="min-w-0 break-all text-ink-muted">Project checkout <Tooltip asChild text={head}><code className="ml-1 select-text text-ink-soft">{checkout?.branch ?? "Detached HEAD"} · {head.slice(0, 8)}</code></Tooltip></span>}
-            {blockedReason ? <p className="flex w-full select-text items-start gap-1.5 text-warn"><CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{blockedReason}</p>
-              : baseChanged && <p className="w-full text-ink-soft">{baseBranch} has moved since this session started. Promotion applies the session changes to its current commit.</p>}
-          </div>
-        )}
-        {promotionError && promotionError !== blockedReason && <p role="alert" className="border-b border-neg/30 bg-neg-soft px-5 py-2 text-xs text-neg">{promotionError}</p>}
-        {ready && sessionDiff?.truncated && !sessionDiff.files && (
-          <p role="status" className="border-b border-warn/30 bg-warn-soft px-5 py-2 text-xs text-warn">
-            Only part of the diff fits in this preview. The totals above include all changes.
-          </p>
-        )}
-
-        {/* 2-Column Body: File Sidebar + Diff Pane */}
-        {sessionDiff?.files ? <FileDiffPanel key={`${activeSession.id}:${review?.revision?.base ?? ""}:${review?.revision?.head ?? ""}`} sessionId={activeSession.id} files={sessionDiff.files} revision={review?.revision} /> : (
+    <div className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${docked ? "flex-1" : "h-[calc(var(--workspace-height,100dvh)*0.84)]"}`}>
+      {sessionDiff?.files ? <FileDiffPanel key={activeSession.id} sessionId={activeSession.id} files={sessionDiff.files}
+        revision={review?.revision} actions={actions} notice={notice} /> : <>
+        <header className="flex h-10 shrink-0 items-center justify-end gap-1 overflow-x-auto border-b border-line px-2 pointer-coarse:h-12">{actions}</header>
+        {notice}
         <div className="flex-1 flex min-h-0">
           {ready && sections.length > 0 && (
             <nav
@@ -354,7 +192,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
               <DiffViewer parsedSections={sections} selectedFile={selectedFile} />
             )}
           </div>
-        </div>)}
+        </div></>}
       </div>
   );
   return docked ? panel : <ModalDialog presentation="ios-sheet" label="Review changes"

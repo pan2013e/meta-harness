@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import { openMemorySettings, clickWorkspaceAction, openWorkspace, test } from "./fixtures";
 
 const viewport = { width: 390, height: 844 };
 const topInset = 59;
@@ -127,15 +127,9 @@ for (const theme of ["obsidian", "tokyo-night", "catppuccin", "daylight"]) {
     expectContinuousEdges(await sampleInsets(page, [4, 373]), "Settings detail");
     await settings.getByRole("button", { name: "Close settings" }).click();
 
-    await clickWorkspaceAction(page, "Inbox", hasTouch);
-    const inbox = page.getByRole("dialog", { name: "Inbox", exact: true });
-    await expect(inbox).toBeVisible();
-    expectContinuousEdges(await sampleInsets(page), "Inbox");
-    await inbox.getByRole("button", { name: "Close Inbox" }).click();
-
-    await clickWorkspaceAction(page, "Memory", hasTouch);
-    await expect(page.getByRole("dialog", { name: "Project memory" })).toBeVisible();
-    expectContinuousEdges(await sampleInsets(page), "Project Memory sheet");
+    await openMemorySettings(page, hasTouch);
+    await expect(page.getByRole("region", { name: "Project memory" })).toBeVisible();
+    expectContinuousEdges(await sampleInsets(page, [4, 373]), "Project memory settings");
   });
 }
 

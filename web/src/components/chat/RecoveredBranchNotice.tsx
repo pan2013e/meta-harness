@@ -36,9 +36,9 @@ export function RecoveredBranchNotice({ message, turn }: { message: ChatMessage;
       <section aria-label="Recovered Git branch" className="mx-auto max-w-[48rem] rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-ink">
         <h3 className="mb-1 font-semibold">Completed with warning</h3>
         <p className="select-text [overflow-wrap:anywhere]">{message.content}</p>
-        {canDecide && <div className="mt-2 flex flex-wrap gap-1">
+        {canDecide && <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void decide(true)}>Bring changes into session</Button>
-          <Button type="button" size="sm" variant="plain" disabled={busy} onClick={() => void decide(false)}>Leave them out</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void decide(false)}>Leave them out</Button>
         </div>}
       </section>
     </div>

@@ -1,3 +1,4 @@
+import { DraftWorkspaceMode } from "../common/DraftWorkspaceMode";
 import { composerDraftKey, useAppStore, type DraftSettings } from "../../store/useAppStore";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { Select, Switch } from "../common/FormControls";
@@ -13,6 +14,7 @@ export function DraftSessionSettings({ appDefault }: { appDefault: number }) {
   return <fieldset disabled={draft?.sending} className="settings-card space-y-4 text-sm">
     <h2 className="settings-heading">New session</h2>
     <p className="text-xs text-ink-muted">These choices apply on first send. Closing the draft discards them.</p>
+    <DraftWorkspaceMode />
     <div className="flex items-center justify-between gap-2">Orchestrator <OrchestratorPicker className="inline-flex" /></div>
     <label className="flex items-center justify-between gap-2">Confirm agent dispatch
       <Switch checked={settings.confirm_before_dispatch ?? false} onChange={value => change({ confirm_before_dispatch: value })} />

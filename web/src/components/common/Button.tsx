@@ -7,9 +7,9 @@ type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "plain";
 type ButtonSize = "sm" | "md" | "lg" | "custom";
 
 const variants: Record<ButtonVariant, string> = {
-  primary: "bg-brand text-on-brand hover:bg-brand-hover",
-  secondary: "border border-line bg-elevated text-ink hover:bg-hover",
-  ghost: "text-ink-soft hover:bg-hover hover:text-ink",
+  primary: "bg-brand text-on-brand shadow-sm hover:bg-brand-hover active:shadow-none",
+  secondary: "bg-elevated text-ink shadow-2xs hover:bg-hover active:bg-inset",
+  ghost: "text-ink-soft hover:bg-hover hover:text-ink active:bg-inset",
   plain: "",
   danger: "bg-neg-soft text-neg hover:bg-neg hover:text-on-neg",
 };
@@ -42,8 +42,8 @@ export function Button({
       aria-busy={loading || props["aria-busy"]}
       className={`rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink disabled:cursor-not-allowed
         ${variant === "plain" ? "" : `inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap font-medium
-          pointer-coarse:min-h-10 pointer-coarse:min-w-10 disabled:opacity-50
-          aria-pressed:bg-brand aria-pressed:text-on-brand aria-pressed:border-brand aria-pressed:hover:bg-brand-hover`}
+          pointer-coarse:min-h-11 pointer-coarse:min-w-11 disabled:opacity-50
+          aria-pressed:bg-brand-soft aria-pressed:text-brand-ink aria-pressed:ring-1 aria-pressed:ring-brand/35 aria-pressed:hover:bg-brand-soft`}
         motion-safe:transition-colors motion-safe:duration-150 motion-safe:ease-out
         ${sizes[size]} ${variants[variant]} ${className}`}
     >

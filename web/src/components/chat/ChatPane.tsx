@@ -1,3 +1,4 @@
+import { DraftWorkspaceMode } from "../common/DraftWorkspaceMode";
 import { Button } from "../common/Button";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
@@ -5,7 +6,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
-  ChevronRight,
   FolderGit2,
   FolderOpen,
   GitBranch,
@@ -16,14 +16,14 @@ import {
 } from "lucide-react";
 import { chatAdapterAvailable, composerDraftKey, useAppStore, type ComposerDraft } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
-import type { ChatMessage, MemberStatus } from "../../types/api";
+import type { ChatMessage } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
 import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
 import { MessageRow, PermissionInlineCard } from "./MessageRow";
-import { TurnActivityTimeline } from "./TurnActivityTimeline";
+import { LiveAgentStrip, activeAgents } from "./LiveAgentStrip";
 import { connectionNotices } from "./connectionNotices";
-import { SessionRecap } from "./SessionRecap";
-import { chatDisplayRows, requestProgress } from "./requestProgress";
+import { useUnreadBoundary } from "./useUnreadBoundary";
+import { chatDisplayRows, requestProgress, unreadBoundary } from "./requestProgress";
 import { isUnlimitedHops } from "../../hopLimit";
 
 const RequestProgressRow = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.RequestProgressRow })));
@@ -32,17 +32,6 @@ const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({
 const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
 
 const NO_CONSULT_REPLIES: ChatMessage[] = [];
-const NO_NOTES: string[] = [];
-
-const LIVE_ACTIVITY_LABELS: Partial<Record<MemberStatus, string>> = {
-  spawning: "Starting",
-  thinking: "Working",
-  running_tool: "Working",
-  consulting: "Consulting ·",
-  waiting_permission: "Waiting for approval ·",
-  waiting_background: "Waiting for background work ·",
-};
-
 const PROJECT_PROMPTS = [
   "Inspect this repository and summarize its architecture",
   "Plan a new feature and coordinate implementation",
@@ -98,8 +87,8 @@ function SessionLoadingSkeleton() {
 
 function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pending"]> }) {
   return (
-    <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col items-end gap-1 px-4 py-2 sm:px-6">
-      <div className="max-h-36 max-w-[90%] overflow-auto rounded-lg border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
+    <div className="mx-auto flex w-full max-w-[48rem] shrink-0 flex-col items-start gap-1 px-4 py-2 sm:px-6">
+      <div className="max-h-36 w-full overflow-auto rounded-message bg-elevated/75 px-4 py-3 text-sm text-ink">
         {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
         {message.attachmentCount > 0 && (
           <p className="text-xs text-ink-muted">{message.attachmentCount} {message.attachmentCount === 1 ? "attachment" : "attachments"}</p>
@@ -169,13 +158,11 @@ export function ChatPane() {
   const quietChat = useAppStore((state) => state.quietChat);
   const plan = useChatStore((state) => state.activeSession ? state.sketchboardPlanRuns[state.activeSession.id] : undefined);
   const [expandedProgress, setExpandedProgress] = useState<ReadonlySet<string>>(() => new Set());
-  const [expandedQuiet, setExpandedQuiet] = useState<ReadonlySet<string>>(() => new Set());
   const jumpToMessage = useCallback((message: ChatMessage) => {
     chatStore.setState({ messageJump: { sessionId: message.session_id, messageId: message.id, seq: message.seq } });
   }, [chatStore]);
-  const recapMembers = useChatStore((state) => state.members);
   const pendingReply = messages.find(message => message.metadata.streaming === true);
-  const recapThrough = pendingReply ? pendingReply.seq - 1 : messages.at(-1)?.seq ?? 0;
+  const completedThrough = pendingReply ? pendingReply.seq - 1 : messages.at(-1)?.seq ?? 0;
   const attemptedHistory = useRef<{ jump: typeof messageJump; before?: number }>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null);
@@ -192,6 +179,7 @@ export function ChatPane() {
   const parentRef = useRef<HTMLDivElement | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
   const [awayFromTail, setAwayFromTail] = useState(false);
+  const visit = useUnreadBoundary(activeSession?.id, paneRef, completedThrough, !awayFromTail && !sessionLoading && !messageJump);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [projPickerOpen, setProjPickerOpen] = useState(false);
   const [draftPreset, setDraftPreset] = useState<ComposerPreset | null>(null);
@@ -213,22 +201,17 @@ export function ChatPane() {
 
   const starters = useMemo(() => samplePrompts(activeProjectId ? PROJECT_PROMPTS : STANDALONE_PROMPTS), [activeProjectId, activeSession?.id]);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
-  const startingMembers = Object.entries(memberStatuses).filter(
-    ([, member]) => member.status === "spawning" && !member.turnId
-  );
-
   const readyCount = probes.filter((p) => chatAdapterAvailable(p, remoteAccess)).length;
   const showDoctor = readyCount === 0 || (!doctorDismissed && projects.length === 0 && sessions.length === 0);
 
   const [linkedPermissionId] = useState(() => new URLSearchParams(window.location.search).get("job_permission"));
   const linkedPermission = pendingPermissions.find(permission => permission.request_id === linkedPermissionId);
   const outages = useMemo(() => connectionNotices(messages), [messages]);
-  const { visibleMessages, repliesByParent, legacySkillsByTurn, replyByTurn, turnsWithQuestion } = useMemo(() => {
+  const { visibleMessages, repliesByParent, legacySkillsByTurn, replyByTurn } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
     const legacySkills = new Map<string, string[]>();
     const pendingIds = new Set(pendingPermissions.map((prompt) => prompt.request_id));
     const repliesWithTurn = new Map<string, { message: ChatMessage }>();
-    const questions = new Set<string>();
     const visible: ChatMessage[] = [];
     for (const m of messages) {
       if (outages.anchorByMessage.has(m.id)) continue;
@@ -238,7 +221,6 @@ export function ChatPane() {
       // Older sessions stored a chat row for each trajectory page. Steps already show the calls.
       if (m.kind === "activity_pill" && typeof m.metadata.reader === "string" && typeof m.metadata.owner === "string") continue;
       if (m.kind === "activity_pill" && m.metadata.kind === "whiteboard_update") continue;
-      if (m.turn_id && m.kind === "user_question") questions.add(m.turn_id);
       if (m.kind === "text" && m.turn_id && m.metadata.via !== "mcp_chat_send_message") {
         if (m.metadata.streaming === true && !m.content.trim()) continue;
         repliesWithTurn.set(m.turn_id, { message: m });
@@ -259,17 +241,10 @@ export function ChatPane() {
         visible.push(m);
       }
     }
-    return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, replyByTurn: repliesWithTurn, turnsWithQuestion: questions };
+    return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, replyByTurn: repliesWithTurn };
   }, [messages, pendingPermissions, linkedPermission?.request_id, outages]);
 
-  const liveTurns = Object.entries(memberStatuses).flatMap(([handle, { status, turnId }]) => {
-    const label = LIVE_ACTIVITY_LABELS[status];
-    const message = turnId ? replyByTurn.get(turnId)?.message : undefined;
-    const attached = message?.metadata.streaming === true || message?.metadata.turn_complete === true;
-    return label && turnId && (!attached || status === "waiting_background") && !turnsWithQuestion.has(turnId)
-      ? [{ handle, status, turnId, label }]
-      : [];
-  });
+  const liveTurns = activeAgents(memberStatuses);
   const bottomTurnIds = new Set(liveTurns.map(({ turnId }) => turnId));
 
   const progress = useMemo(() => requestProgress(messages, memberStatuses, activeSession?.last_check_status,
@@ -277,10 +252,11 @@ export function ChatPane() {
     [messages, memberStatuses, activeSession?.last_check_status, visibleMessages]);
   const planAnchor = plan ? visibleMessages.find(message => message.chain_id === plan.id)?.id : undefined;
   const { rows, anchorByMessage } = useMemo(() => chatDisplayRows(visibleMessages, quietChat,
-    message => progress.has(message.id) || outages.groups.has(message.id) || message.id === planAnchor
-      || (message.kind === "consult_thread" && !repliesByParent.get(message.id)?.length)),
-    [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent]);
+    message => outages.groups.has(message.id) || message.id === planAnchor
+      || (message.kind === "consult_thread" && !repliesByParent.get(message.id)?.length), progress, expandedProgress),
+    [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent, expandedProgress]);
 
+  const boundary = unreadBoundary(rows, visit);
   const virtualizer = useVirtualizer({
     count: rows.length,
     getItemKey: (index) => rows[index].id,
@@ -312,7 +288,10 @@ export function ChatPane() {
     const match = rows.findIndex(row => row.id === anchor);
     if (match >= 0) {
       const row = rows[match];
-      if (row.quiet) setExpandedQuiet(previous => new Set([...previous, row.id]));
+      if (row.id !== messageId || !row.message) {
+        setExpandedProgress(previous => new Set([...previous, row.id]));
+        return;
+      }
       if (consultParent) chatStore.getState().setTurnStepsExpanded(`consult:${consultParent}`, true);
       setHighlightedMessage(messageId);
       requestAnimationFrame(() => {
@@ -379,17 +358,25 @@ export function ChatPane() {
             .setError(error instanceof Error ? error.message : String(error))
         );
     };
+    const openSearch = (event: Event) => {
+      if (!activeSession || (event as CustomEvent<string>).detail !== activeSession.id) return;
+      setSearchOpen(true);
+      paneRef.current?.querySelector<HTMLInputElement>('[role="search"] input')?.focus();
+    };
+    window.addEventListener("mh-search-chat", openSearch);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mh-search-chat", openSearch);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
 
   function renderMessage(msg: ChatMessage) {
     if (!activeSession) return null;
     const outage = outages.groups.get(msg.id);
     const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
-    const request = progress.get(msg.id);
     return <div key={msg.id} data-chat-message={msg.id}
-      className={highlightedMessage === msg.id ? "rounded-sm bg-brand-soft/60" : undefined}>
+      className={highlightedMessage === msg.id ? "relative isolate before:pointer-events-none before:absolute before:inset-y-0 before:inset-x-3 before:-z-10 before:mx-auto before:max-w-[48rem] before:rounded-card before:bg-brand-soft/45 before:ring-1 before:ring-brand/25" : undefined}>
       {showOutcome && <MessageRow
         message={msg}
         quiet={quietChat}
@@ -419,14 +406,6 @@ export function ChatPane() {
         ))}
       </details>}
       {plan && msg.id === planAnchor && <Suspense fallback={null}><ChatPlanProgress plan={plan} replies={replyByTurn} onJump={jumpToMessage} /></Suspense>}
-      {request && msg.chain_id !== plan?.id && <Suspense fallback={null}><RequestProgressRow progress={request} onJump={jumpToMessage}
-        expanded={expandedProgress.has(msg.id)} onExpandedChange={expanded => setExpandedProgress(previous => {
-          if (previous.has(msg.id) === expanded) return previous;
-          const next = new Set(previous);
-          if (expanded) next.add(msg.id);
-          else next.delete(msg.id);
-          return next;
-        })} /></Suspense>}
     </div>;
   }
 
@@ -455,15 +434,15 @@ export function ChatPane() {
                 onDismiss={readyCount > 0 ? dismissDoctor : undefined} />}
 
               {/* Interactive Project Pill Switcher */}
-              <div className="flex flex-wrap items-center justify-center gap-2 relative">
-                <div className="relative">
+              <div className="draft-workspace-controls relative flex flex-wrap items-center justify-center gap-2">
+                <div className="relative min-w-0 max-w-full">
                   <button
                     type="button"
                     onClick={() => setProjPickerOpen((v) => !v)}
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md bg-panel hover:bg-hover border border-line-strong text-xs text-ink transition-colors"
+                    className="draft-project-trigger inline-flex min-h-8 max-w-full items-center gap-2 px-3.5 py-1.5 pointer-coarse:min-h-11 rounded-md bg-panel hover:bg-hover border border-line-strong text-xs text-ink transition-colors"
                   >
                     <FolderGit2 className="w-3.5 h-3.5 text-brand-ink" />
-                    <span className="font-medium">
+                    <span className="truncate font-medium">
                       {activeProject ? activeProject.name : "Quick Sessions"}
                     </span>
                     {activeProject && (
@@ -486,7 +465,7 @@ export function ChatPane() {
                         className="fixed inset-0 z-20"
                         onClick={() => setProjPickerOpen(false)}
                       />
-                      <div className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-64 rounded-menu border border-line-strong bg-panel shadow-2xl p-1 z-30 text-left space-y-0.5">
+                      <div className="draft-project-menu absolute left-1/2 -translate-x-1/2 mt-1.5 w-64 rounded-menu border border-line-strong bg-panel shadow-2xl p-1 z-30 text-left space-y-0.5">
                         <button
                           type="button"
                           onClick={() => {
@@ -548,6 +527,7 @@ export function ChatPane() {
                   )}
                 </div>
 
+                <DraftWorkspaceMode compact />
                 {activeProject && !activeProject.is_git_repo && (
                   <button
                     type="button"
@@ -597,9 +577,6 @@ export function ChatPane() {
           ) : sessionLoading && (
             <p role="status" className="shrink-0 px-4 py-1 text-center text-xs text-ink-muted">Refreshing chat…</p>
           )}
-          <SessionRecap key={`recap:${activeSession.id}`} session={activeSession} members={recapMembers}
-            through={recapThrough} canMark={!awayFromTail && !sessionLoading && !messageJump}
-            pane={paneRef} onJump={(id, seq) => chatStore.setState({ messageJump: { sessionId: activeSession.id, messageId: id, seq } })} />
           {searchOpen && <Suspense fallback={null}><ChatSearch key={activeSession.id} sessionId={activeSession.id}
             onClose={() => { setSearchOpen(false); setHighlightedMessage(null); }}
             onSelect={(result) => chatStore.setState({ messageJump: {
@@ -648,22 +625,27 @@ export function ChatPane() {
                 )}
                 {virtualizer.getVirtualItems().map((item) => {
                   const row = rows[item.index];
-                  const open = expandedQuiet.has(row.id);
+                  const request = plan && row.progress?.anchor.chain_id === plan.id ? undefined : row.progress;
+                  const showFirst = row.message && row.trace[0]?.id !== row.id;
+                  const divider = boundary?.id === row.id && <div role="separator" aria-label="New messages"
+                    className="mx-auto flex max-w-[48rem] items-center gap-3 px-4 py-2 text-xs text-ink-muted sm:px-6">
+                    <span className="h-px flex-1 bg-line-strong" />New<span className="h-px flex-1 bg-line-strong" />
+                  </div>;
                   return <div key={row.id} data-index={item.index} ref={virtualizer.measureElement}
                     style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start}px)` }}>
-                    {row.quiet && <div className="mx-auto max-w-[48rem] px-4 py-1 sm:px-6">
-                      <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover"
-                        onClick={() => setExpandedQuiet(previous => {
+                    {!boundary?.afterPrompt && divider}
+                    {showFirst && row.message && renderMessage(row.message)}
+                    {boundary?.afterPrompt && divider}
+                    {(request || row.trace.length > 0) && <Suspense fallback={null}>
+                      <RequestProgressRow progress={request} trace={row.trace} onJump={jumpToMessage}
+                        expanded={expandedProgress.has(row.id)} onExpandedChange={expanded => setExpandedProgress(previous => {
                           const next = new Set(previous);
-                          if (next.has(row.id)) next.delete(row.id);
-                          else next.add(row.id);
+                          if (expanded) next.add(row.id);
+                          else next.delete(row.id);
                           return next;
-                        })}>
-                        {open ? <ChevronDown aria-hidden="true" className="size-3.5" /> : <ChevronRight aria-hidden="true" className="size-3.5" />}
-                        {`${row.messages.length} routine updates`}
-                      </button>
-                    </div>}
-                    {(!row.quiet || open) && row.messages.map(renderMessage)}
+                        })} />
+                    </Suspense>}
+                    {!showFirst && row.message && renderMessage(row.message)}
                   </div>;
                 })}
               </div>
@@ -678,60 +660,33 @@ export function ChatPane() {
           )}
 
           {hopPaused && (
-            <div className="mx-auto mb-2 w-full max-w-[52rem] px-4 sm:px-6">
-              <div className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-warn">
+            <div className="mx-auto mb-2 w-full max-w-[48rem] px-4 sm:px-6">
+              <div className="rounded-card border border-warn/35 bg-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
                 <span className="min-w-48 flex-1">
-                  Switch paused at hop {hopPaused.hops_used}/{hopPaused.max_hops} (pending:{" "}
-                  {hopPaused.pending_targets.map((t) => `@${t}`).join(", ")})
-                  {hopPaused.handoff && activeSession && <>{" "}
-                    <button type="button" className="underline" onClick={() => {
+                  <span className="font-medium text-warn">Paused at hop {hopPaused.hops_used}/{hopPaused.max_hops}</span>
+                  {" · "}{hopPaused.pending_targets.map(t => `@${t}`).join(", ")} waiting
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {hopPaused.handoff && activeSession && (
+                    <Button variant="ghost" size="sm" onClick={() => {
                       if (hopPaused.handoff) chatStore.setState({ messageJump: {
                         sessionId: activeSession.id, messageId: hopPaused.handoff[0], seq: hopPaused.handoff[1],
                       } });
-                    }}>View posted handoff</button>. Continue starts the queued work. No need to relay the message.
-                  </>}
-                </span>
-                <div className="flex gap-2">
-                  <Button variant="primary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>
+                    }}>View posted handoff</Button>
+                  )}
+                  <Button variant="secondary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>
                     {isUnlimitedHops(activeSession?.max_hops) ? "Continue without limit" : `Continue (+${activeSession?.max_hops ?? 12} hops)`}
                   </Button>
-                  <Button size="sm" onClick={() => void stopAll()}>Stop</Button>
+                  <Button size="sm" variant="ghost" onClick={() => void stopAll()}>Stop</Button>
                 </div>
               </div>
             </div>
           )}
 
-          {startingMembers.length > 0 && (
-            <div
-              role="status"
-              className="mx-auto flex w-full max-w-[52rem] items-center gap-2 px-5 py-1.5 text-xs text-ink-muted"
-            >
-              <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-brand-ink motion-reduce:animate-none" />
-              Starting {startingMembers.map(([handle]) => `@${handle}`).join(", ")}…
-            </div>
-          )}
-
-          {liveTurns.length > 0 && (
-            <section aria-label="Live agent activity" className="mx-auto max-h-[calc(var(--workspace-height,100dvh)*0.4)] w-full max-w-[52rem] shrink-0 overflow-y-auto px-4 sm:px-6">
-              {liveTurns.map(({ handle, status, turnId, label }) => (
-                <TurnActivityTimeline
-                  key={turnId}
-                  turnId={turnId}
-                  sessionId={activeSession.id}
-                  streaming
-                  waitingForApproval={status === "waiting_permission"}
-                  intermediateNotes={NO_NOTES}
-                  actor={handle === activeSession.orchestrator_member ? "Orchestrator" : `@${handle}`}
-                  legacySkills={legacySkillsByTurn.get(turnId)}
-                  quiet={quietChat}
-                  liveLabel={`${label} @${handle}`}
-                />
-              ))}
-            </section>
-          )}
-
           {pendingMessage && <PendingMessage message={pendingMessage} />}
           {linkedPermission && <PermissionInlineCard sessionId={activeSession.id} prompt={linkedPermission} focusOnMount />}
+          <LiveAgentStrip agents={liveTurns} sessionId={activeSession.id} orchestrator={activeSession.orchestrator_member}
+            legacySkills={legacySkillsByTurn} quiet={quietChat} />
           {activeSession.archived_at == null ? <Composer key={activeSession.id}
             draftPreset={draftPreset?.kind === "quote" && draftPreset.sessionId === activeSession.id ? draftPreset : null}
             onConsumePreset={clearDraftPreset} /> : (

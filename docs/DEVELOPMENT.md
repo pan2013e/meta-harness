@@ -68,7 +68,17 @@ npm --prefix web run screenshots -- --out ui-review --browser chromium
 
 The gallery includes desktop captures at 1440 × 900 CSS pixels with 2× device scale and a separate mobile set. Use a fresh output directory for each run. Capture the README GIF from the same UI with offline demo data and representative model names. Keep the cursor visible as it moves between controls, mark clicks, and hold each result long enough to read at the width of the README.
 
-For each release, capture all themes with `npm --prefix web run screenshots -- --theme all --out docs/media/screenshots/vMAJOR.MINOR.PATCH/workbench --browser chromium`. Run the command twice more, setting only `MH_SCREENSHOT_BASE_UPDATE=1` for the `base-update` directory and only `MH_SCREENSHOT_STORAGE_CACHES=1` for `storage-caches`. Include desktop and mobile views of changed workflows. Link the galleries from the version README, inspect the images and run `node scripts/check-ui-gallery.mjs vMAJOR.MINOR.PATCH`. Once verified, update the [index](media/screenshots/README.md), point historical references to GitHub tags and replace the previous gallery in the same commit before tagging.
+For each release, capture all themes with `npm --prefix web run screenshots -- --theme all --out docs/media/screenshots/vMAJOR.MINOR.PATCH/workbench --browser chromium`. Repeat with one environment variable at a time and change the output directory for each run.
+
+| Directory | Capture option |
+| --- | --- |
+| `base-update` | `MH_SCREENSHOT_BASE_UPDATE=1` |
+| `storage-caches` | `MH_SCREENSHOT_STORAGE_CACHES=1` |
+| `notifications` | `MH_SCREENSHOT_NOTIFICATIONS=1` |
+
+For `headers`, clear the capture variables and use `--browser webkit --header-comparison --safe-area-top 59 --safe-area-bottom 34` with `--theme all`.
+
+Include desktop and mobile views of changed workflows. Link the galleries from the version README, inspect the images and run `node scripts/check-ui-gallery.mjs vMAJOR.MINOR.PATCH`. Once verified, update the [index](media/screenshots/README.md), point historical references to GitHub tags and replace the previous gallery in the same commit before tagging.
 
 Set `MH_SCREENSHOT_RELEASE_WORKFLOWS=1` for queued reviews, published PR links, Docker demo ownership, wrapper maintenance and the Claude usage pause. Set `MH_SCREENSHOT_GIT_RECOVERY=1` for the Git recovery and checkpoint captures. Set `MH_SCREENSHOT_STORAGE_CACHES=1` for the Storage & Data gallery. It uses offline example cache sizes to show the cleanup action and per-tool totals on desktop and mobile.
 

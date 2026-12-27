@@ -17,10 +17,13 @@ const monaco = vi.hoisted(() => {
       const identity = uri ?? Symbol();
       if (models.has(identity)) throw new Error("Editor model already exists");
       models.add(identity);
-      let value = initial;
+      // Monaco normalizes mixed line endings when it creates a model.
+      const normalize = (text: string) => text.replace(/\r\n/g, "\n");
+      let value = normalize(initial);
       let changed = () => {};
       return {
         getValue: () => value,
+        setValue: (next: string) => { value = normalize(next); changed(); },
         edit: (next: string) => { value = next; changed(); },
         validatePosition: (position: { lineNumber: number; column: number }) => position,
         getLineMaxColumn: () => 8,
@@ -38,6 +41,7 @@ const monaco = vi.hoisted(() => {
       setSelection: selections,
       revealRangeInCenter() {},
     })),
+    defineTheme: vi.fn(),
     setTheme: vi.fn(),
   };
 });
@@ -84,17 +88,37 @@ it("gives files with the same basename separate models and preserves line refere
   });
 });
 
+it("keeps a single model when receiving editor changes and external reloads", () => {
+  const view = render(<CodePreview filename="notes.txt" value="first" />);
+  const model = monaco.createModel.mock.results[0].value;
+  act(() => model.edit("second"));
+  view.rerender(<CodePreview filename="notes.txt" value="second" />);
+  view.rerender(<CodePreview filename="notes.txt" value="external" />);
+  expect(model.getValue()).toBe("external");
+  expect(monaco.create).toHaveBeenCalledTimes(1);
+  expect(monaco.createModel).toHaveBeenCalledTimes(1);
+});
+
+it("reports edits without treating Monaco's line-ending changes as one", () => {
+  const onChange = vi.fn();
+  const view = render(<CodePreview filename="mixed.txt" value={"a\r\nb\n"} onChange={onChange} />);
+  view.rerender(<CodePreview filename="mixed.txt" value={"c\r\nd\n"} onChange={onChange} />);
+  expect(onChange).not.toHaveBeenCalled();
+  act(() => monaco.createModel.mock.results[0].value.edit("typed"));
+  expect(onChange.mock.calls).toEqual([["typed"]]);
+});
+
 it("updates an open preview when the system theme changes", () => {
   const preference = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => preference);
   useAppStore.setState({ theme: "system" });
   render(<CodePreview filename="index.ts" value="example" language="typescript" />);
-  expect(monaco.setTheme).toHaveBeenLastCalledWith("vs");
+  expect(monaco.setTheme).toHaveBeenLastCalledWith("mh-daylight");
   act(() => {
     preference.matches = true;
     preference.dispatchEvent(new Event("change"));
   });
-  expect(monaco.setTheme).toHaveBeenLastCalledWith("vs-dark");
+  expect(monaco.setTheme).toHaveBeenLastCalledWith("mh-obsidian");
 });
 
 
@@ -117,18 +141,15 @@ it("keeps Monaco and newer typing intact when a save resolves", async () => {
   const save = vi.spyOn(api, "saveWorkspaceFile").mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))
     .mockResolvedValue({ etag: "v3" });
   render(<FilePreview sessionId={sessionId} path="notes.txt" />);
-  const edit = await screen.findByRole("button", { name: "Edit file" });
-  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(1));
-  fireEvent.click(edit);
   await screen.findByRole("button", { name: "Save" });
-  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(2));
-  const model = monaco.createModel.mock.results[1].value;
+  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(1));
+  const model = monaco.createModel.mock.results[0].value;
   act(() => model.edit("first draft"));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenLastCalledWith(sessionId, "notes.txt", "first draft", "v1");
   act(() => model.edit("newer draft"));
   await act(async () => resolveSave({ etag: "v2" }));
-  expect(monaco.createModel.mock.results).toHaveLength(2);
+  expect(monaco.createModel.mock.results).toHaveLength(1);
   expect(model.getValue()).toBe("newer draft");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenLastCalledWith(sessionId, "notes.txt", "newer draft", "v2");
@@ -157,14 +178,11 @@ it("auto-saves edited files after a pause when enabled and pauses on ETag confli
     .mockRejectedValueOnce(new ApiError("File changed on disk", 409, 0, "v-disk"));
 
   render(<FilePreview sessionId={sessionId} path="notes.txt" />);
-  const edit = await screen.findByRole("button", { name: "Edit file" });
-  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(1));
-  fireEvent.click(edit);
   await screen.findByRole("button", { name: "Save" });
-  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(2));
+  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(1));
 
   vi.useFakeTimers();
-  const model = monaco.createModel.mock.results[1].value;
+  const model = monaco.createModel.mock.results[0].value;
   act(() => model.edit("auto-saved draft"));
   expect(save).not.toHaveBeenCalled();
 

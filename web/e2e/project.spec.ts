@@ -1,7 +1,8 @@
 import { expect, type Page } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
+import { openMemorySettings, clickWorkspaceAction, showDiffActions, openWorkspace, sendChatMessage, test } from "./fixtures";
 
 async function expectProjectPreview(page: Page) {
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
   const iframe = page.locator('iframe[title="preview.html webpage"]');
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
   // Firefox can expose the initial about:blank frame before the signed preview navigates.
@@ -18,24 +19,27 @@ test("opens a workspace file from chat in a sandboxed preview tab", async ({ pag
   const previewLink = reply.getByRole("link", { name: "Open project preview", exact: true });
   await previewLink.click();
   const tabs = page.getByRole("navigation", { name: "Open tabs" });
-  await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(tabs.getByText("preview.html", { exact: true })).toBeVisible();
   await expectProjectPreview(page);
+  if (hasTouch) await tabs.getByRole("button", { name: "Open tabs" }).click();
   await tabs.getByRole("button", { name: workspace.title, exact: true }).click();
   await expect(previewLink).toBeVisible();
 });
 
 test("pins a Project memory fact and finds it after reopening", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
-  await clickWorkspaceAction(page, "Memory", hasTouch);
-  const memory = page.getByRole("dialog", { name: "Project memory", exact: true });
+  await openMemorySettings(page, hasTouch);
+  const memory = page.getByRole("region", { name: "Project memory", exact: true });
   const summary = "Keep the bibliography manifest under docs/references.json.";
+  await expect(memory.getByRole("textbox", { name: "New project fact" })).toHaveCount(0);
+  await memory.getByRole("button", { name: "Add fact" }).click();
   await memory.getByRole("textbox", { name: "New project fact" }).fill(summary);
   await memory.getByRole("button", { name: "Pin", exact: true }).click();
   await expect(memory.getByText(summary, { exact: true })).toBeVisible();
-  await memory.getByRole("button", { name: "Close memory" }).click();
+  await page.getByRole("button", { name: "Close settings" }).click();
   await page.reload();
   await expect(page.getByRole("textbox", { name: "Message group chat" })).toBeVisible();
-  await clickWorkspaceAction(page, "Memory", hasTouch);
+  await openMemorySettings(page, hasTouch);
   const search = memory.getByPlaceholder("Search jobs and project facts");
   await search.fill("zznomatchingtermzz");
   await expect(memory.getByText(summary, { exact: true })).toHaveCount(0);
@@ -51,7 +55,9 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await menu.getByRole("button", { name: "New side chat" }).click();
   const side = page.getByRole("region", { name: "Side chat", exact: true });
   await expect(side.getByText("Read-only", { exact: true })).toBeVisible();
-  await sendChatMessage(side, '[MOCK:REPLY text="The reply belongs to this side chat"]', hasTouch);
+  await sendChatMessage(side, 'Review the release guide [MOCK:REPLY text="The reply belongs to this side chat"]', hasTouch);
+  const tabs = page.getByRole("navigation", { name: "Open tabs" });
+  await expect(tabs).toContainText("Review the release guide", { timeout: 15_000 });
   const reply = page.getByText("The reply belongs to this side chat", { exact: true });
   await expect(reply).toBeVisible({ timeout: 15_000 });
   const modelButton = side.getByRole("button", { name: /, model and reasoning effort$/ });
@@ -82,8 +88,11 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await expect(response).toBeOK();
   const { sessions }: { sessions: { title: string }[] } = await response.json();
   expect(sessions).toHaveLength(1);
+  if (!hasTouch) await expect(page.getByRole("button", { name: "Side chats", exact: true })).toHaveText("1");
   await clickWorkspaceAction(page, "Side chats", hasTouch);
-  await menu.getByRole("button", { name: sessions[0].title, exact: true }).click();
+  const curated = menu.getByRole("button", { name: sessions[0].title, exact: true });
+  await expect(curated).toContainText("@claude");
+  await curated.click();
   await expect(side.getByText("The reply belongs to this side chat", { exact: true })).toBeVisible();
   await expect(modelButton).toHaveAttribute("data-agent", "claude");
 });
@@ -166,8 +175,8 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
   await expect(page.getByRole("region", { name: "File changes" })).toBeVisible();
   const changedFile = page.getByRole("combobox", { name: "Changed file" });
   await expect(changedFile).toHaveAttribute("data-value", "preview.html");
-  const oldMode = hasTouch ? "Side by side" : "Unified";
-  const nextMode = hasTouch ? "Unified" : "Side by side";
+  const oldMode = hasTouch ? "Side by side" : "Inline";
+  const nextMode = hasTouch ? "Inline" : "Side by side";
   await page.getByRole("button", { name: oldMode, exact: true }).click();
   const marker = page.getByRole("region", { name: "File changes" }).locator(".insert-sign.codicon").first();
   await expect(marker).toBeVisible();
@@ -176,12 +185,26 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
     const fonts = await document.fonts.load("16px codicon");
     return style.fontFamily.includes("codicon") && fonts.some((font) => font.status === "loaded");
   })).toBe(true);
+  await showDiffActions(page);
+  if (hasTouch) {
+    const menu = page.locator(".editor-actions:popover-open");
+    const apply = menu.getByRole("button", { name: /Apply to / });
+    await expect(apply.locator(".apply-branch-icon")).toBeVisible();
+    const rows = await menu.locator(":scope > :is(button, label)").evaluateAll(items => items.map(el => {
+      const css = getComputedStyle(el);
+      return [css.color, css.paddingLeft, css.height, css.fontWeight, css.backgroundColor];
+    }));
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+    for (const row of rows) expect(row).toEqual(rows[0]);
+  }
   await page.getByRole("checkbox", { name: "Ignore whitespace" }).check();
   const tabs = page.getByRole("navigation", { name: "Open tabs" });
-  await page.getByRole("button", { name: "Open in File Tab" }).click();
+  await page.getByRole("button", { name: "Open file", exact: true }).click();
+  if (hasTouch) await tabs.getByRole("button", { name: "Open tabs" }).click();
   await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
   const diff = tabs.getByRole("button", { name: "Review changes", exact: true });
   await diff.click();
+  await showDiffActions(page);
   await expect(page.getByRole("checkbox", { name: "Ignore whitespace" })).toBeChecked();
   await expect(page.getByRole("button", { name: nextMode, exact: true })).toBeVisible();
   if (!hasTouch) {
@@ -199,7 +222,7 @@ test("opens workspace files from the tree and checkpoints an edit from Quick ope
   await sidebar.getByRole("button", { name: /^files$/i }).click();
   await sidebar.getByRole("button", { name: /^preview.html/ }).click();
   const tabs = page.getByRole("navigation", { name: "Open tabs" });
-  await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(tabs.getByText("preview.html", { exact: true })).toBeVisible();
   await expectProjectPreview(page);
 
   if (!hasTouch) {
@@ -208,7 +231,7 @@ test("opens workspace files from the tree and checkpoints an edit from Quick ope
     const quickOpen = page.getByRole("dialog", { name: "Quick open" });
     await quickOpen.getByRole("searchbox", { name: "Find workspace files" }).fill("preview.html");
     await quickOpen.getByRole("button", { name: "preview.html", exact: true }).click();
-    await page.getByRole("button", { name: "Edit file" }).click();
+    await page.getByRole("button", { name: "View source" }).click();
     await page.locator(".monaco-editor .view-lines").click();
     await page.keyboard.press("ControlOrMeta+a");
     const replacement = "<!DOCTYPE html><h1>Edited from the keyboard</h1>";

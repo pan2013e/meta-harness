@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
+import { openMemorySettings, clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
 
 async function chooseOption(page: Page, combobox: Locator, optionName: string) {
   if ((await combobox.getAttribute("aria-expanded")) !== "true") await combobox.click();
@@ -41,9 +41,9 @@ test("meets accessibility checks across chat, Sketchboard and project memory", {
   expect(size?.height).toBeGreaterThanOrEqual(24);
   await expectAccessible(page);
 
-  await clickWorkspaceAction(page, "Memory", hasTouch);
-  await expect(page.getByRole("dialog", { name: "Project memory" })).toBeVisible();
-  await expectAccessible(page, 'dialog[aria-label="Project memory"]');
+  await openMemorySettings(page, hasTouch);
+  await expect(page.getByRole("region", { name: "Project memory" })).toBeVisible();
+  await expectAccessible(page, 'section[aria-label="Project memory"]');
 });
 
 test("saves and restores workspace settings with readable, labeled controls", async ({ page, request, workspace, hasTouch, browserName }) => {

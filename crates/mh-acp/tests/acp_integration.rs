@@ -576,3 +576,93 @@ async fn acp_config_options_diff_capture_and_cancel() {
     );
     assert!(matches!(interrupted, Ok(Err(AcpError::Cancelled))));
 }
+
+#[tokio::test]
+async fn refreshing_claude_credentials_keeps_a_worker_that_is_about_to_start_its_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let mut adapter = mock_adapter_config();
+    adapter.quota_provider = "claude_local".into();
+    adapter.profile_dir = Some(profile.clone());
+    let sup = AcpSupervisor::new(300);
+    let cb = Arc::new(NoopCallbacks {
+        events: Mutex::new(Vec::new()),
+        touched: Mutex::new(Vec::new()),
+    });
+    let spawn = |handle: &str| {
+        let worktree = tmp.path().join(handle);
+        std::fs::create_dir_all(&worktree).unwrap();
+        sup.get_or_spawn(
+            MemberSpawnSpec {
+                effective_scope: Default::default(),
+                fs_isolation: None,
+                session_id: "s_claim".into(),
+                member_handle: handle.into(),
+                adapter_id: "mock".into(),
+                adapter: adapter.clone(),
+                project_root: tmp.path().to_path_buf(),
+                member_worktree: worktree,
+                skill_read_roots: Vec::new(),
+                permission_policy: PermissionPolicy::RequireApproval,
+                existing_acp_session_id: None,
+                startup_deadline: None,
+                startup_cancel: None,
+                extra_env: Vec::new(),
+                mcp_bridge_spec: None,
+                orchestrator_mcp_tools: false,
+                rules: Arc::new(RwLock::new(Vec::new())),
+            },
+            cb.clone(),
+        )
+    };
+
+    // The caller holds this client but has not recorded its active turn yet,
+    // however long acquiring it took.
+    let first = spawn("claude").await.unwrap();
+    *first.last_used.lock().await -= Duration::from_secs(60);
+    std::fs::write(
+        profile.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"expiring","expiresAt":1,"refreshToken":"single-use"}}"#,
+    )
+    .unwrap();
+    let second = spawn("claude-reviewer").await.unwrap();
+    assert!(first.client.is_alive().await);
+    assert!(second.client.is_alive().await);
+
+    // Periodic and requested hibernation respect the same claim.
+    let idle_check = async || {
+        for client in [&first, &second] {
+            *client.last_used.lock().await -= Duration::from_secs(600);
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    };
+    idle_check().await;
+    assert!(sup.has_member_client("s_claim", "claude").await);
+    assert!(!sup.hibernate_member("s_claim", "claude").await);
+    let third = spawn("claude-idle").await.unwrap();
+    *third.last_used.lock().await -= Duration::from_secs(600);
+    third.begin_turn("turn").await;
+    *third.active_turn_id.write().await = None;
+    idle_check().await;
+    assert!(!sup.has_member_client("s_claim", "claude-idle").await);
+    assert!(first.client.is_alive().await);
+
+    // An active turn keeps its worker. A finished one releases it, even while
+    // the caller still holds the client. So does a caller that gave up.
+    first.begin_turn("turn").await;
+    drop(second);
+    spawn("claude-writer").await.unwrap();
+    assert!(first.client.is_alive().await);
+    assert!(!sup.has_member_client("s_claim", "claude-reviewer").await);
+    *first.active_turn_id.write().await = None;
+    let replacement = spawn("claude-writer").await.unwrap();
+    assert!(!first.client.is_alive().await);
+    assert!(replacement.client.is_alive().await);
+    sup.shutdown_all().await;
+}

@@ -10,3 +10,18 @@ export function monacoFontOptions(fontSize: number, ligatures: boolean) {
 export function applyCodeLigaturesToDom(enabled: boolean) {
   document.documentElement.dataset.codeLigatures = enabled ? "on" : "off";
 }
+
+// Keep the model (and its undo history) intact on rotation.
+export function watchMonacoGutter(update: (options: {
+  glyphMargin: boolean; folding: boolean; lineNumbersMinChars: number; lineDecorationsWidth: number;
+}) => void) {
+  if (!window.matchMedia) return () => {};
+  const query = window.matchMedia("(max-width: 639px)");
+  const apply = () => update({
+    glyphMargin: !query.matches, folding: !query.matches,
+    lineNumbersMinChars: query.matches ? 2 : 3, lineDecorationsWidth: query.matches ? 4 : 10,
+  });
+  apply();
+  query.addEventListener("change", apply);
+  return () => query.removeEventListener("change", apply);
+}

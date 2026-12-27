@@ -320,34 +320,6 @@ impl SettingsFile {
     }
 }
 
-#[cfg(test)]
-mod retired_settings_tests {
-    use super::*;
-
-    #[test]
-    fn settings_backups_ignore_retired_keys() {
-        let file: SettingsFile = serde_json::from_value(json!({
-            "version": 1,
-            "theme": "daylight",
-            "status_page": {"enabled": true},
-            "preferences": {
-                "global_personas": [],
-                "adapter_defaults": [],
-                "quota_preferences": [],
-                "session_monitors": [{"enabled": true}]
-            }
-        }))
-        .unwrap();
-        assert_eq!(file.theme.as_deref(), Some("daylight"));
-        assert!(
-            serde_json::to_value(file)
-                .unwrap()
-                .get("status_page")
-                .is_none()
-        );
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub struct SessionDefaults {
     pub max_hops: u32,
@@ -383,4 +355,32 @@ pub async fn save_session_defaults(
         .set_default_session_hops(defaults.max_hops)
         .map_err(store_error)?;
     Ok(Json(defaults))
+}
+
+#[cfg(test)]
+mod retired_settings_tests {
+    use super::*;
+
+    #[test]
+    fn settings_backups_ignore_retired_keys() {
+        let file: SettingsFile = serde_json::from_value(json!({
+            "version": 1,
+            "theme": "daylight",
+            "status_page": {"enabled": true},
+            "preferences": {
+                "global_personas": [],
+                "adapter_defaults": [],
+                "quota_preferences": [],
+                "session_monitors": [{"enabled": true}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(file.theme.as_deref(), Some("daylight"));
+        assert!(
+            serde_json::to_value(file)
+                .unwrap()
+                .get("status_page")
+                .is_none()
+        );
+    }
 }

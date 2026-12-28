@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Documentation
+
+- Add the accepted design for running agents on several devices: the desktop app as a Hub client (ADR 0004), enrolled nodes (ADR 0005), every agent on a node (ADR 0006) and one agent answering each request (ADR 0007). Add a [roadmap](docs/ROADMAP.md) with the order of work. Nothing in it is implemented yet.
+
 ## 3.0.0
 
 ### Breaking Changes & Removed

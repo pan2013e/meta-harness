@@ -21,7 +21,7 @@ This is the plan for moving Meta-Harness from one backend that does everything t
 | | 2. One agent answers each request | Less noise in chat, and one report | None |
 | **Prepare** | 3. Hub sign-in | A Hub can be locked to passkeys | None |
 | | 4. Desktop client | The desktop app can open a remote Hub | None |
-| | 5. Retire SSH workspaces | One less file and Git path to move | A release that announced it |
+| | 5. Remove SSH workspaces | One less file and Git path to move | None |
 | | 6. One state machine for turns | Restart and Stop follow one set of rules | 2 |
 | | 7. Projects without paths | Projects, workspaces and chats are stored separately | 5 |
 | **Nodes** | 8. Local turns through the contract | Every local agent runs on the built-in node | 6, 7 |
@@ -79,16 +79,16 @@ The exact request that ended each turn was not recorded, so the first task is a 
 
 **Finished when** the packaged app works with a local and a remote Hub, and tests show that a remote Hub cannot call local-only functions.
 
-### 5. Retire SSH workspaces
+### 5. Remove SSH workspaces
 
-- [ ] Release an export command for changes that may not have reached the remote computer, and announce the removal as a breaking change
-- [ ] Keep existing SSH chats readable, and list the ones that were not exported
 - [ ] Remove the SSH workspace code, settings, Compose option, tests and documentation. Git remotes over SSH stay.
+- [ ] Keep old SSH chats readable, without new turns
+- [ ] A breaking-change entry in the changelog that names the last version with SSH workspaces
 
 **Finished when:**
 
-- Exports restore correctly after each of these: remote computer unreachable, unsynced edits in a worktree that is not mounted, untracked and ignored files, and an interrupted sync. Running the export twice changes nothing.
-- An older database with SSH projects upgrades without losing chats or local files.
+- An older database with SSH projects upgrades without losing chats, and no local or remote files are deleted.
+- Fetching from and pushing to Git remotes over SSH still pass their tests.
 - Copy-on-write seeding and local virtual worktrees still pass their tests.
 
 ### 6. One state machine for turns
@@ -201,7 +201,6 @@ These are not planned steps. Each needs a reason from real use first.
 | --- | --- |
 | Do passkeys work in packaged Electron builds on macOS and Windows? | Finishing step 4 |
 | Can Antigravity stay signed in on several devices with one account? | Step 11 |
-| Does anyone depend on SSH workspaces for a computer that cannot run a harness? | Removing the code in step 5 |
 
 ## Keeping this page current
 

@@ -118,10 +118,10 @@ SSH workspaces (Beta) are removed. They keep the agent on one computer and its f
 
 Copy-on-write seeding and virtual worktrees (Beta) stay. They become features of a node's managed workspaces.
 
-- One release announces the removal. SSH workspaces are then removed before their code would have to move to the new contract. This leaves a gap: between the removal and the first release of nodes, new versions have no way to work on another computer's files. The release notes call this a breaking change and name the last version that supports it.
-- Before the removal, a release adds an export command. For each SSH chat it saves changes that may not have reached the remote computer, including untracked and ignored files, in a form that can be restored without the SSH feature. It works when the remote computer is unreachable, can be run again and deletes nothing. A database backup is not enough, because these changes are stored outside the database.
-- The upgrade lists SSH chats that have not been exported and keeps their local files. It never deletes worktrees or branches on the remote computer.
-- Chats, memory and whiteboards remain. The chats are read-only until their project is linked to a new workspace.
+- They are removed in one step, without an announcement release or an export command. The feature is a beta, and the owner of this project does not use it. The changelog calls this a breaking change and names the last version that supports it. Anyone who has unsynced SSH work should sync it with that version before upgrading.
+- The upgrade deletes nothing: not the local files and recovery copies of SSH chats, and not worktrees or branches on the remote computer.
+- Old SSH chats, with their memory and whiteboards, stay readable. They cannot start new turns.
+- Until the first release of nodes, new versions have no way to work on another computer's files.
 - Git remotes that use SSH are a different feature and stay.
 - A computer that cannot run a harness, or cannot reach its provider, has no replacement.
 

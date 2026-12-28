@@ -32,7 +32,7 @@ If the user calls several agents in one message, each is responsible for its own
 An agent can finish its own turn while its helpers are still working. When all of them have ended, including those that failed or were stopped, the agent gets **one** more turn with all the results and reports to the user. If it already received every result during its own turn, there is no extra turn.
 
 - A helper with helpers of its own reports only after they have ended. Results move up one level at a time.
-- The extra turn uses one hop, so two agents cannot wake each other forever.
+- The extra turn uses one hop, so a hop limit also ends a chain of agents that keep waking each other. If the owner chose **Unlimited hops**, only Stop ends such a chain, as today.
 - If the user stopped the request, nobody is woken. If the hop budget is used up, or the agent is offline or out of quota, the results are unfolded in the chat instead. A result is never lost silently.
 - A new message from the user starts a new request. It does not cancel the report from an earlier one.
 

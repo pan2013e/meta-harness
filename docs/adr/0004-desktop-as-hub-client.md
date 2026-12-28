@@ -4,7 +4,7 @@ Status: accepted on 2026-12-28, not yet implemented
 
 A **Hub** is a Meta-Harness backend. It owns the chats, routing, approvals and database. Today the Electron app always starts its own Hub and shows only that one, so a person with a remote Docker Hub has to leave the desktop app and use a browser. The desktop app will become a client that connects to a Hub, as a browser does. It can still start a local Hub on the same computer, and that remains the default for a new installation.
 
-The desktop app opens the Hub's own HTTPS address and runs the web app that the Hub serves. The interface and API therefore always come from the same version, and the current same-origin checks, cookies and WebSocket authentication stay unchanged.
+The desktop app opens the Hub's own address and runs the web app that the Hub serves. A remote Hub needs a valid HTTPS address. The local Hub keeps using HTTP on loopback, as today. The interface and API therefore always come from the same version, and the current same-origin checks, cookies and WebSocket authentication stay unchanged.
 
 A local Hub keeps its loopback listener, private launch token and owned process lifetime. It is not reachable from other devices. Using several devices requires the container deployment, which already has the HTTPS, authentication and worker isolation that remote access needs. The rule that native listeners accept local clients only does not change.
 

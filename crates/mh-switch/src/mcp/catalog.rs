@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchToolScope {
+    pub workspace_read: bool,
     pub is_orchestrator: bool,
     pub isolation_mode: IsolationMode,
     pub has_project_memory: bool,
@@ -20,12 +21,16 @@ pub(super) fn no_project_memory() -> SwitchError {
 
 impl SwitchToolScope {
     pub(super) fn denial(self, tool: &str) -> Option<&'static str> {
+        if tool == "workspace_read_text" && !self.workspace_read {
+            return Some("Workspace text reads require a consult or a read-only side chat.");
+        }
         if self.is_side_chat
             && !matches!(
                 tool,
                 "chat_list_peers"
                     | "chat_read_messages"
                     | "attachment_read"
+                    | "workspace_read_text"
                     | "trajectory_list"
                     | "trajectory_read"
                     | "whiteboard_list"
@@ -100,6 +105,7 @@ impl SwitchToolScope {
 }
 
 const SWITCH_TOOL_NAMES: &[&str] = &[
+    "workspace_read_text",
     "chat_list_peers",
     "chat_read_messages",
     "attachment_read",
@@ -142,6 +148,15 @@ pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
 
 pub fn list_switch_tools() -> Vec<Value> {
     let mut tools = vec![
+        json!({
+            "name":"workspace_read_text",
+            "description":"Read UTF-8 text in this checkout without a shell. Use a relative file path. Pages are limited to 32 KiB and files to 8 MiB. Continue at next_line when present.",
+            "inputSchema":{"type":"object","properties":{
+                "path":{"type":"string","minLength":1,"maxLength":4096},
+                "line":{"type":"integer","minimum":1,"default":1},
+                "limit":{"type":"integer","minimum":1,"maximum":200,"default":100}
+            },"required":["path"],"additionalProperties":false}
+        }),
         json!({
             "name": "chat_list_peers",
             "description": "List all session group-chat members, roles, live states, active models, and worktree branches.",

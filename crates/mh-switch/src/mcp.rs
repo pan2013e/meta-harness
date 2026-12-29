@@ -12,6 +12,7 @@ use crate::orchestrator::truncate_str;
 use crate::{SwitchEngine, SwitchError};
 
 mod catalog;
+mod workspace_text;
 use catalog::no_project_memory;
 pub use catalog::{
     SwitchToolScope, is_registered_switch_tool, list_switch_tools, list_switch_tools_for_scope,
@@ -37,6 +38,7 @@ pub async fn execute_mcp_tool(
     let active_turn = if matches!(
         tool_name,
         "chat_send_message"
+            | "workspace_read_text"
             | "attachment_read"
             | "peer_consult"
             | "user_ask_question"
@@ -69,7 +71,11 @@ pub async fn execute_mcp_tool(
     if let Some(turn) = &active_turn
         && !matches!(
             tool_name,
-            "attachment_read" | "skill_list" | "skill_read" | "whiteboard_read"
+            "attachment_read"
+                | "workspace_read_text"
+                | "skill_list"
+                | "skill_read"
+                | "whiteboard_read"
         )
     {
         turn.activity.mark_uncertain_effects();
@@ -172,6 +178,16 @@ pub async fn execute_mcp_tool(
             )
             .map_err(SwitchError::Validation)?;
             Ok(json!(engine.ask_user(session_id, caller, question).await?))
+        }
+        "workspace_read_text" => {
+            workspace_text::read(
+                engine,
+                &session,
+                caller,
+                active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
+                args,
+            )
+            .await
         }
         "attachment_read" => {
             let id = args

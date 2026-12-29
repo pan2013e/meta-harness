@@ -873,7 +873,15 @@ async fn handle_prompt(
         // codex-acp continues on decline. A protocol error or cancel ends the prompt.
         let choice = &response["result"]["outcome"]["optionId"];
         if choice == "allow_once" {
-            reply = "Unexpected permission grant".into();
+            if let Some(id) = id {
+                write_json(
+                    &stdout,
+                    json!({"jsonrpc":"2.0","id":id,
+                    "error":{"code":-32000,"message":"Unexpected permission grant"}}),
+                )
+                .await;
+            }
+            return;
         } else if choice == "decline" {
             reply = "Command declined, continuing without it".into();
         } else {

@@ -149,6 +149,11 @@ impl SwitchEngine {
                 Vec::new(),
             ));
         }
+        if matches!(purpose, TurnPurpose::PeerConsult { .. })
+            || (session.side_chat_parent_id.is_some() && session.side_chat_anchor_seq.is_some())
+        {
+            buf.push_str("Use workspace_read_text for a relative text file in this checkout. Continue with next_line if present. Do not request a sandbox exception.\n");
+        }
         if session.side_chat_parent_id.is_some() && session.side_chat_anchor_seq.is_none() {
             buf.push_str("This read-only side chat summarizes the supplied excerpts. Use only the evidence in the request. Do not inspect files, run commands or ask other agents.\n");
         } else if let Some(parent) = &session.side_chat_parent_id {

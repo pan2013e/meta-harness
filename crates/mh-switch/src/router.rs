@@ -434,7 +434,7 @@ pub struct SessionRuntime {
     pub wait_for_graph: Mutex<WaitForGraph>,
     pub chains: Mutex<HashMap<String, ChainState>>,
     pub active_member_chain: RwLock<HashMap<String, String>>,
-    turn_roles: SyncRwLock<HashMap<String, bool>>,
+    turn_roles: SyncRwLock<HashMap<String, mh_acp::supervisor::McpRole>>,
     pub member_statuses: RwLock<HashMap<String, (MemberStatus, Option<String>)>>,
     pub pending_permissions: Mutex<HashMap<String, PendingPermissionEntry>>,
     pub(crate) user_questions: Mutex<crate::questions::UserQuestions>,
@@ -3357,7 +3357,11 @@ impl SwitchEngine {
                 extra_env: self.workspace_environment(&work_cwd),
                 mcp_bridge_spec: mcp_spec,
                 // Some ACP adapters cache tools/list at ACP session setup.
-                orchestrator_mcp_tools: has_mcp_bridge && is_orchestrator_context,
+                mcp_role: if has_mcp_bridge {
+                    purpose.mcp_role()
+                } else {
+                    Default::default()
+                },
                 rules,
             };
 
@@ -6318,6 +6322,7 @@ mod prompt_and_tool_scope_tests {
                     let contains = |name: &str| tools.iter().any(|tool| tool["name"] == name);
                     assert!(contains("chat_send_message"));
                     assert!(contains("chat_read_messages"));
+                    assert!(!contains("workspace_read_text"));
                     assert_eq!(contains("orchestrator_dispatch"), orchestrator);
                     assert_eq!(contains("models_list_catalog"), orchestrator);
                     assert_eq!(contains("memory_curate_job"), orchestrator && has_project);
@@ -6335,6 +6340,32 @@ mod prompt_and_tool_scope_tests {
             }
         }
         assert!(runtime.tool_scope(&session, "codex").is_orchestrator);
+        let can_read = |session: &Session| {
+            list_switch_tools_for_scope(runtime.tool_scope(session, "codex"))
+                .iter()
+                .any(|tool| tool["name"] == "workspace_read_text")
+        };
+        assert!(!can_read(&session));
+        {
+            let _role = runtime.enter_turn_role(
+                "codex",
+                &TurnPurpose::PeerConsult {
+                    caller: "claude".into(),
+                    deadline: tokio::time::Instant::now() + Duration::from_secs(20),
+                },
+            );
+            assert!(can_read(&session));
+        }
+        assert!(!can_read(&session));
+        session.side_chat_parent_id = Some("parent".into());
+        assert!(!can_read(&session));
+        let _role = runtime.enter_turn_role("codex", &TurnPurpose::Normal);
+        assert!(
+            !can_read(&session),
+            "excerpt-only recaps must not inspect files"
+        );
+        session.side_chat_anchor_seq = Some(0);
+        assert!(can_read(&session));
     }
 
     #[tokio::test]

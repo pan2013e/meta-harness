@@ -1,4 +1,28 @@
 use super::*;
+use mh_acp::supervisor::McpRole;
+
+impl ActiveMemberTurn {
+    pub(crate) async fn ended(&self) {
+        let mut cancellation = self.cancellation.clone();
+        let mut finished = self.finished.clone();
+        tokio::select! {
+            _ = cancellation.changed() => {},
+            _ = finished.changed() => {},
+        }
+    }
+}
+
+impl TurnPurpose {
+    pub(super) fn mcp_role(&self) -> McpRole {
+        if matches!(self, Self::PeerConsult { .. }) {
+            McpRole::Consult
+        } else if self.is_orchestrator_turn() {
+            McpRole::Orchestrator
+        } else {
+            McpRole::Executor
+        }
+    }
+}
 
 pub(super) struct TurnRoleGuard<'a> {
     runtime: &'a SessionRuntime,
@@ -24,7 +48,7 @@ impl SessionRuntime {
         self.turn_roles
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(handle.to_owned(), purpose.is_orchestrator_turn());
+            .insert(handle.to_owned(), purpose.mcp_role());
         TurnRoleGuard {
             runtime: self,
             handle,
@@ -32,16 +56,21 @@ impl SessionRuntime {
     }
 
     pub(super) fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
+        let role = self
+            .turn_roles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(caller)
+            .copied();
         let is_orchestrator = session.orchestrator_member.as_deref() == Some(caller)
-            && self
-                .turn_roles
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(caller)
-                .copied()
-                .unwrap_or(true);
+            && role.is_none_or(|role| role == McpRole::Orchestrator);
         SwitchToolScope {
             is_orchestrator,
+            workspace_read: if session.side_chat_parent_id.is_some() {
+                role == Some(McpRole::Executor) && session.side_chat_anchor_seq.is_some()
+            } else {
+                role == Some(McpRole::Consult)
+            },
             isolation_mode: session.isolation_mode,
             has_project_memory: session.project_id.is_some(),
             is_side_chat: session.side_chat_parent_id.is_some(),
@@ -69,6 +98,7 @@ impl SwitchEngine {
         let runtime = self.get_runtime(&session.id).await;
         let mut scope = runtime.as_ref().map_or_else(
             || SwitchToolScope {
+                workspace_read: false,
                 is_orchestrator: session.orchestrator_member.as_deref() == Some(caller),
                 isolation_mode: session.isolation_mode,
                 has_project_memory: session.project_id.is_some(),

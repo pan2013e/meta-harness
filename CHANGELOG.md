@@ -4,6 +4,8 @@
 
 ### Maintenance
 
+- Keep Git publication preparation and journal creation together in the worktree broker.
+
 - Keep folder listing and its workspace boundary checks together in one route module.
 
 ### Fixed

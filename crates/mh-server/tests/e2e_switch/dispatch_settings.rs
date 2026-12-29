@@ -325,7 +325,7 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             let turns = after.store.list_trajectories(sid, None, 10).unwrap();
-            if turns.len() == 3
+            if turns.len() == 4
                 && turns
                     .iter()
                     .all(|turn| turn.status != mh_core::TurnStatus::Running)
@@ -339,6 +339,31 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     .unwrap();
     let completed = links();
     assert_eq!(completed.len(), 2);
+    let turns = after.store.list_trajectories(sid, None, 10).unwrap();
+    let reports: Vec<_> = turns
+        .iter()
+        .filter(|t| {
+            t.turn_id != caller[0].turn_id
+                && completed.iter().all(|h| h.helper_turn_id != t.turn_id)
+        })
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].member_handle, "claude");
+    assert_eq!(reports[0].status, mh_core::TurnStatus::Completed);
+    assert_eq!(
+        after
+            .store
+            .report_state(&caller[0].turn_id)
+            .unwrap()
+            .as_deref(),
+        Some("done")
+    );
+    let budget = after
+        .store
+        .open_request(sid, &kickoff.chain_id, mh_store::RequestBudget::new(6))
+        .unwrap()
+        .budget;
+    assert_eq!(budget.hops_used, 2, "one dispatch and one report");
     assert!(
         after
             .store
@@ -408,6 +433,16 @@ async fn routing_one_task_transfers_responsibility_only_for_an_unaddressed_messa
                 .unwrap(),
             audience
         );
+        if prefix.is_empty() {
+            assert_eq!(
+                engine
+                    .store
+                    .report_state(&links[0].caller_turn_id)
+                    .unwrap()
+                    .as_deref(),
+                Some("direct")
+            );
+        }
     }
     engine.supervisor.shutdown_all().await;
     server.abort();

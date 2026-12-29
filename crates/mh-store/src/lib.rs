@@ -17,6 +17,8 @@ pub mod native_import;
 mod passkeys;
 pub mod projects;
 mod prompt_state;
+mod reports;
+pub use reports::ReportTarget;
 mod requests;
 pub use handoffs::{Handoff, PendingHandoff, TurnAudience, TurnSource};
 pub use prompt_state::MemberPromptState;
@@ -157,6 +159,8 @@ impl Store {
         let failed_turns = trajectories::fail_running_trajectories(&tx)?;
         let (interrupted_messages, failed_dispatches) =
             messages::reconcile_interrupted_messages(&tx)?;
+        tx.execute("UPDATE request_reports SET state='direct' WHERE state='running' AND report_turn_id IS NULL", [])?;
+        reports::settle(&tx, None)?;
         tx.commit()?;
         self.trajectory_activity().clear();
         Ok(StartupReconciliation {

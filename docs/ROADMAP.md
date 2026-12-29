@@ -76,7 +76,7 @@ The base container does not enforce network isolation for all descendants. Keep 
 ### 2. One agent answers each request
 
 - [ ] Stored requests and handoffs, as [ADR 0007](adr/0007-one-agent-answers-each-request.md) describes
-- [ ] A brief for helper turns that asks for a result, not a summary for the user
+- [x] A brief for helper turns that asks for a result, not a summary for the user
 - [ ] One report after all helpers have ended
 - [ ] Helper turns folded, with approvals, questions, failures and conflicts always visible
 - [ ] On a phone, one status line for all working agents instead of a label for each

@@ -122,6 +122,7 @@ impl Store {
             && let Some((card, _)) = &decision
         {
             tx.execute("UPDATE pending_handoffs SET failure='Dispatch declined.' WHERE message_id=?1 AND failure IS NULL", [&card.id])?;
+            crate::reports::settle(&tx, Some(session_id))?;
         }
         tx.commit()?;
         Ok(decision)
@@ -782,7 +783,7 @@ impl Store {
                              ELSE own.kind IN ('text','consult_thread') END
                          AND NOT EXISTS (
                              SELECT 1 FROM handoffs h JOIN turn_trajectories caller ON caller.turn_id=h.caller_turn_id
-                             WHERE h.helper_turn_id=rt.turn_id AND caller.member_handle=?4
+                             WHERE h.helper_turn_id=COALESCE(rt.report_for,rt.turn_id) AND caller.member_handle=?4
                          )
                    ))
                  ORDER BY

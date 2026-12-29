@@ -132,9 +132,14 @@ impl Store {
         request.change(&*self.conn()?, next)
     }
 
-    pub fn request_stopped(&self, session: &str, id: &str) -> Result<bool, StoreError> {
+    /// A stopped request has no reply notification. Older chats have no report queue.
+    pub fn request_settled(&self, session: &str, id: &str) -> Result<Option<bool>, StoreError> {
         Ok(self.conn()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM requests WHERE session_id=?1 AND id=?2 AND stopped=1)",
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM requests WHERE session_id=?1 AND id=?2 AND stopped=1)
+               THEN NULL ELSE NOT EXISTS(
+                   SELECT 1 FROM request_turns t JOIN request_reports r ON r.caller_turn_id=t.turn_id
+                   WHERE t.session_id=?1 AND t.request_id=?2 AND r.state IN ('waiting','ready','running')
+               ) END",
             [session, id],
             |row| row.get(0),
         )?)
@@ -147,15 +152,31 @@ impl Store {
     ) -> Result<Vec<mh_core::ChatMessage>, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        // A confirmation can survive the runtime that published it.
+        // Confirmations and reports can survive the runtime that published them.
         let cards = Self::cancel_awaiting_dispatches(&tx, session)?;
+        let reports = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT t.request_id FROM request_turns t
+                 JOIN request_reports r ON r.caller_turn_id=t.turn_id
+                 WHERE t.session_id=?1 AND r.state IN ('waiting','ready','running')",
+            )?;
+            let rows = stmt.query_map([session], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
         for id in ids
             .iter()
             .copied()
             .chain(cards.iter().map(|card| card.chain_id.as_str()))
+            .chain(reports.iter().map(String::as_str))
         {
             tx.execute(
                 "UPDATE requests SET stopped=1 WHERE session_id=?1 AND id=?2",
+                [session, id],
+            )?;
+            tx.execute(
+                "UPDATE request_reports SET state='stopped'
+                 WHERE state IN ('waiting','ready','running') AND caller_turn_id IN
+                 (SELECT turn_id FROM request_turns WHERE session_id=?1 AND request_id=?2)",
                 [session, id],
             )?;
             tx.execute(

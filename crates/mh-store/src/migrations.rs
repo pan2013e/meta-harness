@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 61;
+pub const LATEST_SCHEMA_VERSION: i64 = 62;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1153,6 +1153,25 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 62 && latest_version >= 62 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE request_turns ADD COLUMN report_access TEXT;
+             ALTER TABLE request_turns ADD COLUMN report_for TEXT REFERENCES turn_trajectories(turn_id) ON DELETE SET NULL;
+             ALTER TABLE handoffs ADD COLUMN received INTEGER NOT NULL DEFAULT 0 CHECK(received IN (0,1));
+             ALTER TABLE request_turns ADD COLUMN report_orchestrator INTEGER NOT NULL DEFAULT 0
+                CHECK (report_orchestrator IN (0,1));
+             CREATE INDEX handoffs_report_parent ON handoffs(caller_turn_id);
+             CREATE TABLE request_reports(
+                caller_turn_id TEXT PRIMARY KEY REFERENCES request_turns(turn_id) ON DELETE CASCADE,
+                state TEXT NOT NULL CHECK(state IN ('waiting','ready','running','done','direct','stopped')),
+                report_turn_id TEXT UNIQUE REFERENCES turn_trajectories(turn_id) ON DELETE SET NULL
+             );
+             CREATE INDEX reports_by_state ON request_reports(state,caller_turn_id);
+             INSERT INTO schema_migrations(version) VALUES (62);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1188,6 +1207,11 @@ mod tests {
     }
 
     #[test]
+    fn report_migration_does_not_wake_an_old_request() {
+        check_request_upgrade(61);
+    }
+
+    #[test]
     fn pending_upgrade_retains_a_v60_card_only_until_its_owner_decides() {
         let temp = tempfile::tempdir().unwrap();
         let old = temp.path().join("before.sqlite");
@@ -1211,6 +1235,7 @@ mod tests {
         }
         std::fs::copy(old, &path).unwrap();
         let store = Store::open(&path).unwrap();
+        assert!(store.ready_reports().unwrap().is_empty());
         assert_eq!(store.backup_inventory().unwrap().count, 1);
         store.reconcile_startup_state().unwrap();
         let queued = store.pending_handoffs("s", "caller").unwrap();
@@ -1277,6 +1302,7 @@ mod tests {
         }
         std::fs::copy(&original, &path).unwrap();
         let store = Store::open(&path).unwrap();
+        assert!(store.ready_reports().unwrap().is_empty());
         assert_eq!(store.backup_inventory().unwrap().count, 1);
         let backup = std::fs::read_dir(temp.path().join("backups"))
             .unwrap()

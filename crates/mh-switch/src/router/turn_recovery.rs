@@ -111,7 +111,7 @@ fn digest(data: &Value) -> String {
     hex::encode(ring::digest::digest(&ring::digest::SHA256, data.to_string().as_bytes()).as_ref())
 }
 
-fn quota_headroom(quota: &QuotaSnapshot) -> Option<f32> {
+pub(super) fn quota_headroom(quota: &QuotaSnapshot) -> Option<f32> {
     if matches!(
         quota.source,
         QuotaSource::Cooldown429 | QuotaSource::Unavailable

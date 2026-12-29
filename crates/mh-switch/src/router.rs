@@ -1,6 +1,7 @@
 mod chat_updates;
 mod peer_message;
 mod recovery;
+mod reports;
 mod request;
 use chat_updates::{format_group_chat_updates, message_context_text};
 mod prompt;
@@ -115,6 +116,11 @@ enum TurnContext {
     PlanTask(watch::Sender<u64>, String),
     PeerHandoff(Arc<ChatMessage>),
     DispatchCard(String),
+    Report {
+        caller: String,
+        adapter: String,
+        inherited_access: Vec<mh_core::AccessScopeSpec>,
+    },
     UserMessage {
         message_id: String,
         directly_addressed: bool,
@@ -151,6 +157,9 @@ impl TurnContext {
     fn inherited_access(&self) -> &[mh_core::AccessScopeSpec] {
         match self {
             Self::Resume {
+                inherited_access, ..
+            }
+            | Self::Report {
                 inherited_access, ..
             }
             | Self::ScheduledFollowUp {
@@ -1014,6 +1023,7 @@ impl SwitchEngine {
 
     pub async fn set_internal_mcp_url(self: &Arc<Self>, url: String) {
         *self.internal_mcp_url.write().await = url;
+        self.schedule_reports();
     }
 
     pub fn member_bridge_token(&self, session_id: &str, member: &str) -> String {
@@ -1246,11 +1256,10 @@ impl SwitchEngine {
         runtime.git_check.lock().await.pending_chain().is_some()
     }
 
-    /// None means the request was cancelled. A reaped chain has no queued work.
+    /// A report can outlive the in-memory work queue. Stop suppresses its alert.
     pub async fn chain_settled(&self, session_id: &str, chain_id: &str) -> Option<bool> {
-        let settled_without_queue = || match self.store.request_stopped(session_id, chain_id) {
-            Ok(true) => None,
-            Ok(false) => Some(true),
+        let settled_without_queue = || match self.store.request_settled(session_id, chain_id) {
+            Ok(settled) => settled,
             Err(error) => {
                 warn!(%error, %session_id, %chain_id, "Could not check whether the request stopped");
                 None
@@ -2669,7 +2678,7 @@ impl SwitchEngine {
         )
     }
 
-    fn execute_member_turn_with_context<'a>(
+    fn run_member_turn<'a>(
         self: &'a Arc<Self>,
         session_id: &'a str,
         chain_id: &'a str,
@@ -2779,6 +2788,13 @@ impl SwitchEngine {
                     break (guard, checkout, current_session, current_member, revision);
                 }
             };
+            if let TurnContext::Report { adapter, .. } = &context
+                && (&member.adapter_id != adapter
+                    || (purpose.is_orchestrator_turn()
+                        && session.orchestrator_member.as_deref() != Some(&member.handle)))
+            {
+                return Err(SwitchError::Cancelled);
+            }
             let access = mh_core::EffectiveAccessScope::resolve_with_inherited(
                 &member.access,
                 &task.access,
@@ -2898,9 +2914,6 @@ impl SwitchEngine {
                         "From @{} (chat message {}):\n{}",
                         message.sender_id, message.seq, message.content
                     ));
-                }
-                if member.adapter_id == "antigravity" {
-                    brief.push_str("\n\nIf the sender expects a response, send your result or re-review request back to them with chat_send_message.");
                 }
                 task.task_brief = brief;
                 handoffs
@@ -3094,6 +3107,9 @@ impl SwitchEngine {
                         mh_store::TurnSource::Unaddressed
                     }
                     TurnContext::PlanTask(..) => mh_store::TurnSource::PlanTask,
+                    TurnContext::Report { caller, .. } => {
+                        mh_store::TurnSource::Report(caller.clone())
+                    }
                     TurnContext::Consult { caller_turn_id, .. } => {
                         mh_store::TurnSource::Consult(caller_turn_id.clone())
                     }
@@ -3340,10 +3356,17 @@ impl SwitchEngine {
             // Build token-conscious delta prompt
             let fresh_context = new_acp_sid != member.acp_session_id
                 || matches!(context, TurnContext::Handoff { .. });
+            let follow_up_access = carry_access(&carried_access, &task.access);
             let snapshot = {
                 let epoch = rt.cancel_epoch.read().await;
                 self.store
-                    .set_trajectory_settings(&turn_id, effective_model, effective_effort)
+                    .set_trajectory_settings(
+                        &turn_id,
+                        effective_model,
+                        effective_effort,
+                        &follow_up_access,
+                        matches!(purpose, TurnPurpose::OrchestratorTriage),
+                    )
                     .and_then(|()| {
                         if *epoch == epoch_at_start
                             && matches!(
@@ -3495,7 +3518,7 @@ impl SwitchEngine {
             let mut turn = ActiveMemberTurn {
                 turn_id: turn_id.clone(),
                 chain_id: chain_id.to_owned(),
-                follow_up_access: carry_access(&carried_access, &task.access),
+                follow_up_access,
                 task_read_only,
                 cancel_epoch: epoch_at_start,
                 github_generation: spawn_spec

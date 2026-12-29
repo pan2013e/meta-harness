@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.
+
 ### Fixed
 
 - Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.

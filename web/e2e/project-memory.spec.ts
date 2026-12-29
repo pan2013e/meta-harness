@@ -16,6 +16,17 @@ test("records completed work from a peer handoff in Project Memory and Git", asy
   const response = await request.get(`/api/sessions/${workspace.sessionId}?view=chat`);
   await expect(response).toBeOK();
   const { session } = await response.json();
+  // The reply arrives before Git publication. Memory records the integrated
+  // work, so verify the merge and its actual checkout before reading memory.
+  let merged: string | undefined;
+  await expect.poll(async () => {
+    const snapshot = await request.get(`/api/sessions/${workspace.sessionId}?view=chat`);
+    await expect(snapshot).toBeOK();
+    const { messages }: { messages: { metadata?: { merged_sha?: string } }[] } = await snapshot.json();
+    merged = messages.find(message => message.metadata?.merged_sha)?.metadata?.merged_sha;
+    return merged;
+  }).toMatch(/^[a-f0-9]{40}$/);
+  expect(fixtureGit(session.integration_wt_path, "rev-parse", "HEAD").trim()).toBe(merged);
   await expect.poll(async () => {
     const memory = await request.get(`/api/projects/${session.project_id}/memory`);
     await expect(memory).toBeOK();

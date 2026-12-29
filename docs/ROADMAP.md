@@ -2,7 +2,7 @@
 
 This is the plan for moving Meta-Harness from one backend that does everything to a Hub with agents on nodes. The decisions and their reasons are in [ADR 0004](adr/0004-desktop-as-hub-client.md), [ADR 0005](adr/0005-distributed-agent-nodes.md), [ADR 0006](adr/0006-every-agent-runs-on-a-node.md) and [ADR 0007](adr/0007-one-agent-answers-each-request.md). This page covers the order of work and when each step is finished.
 
-**Status:** design accepted on 2026-12-28. No implementation has started. The plan is based on v3.0.0.
+**Status:** design accepted on 2026-12-28. Step 0 is in progress. The plan is based on v3.0.0.
 
 ## Rules for every step
 
@@ -43,9 +43,9 @@ The last 60 CI runs up to 2026-12-28 show two problems:
 - **Unreliable:** the browser tests failed in 22 jobs, more than any other check. In 7 of them, the same commit passed on the same system in another run. The other 15 may be real bugs or more unreliable tests. The failures are spread over many test files and all three systems.
 - **Slow:** the browser tests take about 6 minutes per system. They start only after all Rust checks in the same job, so one failed browser test means running the whole job again. The median successful job takes 13 minutes on Ubuntu, 16 on macOS and 18 on Windows.
 
-One failure to start with is `parallel-work.spec.ts` on Chromium. The test clicked a dropdown in a question card and its options never appeared. `Select` closes its menu when the button scrolls out of view, so new chat messages could have closed it. This is not confirmed. If it is the cause, users can see it too, and the fix belongs in the app.
+The [browser baseline](BROWSER-BASELINE.md) records the CI samples and a reproducible failure in `parallel-work.spec.ts`. Following a peer reply moved the question between pointer press and release. Chat now holds the question in place during interaction.
 
-- [ ] Record a baseline: time for each part, the slowest tests, and how often each test fails when the same commit runs many times
+- [x] Record a baseline: time for each part, the slowest tests, and how often each test fails when the same commit runs many times
 - [ ] Find the cause of each unreliable test, and fix the app when the app is at fault
 - [ ] Run the browser tests in their own CI jobs, so they start early and can be run again alone
 - [ ] Reuse browser downloads and the built test server where that saves time, and divide the tests by measured duration

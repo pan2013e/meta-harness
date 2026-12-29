@@ -106,7 +106,7 @@ impl SwitchEngine {
             recipients,
             kind: MessageKind::DispatchCard,
             content: rationale.clone(),
-            turn_id: None,
+            turn_id: turn.map(|turn| turn.turn_id.clone()),
             metadata: json!({
                 "dispatch_id": dispatch_id,
                 "status": status,
@@ -142,7 +142,8 @@ impl SwitchEngine {
         drop(chains);
 
         if !session.confirm_before_dispatch {
-            self.launch_dispatch_tasks(session_id, pending).await?;
+            self.launch_dispatch_tasks(session_id, pending, &card)
+                .await?;
         }
 
         Ok(dispatch_id)
@@ -153,10 +154,10 @@ impl SwitchEngine {
         session_id: &str,
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
-        let (_, pending, _task) = self
+        let (card, pending, _task) = self
             .take_dispatch_decision(session_id, dispatch_id, "pending")
             .await?;
-        self.launch_dispatch_tasks(session_id, pending).await
+        self.launch_dispatch_tasks(session_id, pending, &card).await
     }
 
     async fn take_dispatch_decision(
@@ -256,7 +257,9 @@ impl SwitchEngine {
         self: &Arc<Self>,
         session_id: &str,
         pending: PendingDispatch,
+        card: &ChatMessage,
     ) -> Result<(), SwitchError> {
+        let source = card.turn_id.as_ref().map(|_| card.id.clone());
         self.enqueue_dispatch_batch(
             session_id,
             &pending.chain_id,
@@ -264,7 +267,10 @@ impl SwitchEngine {
                 .dispatches
                 .iter()
                 .cloned()
-                .map(QueuedDispatch::from)
+                .map(|spec| QueuedDispatch {
+                    spec,
+                    origin: DispatchOrigin::Card(source.clone()),
+                })
                 .collect(),
             std::slice::from_ref(&pending),
         )
@@ -310,9 +316,14 @@ impl SwitchEngine {
         let task = result?;
 
         let mut sequential = Vec::new();
-        for QueuedDispatch { spec, peer_message } in dispatches {
+        for QueuedDispatch { spec, origin } in dispatches {
+            let context = match origin {
+                DispatchOrigin::Peer(message) => TurnContext::PeerHandoff(message),
+                DispatchOrigin::Card(Some(id)) => TurnContext::DispatchCard(id),
+                DispatchOrigin::Card(None) => TurnContext::FollowUp,
+            };
             if spec.mode == "sequential" {
-                sequential.push(spec);
+                sequential.push((spec, context));
             } else {
                 let engine = Arc::clone(self);
                 let sid = session_id.to_string();
@@ -321,8 +332,6 @@ impl SwitchEngine {
                 let queued = task.clone();
                 tokio::spawn(async move {
                     let _task = queued;
-                    let context =
-                        peer_message.map_or(TurnContext::FollowUp, TurnContext::PeerHandoff);
                     match engine
                         .execute_member_turn_with_context(
                             &sid,
@@ -348,9 +357,15 @@ impl SwitchEngine {
             let cid = chain_id.to_string();
             tokio::spawn(async move {
                 let _task = task;
-                for spec in sequential {
+                for (spec, context) in sequential {
                     if engine
-                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
+                        .execute_member_turn_with_context(
+                            &sid,
+                            &cid,
+                            spec,
+                            TurnPurpose::AgentDispatch,
+                            context,
+                        )
                         .await
                         .is_err()
                     {

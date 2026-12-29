@@ -660,7 +660,7 @@ mod tests {
             store.start_trajectory(StartTrajectoryParams {
                 session_id: session.clone(),
                 request_id: "fixture".into(),
-                source: TurnSource::PeerMessages(messages),
+                source: TurnSource::Handoffs(messages),
                 turn_id: Some("batch".into()),
                 member_handle: "reader".into(),
                 adapter_id: "codex".into(),

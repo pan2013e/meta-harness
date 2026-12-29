@@ -114,6 +114,7 @@ enum TurnContext {
     FollowUp,
     PlanTask(watch::Sender<u64>, String),
     PeerHandoff(Arc<ChatMessage>),
+    DispatchCard(String),
     UserMessage {
         message_id: String,
         directly_addressed: bool,
@@ -262,14 +263,21 @@ pub struct ChainState {
 #[derive(Debug, Clone)]
 struct QueuedDispatch {
     spec: DispatchTaskSpec,
-    peer_message: Option<Arc<ChatMessage>>,
+    origin: DispatchOrigin,
+}
+
+#[derive(Debug, Clone)]
+enum DispatchOrigin {
+    Peer(Arc<ChatMessage>),
+    // Cards from before turn attribution have no recorded caller.
+    Card(Option<String>),
 }
 
 impl From<DispatchTaskSpec> for QueuedDispatch {
     fn from(spec: DispatchTaskSpec) -> Self {
         Self {
             spec,
-            peer_message: None,
+            origin: DispatchOrigin::Card(None),
         }
     }
 }
@@ -327,7 +335,10 @@ impl ChainState {
         self.paused_targets
             .iter()
             .rev()
-            .find_map(|dispatch| dispatch.peer_message.as_deref())
+            .find_map(|dispatch| match &dispatch.origin {
+                DispatchOrigin::Peer(message) => Some(message.as_ref()),
+                DispatchOrigin::Card(_) => None,
+            })
     }
 
     pub fn paused_handoff_created_at(&self) -> Option<i64> {
@@ -3077,7 +3088,10 @@ impl SwitchEngine {
                     TurnContext::Consult { caller_turn_id, .. } => {
                         mh_store::TurnSource::Consult(caller_turn_id.clone())
                     }
-                    TurnContext::PeerHandoff(_) => mh_store::TurnSource::PeerMessages(
+                    TurnContext::DispatchCard(message) => {
+                        mh_store::TurnSource::Handoffs(vec![message.clone()])
+                    }
+                    TurnContext::PeerHandoff(_) => mh_store::TurnSource::Handoffs(
                         handoffs.iter().map(|message| message.id.clone()).collect(),
                     ),
                     _ => mh_store::TurnSource::Independent,

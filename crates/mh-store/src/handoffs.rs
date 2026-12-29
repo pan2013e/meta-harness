@@ -7,7 +7,7 @@ pub enum TurnSource {
     #[default]
     Independent,
     Consult(String),
-    PeerMessages(Vec<String>),
+    Handoffs(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub(crate) fn record_turn(
                 [session, request, caller, turn],
             )?;
         }
-        TurnSource::PeerMessages(messages) => {
+        TurnSource::Handoffs(messages) => {
             let mut insert = tx.prepare(
                 "INSERT INTO handoffs(session_id,request_id,caller_turn_id,helper_turn_id,waits,source_message_id)
                  SELECT m.session_id,m.chain_id,m.turn_id,helper.turn_id,0,m.id

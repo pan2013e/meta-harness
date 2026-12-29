@@ -141,7 +141,7 @@ impl SwitchEngine {
                     dispatch::apply_member_selection(&mut spec, &direct);
                     QueuedDispatch {
                         spec,
-                        peer_message: Some(Arc::clone(&peer_message)),
+                        origin: DispatchOrigin::Peer(Arc::clone(&peer_message)),
                     }
                 })
                 .collect();

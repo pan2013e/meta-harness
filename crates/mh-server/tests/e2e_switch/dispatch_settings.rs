@@ -237,6 +237,113 @@ async fn dispatch_preserves_the_latest_direct_model_and_effort_for_each_member()
 }
 
 #[tokio::test]
+async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_tasks_after_restart()
+{
+    let (base, before, server, _temp, paths) = start_test_server_with_paths().await;
+    let created = successful_ssh_json(
+        reqwest::Client::new()
+            .post(format!("{base}/api/sessions"))
+            .json(
+                &json!({"title":"Split review","orchestrator_member":"claude",
+                "confirm_before_dispatch":true}),
+            )
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let request = json!({"rationale":"Review together","dispatches":[
+        {"target":"codex","mode":"parallel","task_brief":"Check the implementation"},
+        {"target":"claude","mode":"sequential","task_brief":"Check the documentation"}
+    ]});
+    let kickoff = before
+        .handle_user_message(
+            sid,
+            format!(r#"@orchestrator [MOCK:MCP tool="orchestrator_dispatch" args={request}]"#),
+        )
+        .await
+        .unwrap();
+    let card = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let Some(card) = before
+                .store
+                .list_messages(sid, None, 30)
+                .unwrap()
+                .into_iter()
+                .find(|message| {
+                    message.chain_id == kickoff.chain_id
+                        && message.kind == MessageKind::DispatchCard
+                })
+                && before
+                    .store
+                    .list_trajectories(sid, None, 10)
+                    .unwrap()
+                    .iter()
+                    .all(|turn| turn.status == mh_core::TurnStatus::Completed)
+            {
+                break card;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let caller = before.store.list_trajectories(sid, None, 10).unwrap();
+    assert_eq!(caller.len(), 1);
+    assert_eq!(card.turn_id.as_deref(), Some(caller[0].turn_id.as_str()));
+    before.supervisor.shutdown_all().await;
+    server.abort();
+    let _ = server.await;
+    drop(before);
+    let store = Store::open(&paths.db_path()).unwrap();
+    store.reconcile_startup_state().unwrap();
+    let (_, after, server) = serve_test_store(paths, store).await;
+    let links = || {
+        after
+            .store
+            .request_handoffs(sid, &kickoff.chain_id)
+            .unwrap()
+    };
+    assert!(links().is_empty());
+    assert_eq!(
+        after.store.list_trajectories(sid, None, 10).unwrap().len(),
+        1
+    );
+    after
+        .confirm_dispatch(sid, card.metadata["dispatch_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let turns = after.store.list_trajectories(sid, None, 10).unwrap();
+            if turns.len() == 3
+                && turns
+                    .iter()
+                    .all(|turn| turn.status != mh_core::TurnStatus::Running)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let completed = links();
+    assert_eq!(completed.len(), 2);
+    assert_ne!(completed[0].helper_turn_id, completed[1].helper_turn_id);
+    for edge in completed {
+        assert_eq!(edge.caller_turn_id, caller[0].turn_id);
+        assert_eq!(edge.source_message_id.as_ref(), Some(&card.id));
+        assert_eq!(edge.status, mh_core::TurnStatus::Completed);
+        assert!(!edge.waits);
+        assert!(edge.result.is_some());
+    }
+    after.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn orchestrator_turn_does_not_replace_its_own_executor_settings() {
     let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
     let created = successful_ssh_json(

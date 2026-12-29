@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- Load Git markers when opening Files while the chat header is still loading. Reuse an active review and avoid a full review for a known clean checkout.
+- Show the returning chat's unsaved diff while its Git review loads. Keep the draft read-only until the file list arrives.
 - Serialize publication of a background Git check result with workspace saves, commits and discards. Keep the active-turn and file fingerprint checks in place.
 - Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.
 - Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.

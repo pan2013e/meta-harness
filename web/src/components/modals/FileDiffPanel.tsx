@@ -15,13 +15,16 @@ import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 const loadDiffEditor = () => import("./preview/MonacoDiffPreview");
 const MonacoDiffPreview = lazy(loadDiffEditor);
 
-export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
+export function FileDiffPanel({ sessionId, files: reviewedFiles, revision, actions, notice }: {
   sessionId: string;
-  files: ChangedFile[];
+  files?: ChangedFile[];
   revision?: ReviewRevision | null;
   actions: ReactNode;
   notice: ReactNode;
 }) {
+  // After a chat switch the tab already has its draft, but the review
+  // belongs to the new selection only once its file list arrives.
+  const files = reviewedFiles ?? [];
   const tab = useAppStore(state => state.workspaceTabs.find(item => item.kind === "diff" && item.sessionId === sessionId));
   const draft = tab?.kind === "diff" ? tab.draft : undefined;
   const [localPath, setLocalPath] = useState("");
@@ -93,7 +96,7 @@ export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
   }, [selectedPath, sessionId, reviewBase, reviewHead, attempt, writable, dirty, files, status]);
 
   const etag = draft?.etag ?? (diff ? loaded?.etag : undefined);
-  const editable = (dirty || status === "ready") && !!tab && writable && !!etag && !fileDirty && !saving;
+  const editable = !!reviewedFiles && (dirty || status === "ready") && !!tab && writable && !!etag && !fileDirty && !saving;
   const save = async () => {
     if (!editable || !draft) return;
     setSaving(true);
@@ -139,7 +142,7 @@ export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
       </>}
       <EditorActions label="More diff actions" width={dirty ? 970 : 840}>
         {draft && (
-          <Button size="sm" variant="ghost" disabled={saving} onClick={async () => {
+          <Button size="sm" variant="ghost" disabled={saving || !reviewedFiles} onClick={async () => {
             if (await confirm({ title: "Discard unsaved changes?", body: draft.diff.path, tone: "danger", confirmLabel: "Discard draft" })) {
               setLoaded(undefined);
               update(draft.diff.path);
@@ -162,6 +165,7 @@ export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
       </EditorActions>
     </header>
     {notice}
+    {!reviewedFiles && <p role="status" className="px-3 py-1 text-xs text-ink-muted">Loading session changes…</p>}
     {warning && <p role="alert" className="border-b border-line px-3 py-1 text-xs text-warn">{warning}</p>}
     <section aria-label="File changes" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!dirty && (error || status === "error") ? <div className="space-y-2 p-4">

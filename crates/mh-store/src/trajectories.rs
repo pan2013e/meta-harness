@@ -630,6 +630,77 @@ mod tests {
     }
 
     #[test]
+    fn helper_updates_only_reach_the_asking_member_in_fresh_and_reused_prompts() {
+        let (store, caller) = fixture();
+        let session = &caller.session_id;
+        let child = store
+            .start_trajectory(StartTrajectoryParams {
+                session_id: session.clone(),
+                request_id: "fixture".into(),
+                source: crate::TurnSource::Consult(caller.turn_id),
+                turn_id: None,
+                member_handle: "helper".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap();
+        for (kind, body, metadata) in [
+            (mh_core::MessageKind::Text, "Progress", json!({})),
+            (
+                mh_core::MessageKind::ConsultThread,
+                "Result",
+                json!({"consult_role":"answer"}),
+            ),
+            (
+                mh_core::MessageKind::Text,
+                "Directed handoff",
+                json!({"via":"mcp_chat_send_message"}),
+            ),
+            (
+                mh_core::MessageKind::UserQuestion,
+                "Owner decision",
+                json!({}),
+            ),
+        ] {
+            store
+                .append_message(crate::NewMessageParams {
+                    id: None,
+                    session_id: session.clone(),
+                    chain_id: "fixture".into(),
+                    parent_msg_id: None,
+                    sender_kind: mh_core::SenderKind::Member,
+                    sender_id: "helper".into(),
+                    recipients: vec!["other".into()],
+                    kind,
+                    content: body.into(),
+                    turn_id: Some(child.turn_id.clone()),
+                    metadata,
+                })
+                .unwrap();
+        }
+        for since in [None, Some(0)] {
+            let texts = |name, limit| {
+                store
+                    .list_member_prompt_messages(session, since, limit, Some(name))
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|m| m.content)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                texts("fixture", 10),
+                ["Progress", "Result", "Directed handoff", "Owner decision"]
+            );
+            assert_eq!(texts("other", 2), ["Directed handoff", "Owner decision"]);
+            assert_eq!(texts("other", 10), ["Directed handoff", "Owner decision"]);
+        }
+        assert_eq!(store.list_messages(session, None, 10).unwrap().len(), 4);
+    }
+
+    #[test]
     fn peer_batch_records_every_source_and_rolls_back_an_invalid_batch() {
         use crate::{NewMessageParams, TurnSource};
         use mh_core::{MessageKind, SenderKind};

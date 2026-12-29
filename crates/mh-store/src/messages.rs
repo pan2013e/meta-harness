@@ -757,7 +757,19 @@ impl Store {
              ), recent AS (
                  SELECT visible.seq, visible.cursor FROM visible
                  JOIN messages own ON own.seq = visible.seq
-                 WHERE ?4 IS NULL OR own.kind != 'text' OR own.sender_kind NOT IN ('member', 'orchestrator') OR own.sender_id != ?4
+                 WHERE (?2 IS NULL OR ?4 IS NULL OR own.kind != 'text' OR own.sender_kind NOT IN ('member', 'orchestrator') OR own.sender_id != ?4)
+                   AND (?4 IS NULL OR own.sender_id = ?4 OR NOT EXISTS (
+                       SELECT 1 FROM request_turns rt
+                       WHERE rt.turn_id = own.turn_id AND rt.session_id = ?1 AND rt.audience = 'agents'
+                         AND CASE WHEN json_valid(own.metadata_json) THEN
+                             (own.kind = 'text' AND json_extract(own.metadata_json, '$.via') IS NOT 'mcp_chat_send_message')
+                             OR (own.kind = 'consult_thread' AND json_extract(own.metadata_json, '$.consult_role') = 'answer')
+                             ELSE own.kind IN ('text','consult_thread') END
+                         AND NOT EXISTS (
+                             SELECT 1 FROM handoffs h JOIN turn_trajectories caller ON caller.turn_id=h.caller_turn_id
+                             WHERE h.helper_turn_id=rt.turn_id AND caller.member_handle=?4
+                         )
+                   ))
                  ORDER BY
                      CASE WHEN ?2 IS NULL THEN cursor END DESC, cursor ASC LIMIT ?3
              ), updates AS (

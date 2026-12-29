@@ -333,6 +333,13 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     assert_eq!(completed.len(), 2);
     assert_ne!(completed[0].helper_turn_id, completed[1].helper_turn_id);
     for edge in completed {
+        assert_eq!(
+            after
+                .store
+                .turn_audience(sid, &edge.helper_turn_id)
+                .unwrap(),
+            mh_store::TurnAudience::Agents(vec!["claude".into()])
+        );
         assert_eq!(edge.caller_turn_id, caller[0].turn_id);
         assert_eq!(edge.source_message_id.as_ref(), Some(&card.id));
         assert_eq!(edge.status, mh_core::TurnStatus::Completed);
@@ -340,6 +347,54 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
         assert!(edge.result.is_some());
     }
     after.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn routing_one_task_transfers_responsibility_only_for_an_unaddressed_message() {
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let created = successful_ssh_json(
+        reqwest::Client::new()
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"Route one task","orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let request = json!({"rationale":"Review", "dispatches":[{"target":"claude",
+        "task_brief":"Check the change", "mode":"parallel"}]});
+    for (prefix, audience) in [
+        ("", mh_store::TurnAudience::User),
+        (
+            "@orchestrator ",
+            mh_store::TurnAudience::Agents(vec!["codex".into()]),
+        ),
+    ] {
+        let kickoff = engine
+            .handle_user_message(
+                sid,
+                format!(r#"{prefix}[MOCK:MCP tool="orchestrator_dispatch" args={request}]"#),
+            )
+            .await
+            .unwrap();
+        let reply = wait_for_reply(&engine, sid, &kickoff.chain_id).await;
+        let links = engine
+            .store
+            .request_handoffs(sid, &kickoff.chain_id)
+            .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(reply.turn_id.as_ref(), Some(&links[0].helper_turn_id));
+        assert_eq!(
+            engine
+                .store
+                .turn_audience(sid, &links[0].helper_turn_id)
+                .unwrap(),
+            audience
+        );
+    }
+    engine.supervisor.shutdown_all().await;
     server.abort();
 }
 

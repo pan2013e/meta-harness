@@ -632,6 +632,12 @@ async fn restart_keeps_dispatch_confirmation_actionable_and_resumes_only_on_requ
     let turn = before
         .store
         .start_trajectory(StartTrajectoryParams {
+            request_id: before
+                .store
+                .open_request(sid, "pre-restart", mh_store::RequestBudget::new(6))
+                .unwrap()
+                .id,
+            consult_caller: None,
             turn_id: None,
             session_id: sid.into(),
             member_handle: "codex".into(),

@@ -44,3 +44,9 @@ pub use text::first_sentence;
 
 pub mod job_schedule;
 pub mod sketchboard_plan;
+
+pub fn truncate_str(s: &str, max_chars: usize) -> String {
+    s.char_indices()
+        .nth(max_chars)
+        .map_or_else(|| s.to_owned(), |(end, _)| format!("{}...", &s[..end]))
+}

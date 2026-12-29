@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 57;
+pub const LATEST_SCHEMA_VERSION: i64 = 58;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1078,6 +1078,35 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 58 && latest_version >= 58 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE request_turns (
+                turn_id TEXT PRIMARY KEY REFERENCES turn_trajectories(turn_id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                UNIQUE(session_id, request_id, turn_id),
+                FOREIGN KEY(session_id, request_id) REFERENCES requests(session_id, id) ON DELETE CASCADE
+             );
+             CREATE TABLE handoffs (
+                id INTEGER PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                caller_turn_id TEXT NOT NULL,
+                helper_turn_id TEXT NOT NULL CHECK (helper_turn_id <> caller_turn_id),
+                waits INTEGER NOT NULL CHECK (waits IN (0,1)),
+                result TEXT,
+                FOREIGN KEY(session_id, request_id, caller_turn_id)
+                    REFERENCES request_turns(session_id, request_id, turn_id) ON DELETE CASCADE,
+                FOREIGN KEY(session_id, request_id, helper_turn_id)
+                    REFERENCES request_turns(session_id, request_id, turn_id) ON DELETE CASCADE
+             );
+             CREATE INDEX handoffs_by_caller ON handoffs(session_id, request_id, caller_turn_id);
+             CREATE INDEX handoffs_by_helper ON handoffs(helper_turn_id);
+             INSERT INTO schema_migrations(version) VALUES (58);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1089,17 +1118,34 @@ mod tests {
 
     #[test]
     fn request_migration_backs_up_a_v56_copy_and_preserves_old_chats() {
+        check_request_upgrade(56);
+    }
+
+    #[test]
+    fn handoff_migration_preserves_a_v57_request_and_its_trajectory() {
+        check_request_upgrade(57);
+    }
+
+    fn check_request_upgrade(version: i64) {
         let temp = tempfile::tempdir().unwrap();
         let original = temp.path().join("original.sqlite");
         let path = temp.path().join("copy.sqlite");
         {
             let conn = Connection::open(&original).unwrap();
-            apply_migrations_through(&conn, 56).unwrap();
+            apply_migrations_through(&conn, version).unwrap();
             conn.execute_batch(
                 "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Existing',1,2);
                  INSERT INTO messages (id,session_id,chain_id,sender_kind,sender_id,kind,content,created_at)
                  VALUES ('m','s','old','user','user','text','Existing request',1);"
             ).unwrap();
+            if version == 57 {
+                conn.execute_batch(
+                    "INSERT INTO requests (session_id,id,max_hops,hops_used,recovery_handoff_used,stopped)
+                     VALUES ('s','old',6,3,1,1);
+                     INSERT INTO turn_trajectories (turn_id,session_id,member_handle,adapter_id,status,started_at,summary)
+                     VALUES ('t','s','reader','codex','completed',2,'Saved reply');"
+                ).unwrap();
+            }
         }
         std::fs::copy(&original, &path).unwrap();
         let store = Store::open(&path).unwrap();
@@ -1111,7 +1157,7 @@ mod tests {
             .unwrap();
         for old in [original, backup] {
             let conn = Connection::open(old).unwrap();
-            assert_eq!(schema_version(&conn).unwrap(), 56);
+            assert_eq!(schema_version(&conn).unwrap(), version);
             let content: String = conn
                 .query_row("SELECT content FROM messages WHERE id='m'", [], |row| {
                     row.get(0)
@@ -1127,7 +1173,16 @@ mod tests {
             .unwrap()
             .query_row("SELECT count(*) FROM requests", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(count, i64::from(version == 57));
+        if version == 57 {
+            let request = store
+                .open_request("s", "old", crate::RequestBudget::new(12))
+                .unwrap();
+            assert!(request.stopped && request.budget.recovery_handoff_used);
+            assert_eq!((request.budget.max_hops, request.budget.hops_used), (6, 3));
+            assert_eq!(store.get_trajectory("t").unwrap().summary, "Saved reply");
+            assert!(store.request_handoffs("s", "old").unwrap().is_empty());
+        }
     }
 
     #[test]

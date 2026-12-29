@@ -9,6 +9,7 @@ mod inbox;
 pub use inbox::InboxMark;
 mod devices;
 pub mod error;
+mod handoffs;
 pub mod memory;
 pub mod messages;
 pub mod migrations;
@@ -17,6 +18,7 @@ mod passkeys;
 pub mod projects;
 mod prompt_state;
 mod requests;
+pub use handoffs::Handoff;
 pub use prompt_state::MemberPromptState;
 pub use requests::{Request, RequestBudget};
 mod scheduled_jobs;
@@ -262,6 +264,11 @@ mod tests {
             .unwrap();
         let trajectory = store
             .start_trajectory(StartTrajectoryParams {
+                request_id: store
+                    .open_request(&session.id, "original", crate::RequestBudget::new(6))
+                    .unwrap()
+                    .id,
+                consult_caller: None,
                 turn_id: None,
                 session_id: session.id.clone(),
                 member_handle: "codex".into(),
@@ -673,6 +680,11 @@ mod tests {
 
         let traj = store
             .start_trajectory(StartTrajectoryParams {
+                request_id: store
+                    .open_request(&sess.id, "c1", crate::RequestBudget::new(6))
+                    .unwrap()
+                    .id,
+                consult_caller: None,
                 turn_id: Some("t1".into()),
                 session_id: sess.id.clone(),
                 member_handle: "codex".into(),
@@ -935,6 +947,11 @@ mod tests {
         // 2. Missing trajectory event returns StoreError::NotFound
         let traj = store
             .start_trajectory(StartTrajectoryParams {
+                request_id: store
+                    .open_request(&archived.id, "archived", crate::RequestBudget::new(6))
+                    .unwrap()
+                    .id,
+                consult_caller: None,
                 turn_id: None,
                 session_id: archived.id.clone(),
                 member_handle: "codex".into(),

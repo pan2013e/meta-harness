@@ -17,6 +17,10 @@ use std::{
 };
 
 impl AuthConfig {
+    pub(crate) fn accepts_pairing_token(&self, submitted: &str) -> bool {
+        tokens_equal(submitted, &self.token)
+    }
+
     /// Create a short-lived browser pairing code that cannot authorize API requests.
     pub fn issue_launch_code(&self) -> Option<String> {
         if !self.required || self.deployment() != Deployment::NativeCli {
@@ -57,7 +61,7 @@ impl AuthConfig {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split_once(' '))
             .is_some_and(|(scheme, value)| {
-                scheme.eq_ignore_ascii_case("Bearer") && tokens_equal(value, &self.token)
+                scheme.eq_ignore_ascii_case("Bearer") && self.accepts_pairing_token(value)
             })
             && values.next().is_none()
     }
@@ -135,7 +139,7 @@ pub async fn create_auth_session(
     let Some(authority) = authority_from(&uri, &request_headers) else {
         return forbidden_origin();
     };
-    if !tokens_equal(&body.token, &state.auth.token) && !state.auth.redeem_launch_code(&body.token)
+    if !state.auth.accepts_pairing_token(&body.token) && !state.auth.redeem_launch_code(&body.token)
     {
         return (
             StatusCode::UNAUTHORIZED,

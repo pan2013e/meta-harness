@@ -4486,9 +4486,20 @@ async fn discarding_works_in_a_virtual_worktree() {
     assert!(fixture.discard(&stale).await.is_err());
     assert_eq!(read("b.txt").await, "edited again\n");
 
+    let rename = fixture.reviewed("c.txt").await;
+    let reference = fixture.lock_branch().await;
+    let index = fixture.git(&["ls-files", "--stage"]).await;
+    assert!(fixture.discard(&rename).await.is_err());
+    assert_eq!(fixture.git(&["ls-files", "--stage"]).await, index);
+    assert_eq!(read("c.txt").await, "one\ntwo\nthree\n");
+    assert!(!fixture.path("a.txt").exists());
+    assert!(fixture.leftovers().is_empty());
+    std::fs::remove_file(reference).unwrap();
+
     for name in ["b.txt", "c.txt"] {
         let file = fixture.reviewed(name).await;
-        fixture.discard(&file).await.unwrap();
+        assert!(fixture.discard(&file).await.unwrap().warning.is_none());
+        assert!(fixture.leftovers().is_empty());
     }
     assert_eq!(read("a.txt").await, "one\ntwo\nthree\n");
     assert_eq!(read("b.txt").await, "base\n");

@@ -118,6 +118,44 @@ async fn truncation_and_explicit_timestamps_need_no_blob_download() {
 }
 
 #[tokio::test]
+async fn streaming_a_new_file_never_replaces_an_existing_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = Arc::new(LazyFixture {
+        fetches: AtomicUsize::new(0),
+    });
+    let view = VirtualWorkspace::open(
+        source,
+        "initial",
+        &temp.path().join("data"),
+        &temp.path().join("upper"),
+    )
+    .await
+    .unwrap();
+    let input = temp.path().join("input");
+    fs::write(&input, b"reviewed").unwrap();
+    let target = path("held");
+    view.create_file_from(&target, fs::File::open(&input).unwrap())
+        .await
+        .unwrap();
+    fs::write(&input, b"new").unwrap();
+    assert!(
+        matches!(view.create_file_from(&target, fs::File::open(&input).unwrap()).await,
+        Err(VfsError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(view.read(&target, 0, 32).await.unwrap(), b"reviewed");
+    let link = path("link");
+    view.create(&link, EntryKind::Symlink, 0o777, b"held")
+        .await
+        .unwrap();
+    assert!(
+        view.create_file_from(&link, fs::File::open(&input).unwrap())
+            .await
+            .is_err()
+    );
+    assert_eq!(view.readlink(&link).await.unwrap(), b"held");
+}
+
+#[tokio::test]
 async fn frees_displaced_data_and_only_tracks_deletions_that_can_reach_git_or_ssh() {
     let temp = tempfile::tempdir().unwrap();
     let upper = temp.path().join("upper");

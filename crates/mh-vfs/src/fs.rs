@@ -28,6 +28,7 @@ pub struct VirtualWorkspace {
 enum Replacement<'a> {
     Bytes(&'a [u8]),
     File(File),
+    NewFile(File),
 }
 
 impl VirtualWorkspace {
@@ -227,6 +228,12 @@ impl VirtualWorkspace {
             .await
     }
 
+    /// Create from the current file position, checking exclusivity under the mutation lock.
+    pub async fn create_file_from(&self, path: &RelPath, source: File) -> Result<(), VfsError> {
+        self.replace_regular_file(path, Replacement::NewFile(source))
+            .await
+    }
+
     async fn replace_regular_file(
         &self,
         path: &RelPath,
@@ -237,6 +244,9 @@ impl VirtualWorkspace {
         let mut state = self.upper.snapshot();
         let now = SystemTime::now().into();
         let (mut meta, created) = match entry(&manifest, &state, path) {
+            Ok(_) if matches!(source, Replacement::NewFile(_)) => {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
             Ok(visible) if visible.meta.kind == EntryKind::File => (visible.meta, false),
             Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
             Err(VfsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -249,7 +259,9 @@ impl VirtualWorkspace {
         };
         let (file, size) = match source {
             Replacement::Bytes(bytes) => (self.upper.allocate(bytes)?, bytes.len() as u64),
-            Replacement::File(source) => self.upper.allocate_from_file(source).await?,
+            Replacement::File(source) | Replacement::NewFile(source) => {
+                self.upper.allocate_from_file(source).await?
+            }
         };
         meta.size = size;
         meta.blob = None;

@@ -42,7 +42,16 @@ export function FileTreePane({ target, onNavigate, filterRef, writable }: {
       if (summary && (summary.diff_stat.files_changed || sessionDiff?.files?.length)) void refreshSessionDiff(false, summary.commit);
       else reload();
     };
-    refresh();
+    const state = useAppStore.getState();
+    const session = state.activeSession;
+    // A full review also supplies the header totals. On first open, fetch
+    // the markers alongside the tree instead of waiting for both reads.
+    if (!state.sessionDiffSummary && session?.id === target.id &&
+        session.isolation_mode === "worktree_per_member" && !session.side_chat_parent_id) {
+      if (state.sessionDiffStatus !== "loading") void state.refreshSessionDiff();
+    } else {
+      refresh();
+    }
     // A branch event replaces only the summary. Its totals can match the previous
     // ones, for example after a rename. A full refresh also replaces the diff.
     return useAppStore.subscribe((state, previous) => {

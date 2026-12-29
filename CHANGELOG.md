@@ -11,6 +11,7 @@
 
 ### Maintenance
 
+- Prepare the Hub sign-in checks against the reviewed-origin storage and current browser fixes.
 - Store the reviewed Hub address and sign-in generation. Check the passkey list and revoke remembered logins in a single transaction when locking the Hub. Existing installations keep their login settings.
 
 - Record assignments that could not start and settle the caller after a declined dispatch. Link clipped helper results to the turn that wrote the final report.
@@ -24,7 +25,18 @@
 - Keep pending peer handoff selection and recovery beside the peer message handler.
 
 - Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.
+- Record the reviewed HTTPS origin as the only sign-in address for passkey-only mode in the Hub design.
+
+- Use one pairing-token check for API access, browser sign-in and proof of identity. Keep native launch codes limited to sign-in.
+
+- Group pairing and native launch codes in the authentication module and cover the three uses of a pairing token on a temporary Hub.
+
+- Keep browser pairing, passkey and remembered-device integration tests together for the Hub sign-in changes.
+
+- Reuse the Windows fixture dependency cache in the subsequent Rust checks. Keep the same compiler, test suite and warnings policy.
+
 - Keep Git publication preparation and journal creation together in the worktree broker.
+- Check the integrated commit as well as the checkout in the late background tool test. Git can write the file before the branch advances.
 - Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
 - Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.
 - Wait for the matching session check before scanning Git in the inbox browser test, and verify that its revision matches the checked commit.
@@ -36,6 +48,8 @@
 
 - Keep the original request budget and Stop state across runtime cleanup and restarts. Save a plan dispatch or scheduled follow-up and its hop together.
 - Keep queued peer handoffs with different access limits in separate turns, even when they share a request and recipient.
+- Load Git markers when opening Files while the chat header is still loading. Reuse an active review and avoid a full review for a known clean checkout.
+- Show the returning chat's unsaved diff while its Git review loads. Keep the draft read-only until the file list arrives.
 - Serialize publication of a background Git check result with workspace saves, commits and discards. Keep the active-turn and file fingerprint checks in place.
 - Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.
 - Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.

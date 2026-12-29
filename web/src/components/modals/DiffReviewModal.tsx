@@ -104,7 +104,8 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
   </div>;
   const panel = (
     <div className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${docked ? "flex-1" : "h-[calc(var(--workspace-height,100dvh)*0.84)]"}`}>
-      {sessionDiff?.files ? <FileDiffPanel key={activeSession.id} sessionId={activeSession.id} files={sessionDiff.files}
+      {sessionDiff?.files || (draftOpen && sessionDiffStatus === "loading")
+        ? <FileDiffPanel key={activeSession.id} sessionId={activeSession.id} files={sessionDiff?.files}
         revision={review?.revision} actions={actions} notice={notice} /> : <>
         <header className="flex h-10 shrink-0 items-center justify-end gap-1 overflow-x-auto border-b border-line px-2 pointer-coarse:h-12">{actions}</header>
         {notice}

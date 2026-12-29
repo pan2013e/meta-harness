@@ -86,3 +86,18 @@ This single comparison cannot separate cache warming from contention or establis
 In the [first hosted trial](https://github.com/pan2013e/meta-harness/actions/runs/52542949677) both Windows shards passed in 13m32s and 11m57s. The Rust job took 12m29s. GitHub cancelled macOS preparation before assigning a runner. The next measurement splits the same Windows inventory into three shards in regular runs and nine in full runs. The other host plans are unchanged.
 
 The [three-shard run](https://github.com/pan2013e/meta-harness/actions/runs/52547048824) took 10m03s, 8m02s and 8m36s for the Windows browser jobs. Rust took 8m54s. The second shard failed when Firefox sent the current file fingerprint to Discard and received a workspace-busy response (HTTP 409). The timings are useful for sizing shards. This run does not qualify for the streak.
+
+## Windows dependency cache
+
+The next sample covers regular PR checks on five different commits. All five Windows jobs in each run passed on the first attempt. Elapsed seconds include setup and post-job steps. The last column reports the dependency cache restored by the Rust job.
+
+| Run | Slowest browser shard | Slowest Windows job | Rust cache |
+| --- | ---: | ---: | --- |
+| [52561537672](https://github.com/pan2013e/meta-harness/actions/runs/52561537672) | 567 | 912 | Miss |
+| [52561749755](https://github.com/pan2013e/meta-harness/actions/runs/52561749755) | 610 | 610 | Hit |
+| [52563074153](https://github.com/pan2013e/meta-harness/actions/runs/52563074153) | 549 | 790 | Miss |
+| [52565959429](https://github.com/pan2013e/meta-harness/actions/runs/52565959429) | 602 | 796 | Miss |
+| [52566752179](https://github.com/pan2013e/meta-harness/actions/runs/52566752179) | 688 | 688 | Miss |
+| Median | 602 | 790 | |
+
+In run 52561537672 the preparation job uploaded 510,820,707 bytes of Rust cache before the Rust job started. The two cache keys differed only in the job name. Windows now asks for the preparation cache in both jobs, keeping the action's platform, compiler and dependency checks. Measure the effect in CI. These regular runs cannot establish a full-suite streak or a cross-platform median.

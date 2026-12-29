@@ -79,19 +79,20 @@ export default function SourceControlPane({ session, projectId, writable, pull, 
   const blocked = report && projectId && files.length ? blockedPromotion(report) : null;
   useEffect(() => {
     if (!sessionId) return;
-    const refresh = () => {
+    const refresh = (commit?: string) => {
       const state = useAppStore.getState();
-      if (state.activeSession?.id === sessionId) void state.refreshSessionDiff();
+      if (state.activeSession?.id === sessionId) void state.refreshSessionDiff(false, commit);
     };
+    const onFocus = () => refresh();
     refresh();
     const unsubscribe = useAppStore.subscribe((state, previous) => {
       if (state.sessionDiffSummary !== previous.sessionDiffSummary && state.sessionDiff === previous.sessionDiff &&
-          !state.workspaceTabs.some(tab => tab.kind === "diff" && tab.sessionId === sessionId)) refresh();
+          !state.workspaceTabs.some(tab => tab.kind === "diff" && tab.sessionId === sessionId)) refresh(state.sessionDiffSummary?.commit);
     });
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", onFocus);
     return () => {
       unsubscribe();
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", onFocus);
     };
   }, [sessionId, revision]);
 
@@ -112,7 +113,7 @@ export default function SourceControlPane({ session, projectId, writable, pull, 
       notifyInApp(result.committed ? "Committed workspace edits." : "No workspace edits to commit.", "info");
       setMessage("");
       setWorkingTreeChanges(false);
-      workspaceChanged(sessionId);
+      workspaceChanged(sessionId, { commit: result.commit });
     } catch (error) { reportInAppError(error); }
     finally { setBusy(false); }
   };

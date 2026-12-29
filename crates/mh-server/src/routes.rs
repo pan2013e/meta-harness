@@ -109,200 +109,9 @@ pub async fn health(
     }))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct FsListQuery {
-    pub path: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct FsEntry {
-    pub name: String,
-    pub path: String,
-    pub is_dir: bool,
-    pub is_git_repo: bool,
-}
-
-pub(crate) fn selected_folder(
-    state: &AppState,
-    raw: &str,
-) -> Result<PathBuf, (StatusCode, Json<Value>)> {
-    let Some(root) = &state.auth.workspace_root else {
-        return Ok(expand_user_path(raw));
-    };
-    let path = workspace_path(raw, root);
-    let path = normalize_path(&path)
-        .ok()
-        .filter(|p| p.starts_with(root) && p.is_dir())
-        .ok_or_else(|| {
-            err_resp(
-                StatusCode::FORBIDDEN,
-                "Choose a folder in the shared workspace.",
-            )
-        })?;
-    Ok(path)
-}
-
-pub(crate) fn workspace_path(raw: &str, root: &Path) -> PathBuf {
-    let raw = raw.trim();
-    if raw == "~" {
-        root.to_path_buf()
-    } else if let Some(sub) = raw.strip_prefix("~/") {
-        root.join(sub)
-    } else {
-        PathBuf::from(raw)
-    }
-}
-
-pub async fn list_fs(
-    State(state): State<AppState>,
-    Query(q): Query<FsListQuery>,
-) -> ApiResult<Value> {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let raw = q.path.unwrap_or_default().trim().to_string();
-
-    if raw.is_empty()
-        && let Some(root) = &state.auth.workspace_root
-    {
-        return Ok(Json(
-            json!({"root":root, "current":"", "parent":null, "entries":[{"name":"Shared workspace", "path":root,
-            "is_dir":true,"is_git_repo":root.join(".git").exists()}]}),
-        ));
-    }
-    if raw.is_empty() {
-        let mut entries: Vec<FsEntry> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        let mut push_root = |label: String, p: PathBuf| {
-            if !p.is_dir() {
-                return;
-            }
-            let norm = normalize_path(&p).unwrap_or(p);
-            let clean = dunce::simplified(&norm).to_string_lossy().into_owned();
-            let key = clean.to_lowercase();
-            if seen.insert(key) {
-                entries.push(FsEntry {
-                    name: label,
-                    path: clean,
-                    is_dir: true,
-                    is_git_repo: norm.join(".git").exists(),
-                });
-            }
-        };
-
-        let home_clean = dunce::simplified(&home).to_string_lossy().into_owned();
-        push_root(format!("Home ({home_clean})"), home.clone());
-
-        if let Some(desktop) = dirs::desktop_dir() {
-            push_root("Desktop".into(), desktop);
-        }
-        if let Some(docs) = dirs::document_dir() {
-            push_root("Documents".into(), docs);
-        }
-        for sub in ["repos", "projects", "code", "workspace", "dev", "src"] {
-            let candidate = home.join(sub);
-            if candidate.is_dir() {
-                push_root(format!("~/{sub}"), candidate);
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            for letter in b'C'..=b'Z' {
-                let drive = format!("{}:\\", letter as char);
-                let p = Path::new(&drive);
-                if p.exists() {
-                    let key = drive.to_lowercase();
-                    if seen.insert(key) {
-                        entries.push(FsEntry {
-                            name: format!("Drive ({})", &drive[..2]),
-                            path: drive,
-                            is_dir: true,
-                            is_git_repo: false,
-                        });
-                    }
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            if seen.insert("/".into()) {
-                entries.push(FsEntry {
-                    name: "/".into(),
-                    path: "/".into(),
-                    is_dir: true,
-                    is_git_repo: false,
-                });
-            }
-        }
-
-        return Ok(Json(json!({
-            "current": "",
-            "parent": null,
-            "entries": entries
-        })));
-    }
-
-    let dir = selected_folder(&state, &raw)?;
-    if !dir.is_dir() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            format!("not a directory: {}", dir.display()),
-        ));
-    }
-
-    let norm = normalize_path(&dir).unwrap_or(dir);
-    let parent = norm
-        .parent()
-        .filter(|p| {
-            state
-                .auth
-                .workspace_root
-                .as_ref()
-                .is_none_or(|r| p.starts_with(r))
-        })
-        .map(|p| dunce::simplified(p).to_string_lossy().into_owned());
-
-    let mut entries = Vec::new();
-    let Ok(rd) = std::fs::read_dir(&norm) else {
-        return Err(err_resp(StatusCode::FORBIDDEN, "cannot read directory"));
-    };
-    for entry in rd.flatten().take(400) {
-        let p = entry.path();
-        if !p.is_dir()
-            || state
-                .auth
-                .workspace_root
-                .as_ref()
-                .is_some_and(|r| !is_path_within(&p, r))
-        {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.')
-            && !matches!(
-                name.as_str(),
-                ".meta-harness" | ".agents" | ".claude" | ".codex" | ".gemini"
-            )
-        {
-            continue;
-        }
-        let clean = dunce::simplified(&p).to_string_lossy().into_owned();
-        entries.push(FsEntry {
-            name,
-            path: clean,
-            is_dir: true,
-            is_git_repo: p.join(".git").exists(),
-        });
-    }
-    entries.sort_by_key(|a| a.name.to_lowercase());
-
-    Ok(Json(json!({
-        "root": state.auth.workspace_root,
-        "current": dunce::simplified(&norm).to_string_lossy(),
-        "parent": parent,
-        "entries": entries,
-    })))
-}
+mod folder_list;
+pub use folder_list::{FsEntry, FsListQuery, list_fs};
+pub(crate) use folder_list::{selected_folder, workspace_path};
 
 #[derive(Deserialize)]
 pub struct CreateFolderRequest {
@@ -2994,6 +2803,7 @@ pub async fn mutate_workspace_tree(
             .await
         {
             let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                commit: None,
                 session_id: id.clone(),
                 integration_branch: branch.to_owned(),
                 ahead_commits: report.ahead_commits,
@@ -3740,6 +3550,7 @@ async fn promote_session_changes(
             None
         };
         let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+            commit: None,
             session_id,
             integration_branch: int_br.to_string(),
             ahead_commits: report.as_ref().map_or(0, |report| report.ahead_commits),

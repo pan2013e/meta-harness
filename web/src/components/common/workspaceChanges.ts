@@ -12,10 +12,12 @@ export function hasDraft(tabs: WorkspaceTab[], sessionId: string, path?: string)
   ));
 }
 
-export function workspaceChanged(sessionId: string, path?: string, original?: string) {
+export function workspaceChanged(sessionId: string, {
+  path, original, commit,
+}: { path?: string; original?: string; commit?: string | null }) {
   const state = useAppStore.getState();
   if (state.activeSession?.id === sessionId && state.activeSession.isolation_mode === "worktree_per_member") {
-    void state.refreshSessionDiff();
+    void state.refreshSessionDiff(false, commit);
   }
   // The diff belongs to the session, but a rename can affect two open editors.
   for (const changed of original ? [path, original] : [path]) {
@@ -58,7 +60,7 @@ export async function discardFile(
     const result = await api.revertWorkspaceFile(sessionId, path, fingerprint, original);
     if (!result.reverted) return;
     if (removing && result.warning?.path !== path && !blocked()) await useAppStore.getState().closeTab(`file:${sessionId}:${path}`);
-    workspaceChanged(sessionId, path, original);
+    workspaceChanged(sessionId, { path, original, commit: result.commit });
     if (result.warning) {
       const { message, path: recoveryPath } = result.warning;
       notifyInApp(message, "warning", {
@@ -78,6 +80,6 @@ export async function discardFile(
   } catch (error) {
     reportInAppError(error);
     // The file may have changed outside the app. Show what is there now.
-    workspaceChanged(sessionId, path);
+    workspaceChanged(sessionId, { path });
   }
 }

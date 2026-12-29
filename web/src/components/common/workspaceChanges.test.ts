@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   closeTab: vi.fn(),
 }));
 vi.mock("../../store/useAppStore", () => ({ useAppStore: { getState: () => state } }));
-vi.mock("../../api/client", () => ({ api: { revertWorkspaceFile: vi.fn().mockResolvedValue({ reverted: true }) } }));
+vi.mock("../../api/client", () => ({ api: { revertWorkspaceFile: vi.fn().mockResolvedValue({ reverted: true, commit: "reverted" }) } }));
 vi.mock("../../inAppNotifications", () => ({ notifyInApp: vi.fn(), reportInAppError: vi.fn() }));
 vi.mock("./confirm", () => ({ confirm: vi.fn().mockResolvedValue(true) }));
 
@@ -31,4 +31,5 @@ it("refreshes the review once and invalidates both file tabs after reverting a r
   expect(state.closeTab).toHaveBeenCalledWith("file:s:new.txt");
   expect(events).toEqual([{ sessionId: "s", path: "new.txt" }, { sessionId: "s", path: "old.txt" }]);
   expect(state.refreshSessionDiff).toHaveBeenCalledTimes(1);
+  expect(state.refreshSessionDiff).toHaveBeenCalledWith(false, "reverted");
 });

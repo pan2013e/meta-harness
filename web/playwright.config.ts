@@ -5,7 +5,7 @@ export default defineConfig({
   testIgnore: "**/ios-safe-area.spec.ts",
   forbidOnly: !!process.env.CI,
   fullyParallel: true,
-  workers: 2,
+  workers: process.env.GITHUB_ACTIONS === "true" && process.platform === "win32" ? 1 : 2,
   reporter: process.env.GITHUB_ACTIONS ? [["github"], ["list"]] : "list",
   use: {
     locale: "en-US",

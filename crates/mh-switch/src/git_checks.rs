@@ -258,10 +258,22 @@ impl SwitchEngine {
                 error.to_string(),
             ),
         };
-        let _checkout = if holds_checkout {
+        let _publication = if holds_checkout {
             None
         } else {
-            Some(runtime.integration_checkout.read().await)
+            // Save, commit and discard enter the lifecycle gate before testing
+            // for an active turn. Give result publication the same lock order
+            // so its short read reservation cannot look like an active agent.
+            loop {
+                let lifecycle = runtime.lifecycle_lock.lock().await;
+                if let Ok(checkout) = runtime.integration_checkout.try_read() {
+                    break Some((checkout, lifecycle));
+                }
+                // A real writer can run for a whole turn. Never hold up the
+                // session or a file operation while waiting for that writer.
+                drop(lifecycle);
+                drop(runtime.integration_checkout.read().await);
+            }
         };
         let _git = runtime.git_merge_lock.lock().await;
         let mut controller = runtime.git_check.lock().await;

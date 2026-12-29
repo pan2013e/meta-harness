@@ -4,6 +4,8 @@
 
 ### Maintenance
 
+- Record the reviewed HTTPS origin as the only sign-in address for passkey-only mode in the Hub design.
+
 - Use one pairing-token check for API access, browser sign-in and proof of identity. Keep native launch codes limited to sign-in.
 
 - Group pairing and native launch codes in the authentication module and cover the three uses of a pairing token on a temporary Hub.

@@ -80,6 +80,7 @@ Adding nodes raises the value of the Hub. Someone who controls it can direct age
 - The Hub runs in the container deployment, has at least one passkey, and is in **passkey-only mode**. The setup screen recommends a second passkey.
 - In passkey-only mode the pairing token is refused everywhere: as an API credential, for signing in, and as proof of identity. Today it is accepted in all three places, and it always counts as recently verified. Whoever holds it can add a passkey.
 - Turning the mode on requires a new passkey assertion or a command on the Hub's host. The owner first reviews the registered passkeys and removes any they do not recognize, because the pairing token could have been used to add one.
+- Passkey-only mode accepts sign-in only at the HTTPS origin the owner reviewed when enabling it. Passkeys for other origins remain stored and cannot sign in. Changing the Hub address requires recovery on the host.
 - Turning the mode on ends every existing browser session, open socket and unfinished sign-in, because the Hub does not record which of them began with the token. The mode is stored and stays on even after all nodes are revoked. Only a command on the Hub's host can turn it off, and that suspends all nodes.
 - Enrolling or restoring a node, adding or removing a passkey, and sending a credential to a node each require a new passkey assertion. The assertion is tied to that action, its target, the login and the Hub's address, and works once.
 

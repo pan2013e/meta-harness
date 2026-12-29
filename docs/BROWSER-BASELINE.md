@@ -1,0 +1,65 @@
+# Browser test baseline
+
+## Historical sample
+
+The sample covers 60 CI runs from [48950129778](https://github.com/pan2013e/meta-harness/actions/runs/48950129778) to [52459039949](https://github.com/pan2013e/meta-harness/actions/runs/52459039949), captured on 2026-12-29 before the first change. The workflow ran general tests in four shards (two on Ubuntu) and platform tests on every host with two workers.
+
+For each run, list jobs with `filter=all`. Keep the first copy of each run ID, job name and start time because rerunning failed jobs copies earlier successful jobs into the new attempt. Count a browser failure only when the browser step fails. Exclude jobs that never reached the step and cancellations. Use elapsed time between the start and completion timestamps, excluding queue time.
+
+### Median seconds per successful job
+
+| System | Jobs | Web¹ | Format | Clippy | Rust tests | Browser install | Browser tests | Post steps | Remaining² | Total | Without browser work³ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ubuntu | 40 | 82 | 2 | 31 | 137 | 38 | 451.5 | 4 | 90 | 813.5 | 342 |
+| macOS | 32 | 117 | 3 | 56 | 222 | 29 | 356.5 | 7.5 | 93.5 | 934 | 534.5 |
+| Windows | 31 | 99 | 4 | 81 | 402 | 27 | 381 | 11 | 54 | 1,102 | 668 |
+
+1. Web includes npm ci, typecheck, unit tests and build.
+2. Remaining time includes runner setup, toolchains, other checks and platform-specific preparation. Medians are calculated independently for each column.
+3. Subtract install, browser startup probe and test steps from each job before taking the median. This estimates the time left after splitting the jobs. It does not predict cache hits or runner availability.
+
+### Slow cases
+
+The Playwright list reporter recorded 16,769 timed results. These are median successful durations across projects and systems for cases with at least ten observations. Distinct titles stay separate, even if a later commit renamed a test.
+
+| Spec | Case | Successful observations | Seconds |
+| --- | --- | ---: | ---: |
+| background-work | sends one continuation when a legacy task has no completion update | 105 | 50.9 |
+| background-work | ends an unconfirmed legacy wait after its one continuation | 105 | 50.5 |
+| project-upstream | refreshes the Git menu from the remote without moving the checkout | 173 | 19.5 |
+| project-upstream | refreshes the Git tab from the remote without moving the checkout | 33 | 18.9 |
+| inbox | finds an exact blocker across projects and refreshes after a second device answers | 100 | 16.35 |
+
+### Repeated tests
+
+Group list results by head SHA, system, browser project, spec and full title. Of 707 groups observed twice, 700 passed both times and seven failed once. The other 25 failed test executions lack a second observation in this sample. In total 22 jobs failed during browser tests. Seven of those jobs passed on a later attempt. These selected reruns cannot estimate a population failure rate.
+
+| Commit | System and desktop browser | Spec | Failure on first observation | Failed / observed |
+| --- | --- | --- | --- | ---: |
+| 5e65823 | Ubuntu Chromium | parallel-work | Balanced option missing | 1/2 |
+| 167a6dd | macOS WebKit | project | preview iframe missing | 1/2 |
+| 4c7518b | Windows Firefox | project-memory | no job recorded yet | 1/2 |
+| 8c4ba5c | Windows Firefox | project | preview link missing after returning to chat | 1/2 |
+| e1c4023 | macOS WebKit | harness-conversations | composer menu missing | 1/2 |
+| e1c4023 | Windows WebKit | scheduled-jobs | New job button missing | 1/2 |
+| 2d599c2 | Windows Firefox | workspace | Mermaid diagram missing | 1/2 |
+
+## Fixed-commit sample
+
+The first attempts of [52459039949](https://github.com/pan2013e/meta-harness/actions/runs/52459039949/attempts/1), [52465059036](https://github.com/pan2013e/meta-harness/actions/runs/52465059036) and [52465899844](https://github.com/pan2013e/meta-harness/actions/runs/52465899844) used head `155f475`. The first is also in the historical sample. The other two are independent workflow dispatches on an unchanged branch. No failed job was retried for this experiment.
+
+| System | Job seconds in run order | Browser test seconds | Seconds without browser work | Timed results |
+| --- | --- | --- | --- | --- |
+| Ubuntu | 974, 986, 1,025 | 619, 642, 677 | 311, 307, 307 | 257 × 3 |
+| macOS | 754 (failed), 1,013, 900 | 370, 504, 476 | 365, 471, 390 | 120 + 140 + 140 |
+| Windows | 1,336, 1,508, 1,578 | 627, 679, 735 | 679, 799, 814 | 139 × 3 |
+
+Of 536 distinct system/project/test combinations with timed results, the Quiet handoff on macOS desktop WebKit failed 1/3 times. The other 515 combinations observed three times had zero failures. The 20 macOS platform cases ran twice and all passed both times. The failed shard stopped the first job before those cases ran. The subsequent macOS rerun never acquired a runner and is excluded.
+
+The workflow shards cases across systems. Its existing mobile editor and Windows Firefox accessibility skips are excluded from the timed results. These measurements cannot establish a full-suite streak. Windows would still take a median 799 seconds after simply moving browser work out of the job. Measure the web and Rust stages separately against the 720-second target.
+
+## A question moves during a click
+
+The [Ubuntu trace](https://github.com/pan2013e/meta-harness/actions/runs/52368784357/job/161979446816) shows the strategy label intercepting the pointer. In the [macOS trace](https://github.com/pan2013e/meta-harness/actions/runs/52459039949/job/162283188051), a peer reply appears below the question and the highlighted option remains unselected. Neither trace establishes an intersection observer dismissal.
+
+The regression tests in `parallel-work.spec.ts` fill the transcript, hold a peer behind a file gate, press the trigger or the option, release the peer and wait for completion before releasing the pointer. On Windows before the fix both tests failed on desktop Chromium and WebKit. Without enough content to scroll, both clicks succeeded. On WebKit a focus-only fix still lost the trigger when mousedown returned focus to the pane. The trigger moved from y=445.6 to y=300.1 between press and release.

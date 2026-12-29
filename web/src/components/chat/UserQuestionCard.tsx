@@ -1,5 +1,5 @@
 import { useChatStoreApi } from "../../store/chatStore";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { Select } from "../common/FormControls";
@@ -17,6 +17,10 @@ function otherValue(field: QuestionField) {
 export function UserQuestionCard({ message }: { message: ChatMessage }) {
   const [sending, setSending] = useState(false);
   const [validationError, setValidationError] = useState("");
+  const actions = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (validationError) actions.current?.scrollIntoView?.({ block: "nearest" });
+  }, [validationError]);
   const chatStore = useChatStoreApi();
   const [saved] = useState(() => chatStore.getState().questionDrafts[message.id]);
   const savedValues = saved?.values;
@@ -178,7 +182,7 @@ export function UserQuestionCard({ message }: { message: ChatMessage }) {
               );
             })}
             {validationError && <p role="alert" className="text-xs text-neg">{validationError}</p>}
-            <div className="flex flex-wrap gap-2">
+            <div ref={actions} className="flex scroll-mb-2 flex-wrap gap-2">
               <button type="submit" className="mh-btn-primary">
                 {fields.length ? "Send answer" : "Confirm"}
               </button>

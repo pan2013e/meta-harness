@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { openWorkspace, sendChatMessage, test } from "./fixtures";
 
@@ -23,6 +25,8 @@ test("Quiet folds a single handoff by default and keeps an actionable question v
   if (hasTouch) expect((await handoff.boundingBox())?.height).toBeGreaterThanOrEqual(44);
   await handoff.click();
   await expect(page.getByText("Inspect the fixture independently", { exact: true })).toBeVisible();
+  await expect(progress.getByRole("button", { name: "@codex reply", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop @codex", exact: true })).toHaveCount(0);
 
   await sendChatMessage(page, "@codex [MOCK:ASK_USER]", hasTouch);
   await expect(page.getByText("Which strategy should I use?", { exact: true })).toBeVisible();
@@ -39,6 +43,50 @@ test("Quiet folds a single handoff by default and keeps an actionable question v
   await page.reload();
   await expect(page.getByText("Inspect the fixture independently", { exact: true })).toBeVisible();
 });
+
+for (const target of ["trigger", "option"] as const) {
+  test(`keeps the question ${target} under the pointer when a peer replies`, async ({ page, workspace, hasTouch, server }) => {
+    await openWorkspace(page, workspace, hasTouch);
+    // Fill the viewport so a new reply has to scroll the transcript.
+    const context = "Review this line.\n".repeat(24);
+    const gate = join(server.projectPath, "finish-peer");
+    await sendChatMessage(page, `@claude ${context}[MOCK:SLEEP ms="60000" until="${gate}"] [MOCK:REPLY text="Peer finished"]`, hasTouch);
+    await sendChatMessage(page, "@codex [MOCK:ASK_USER]", hasTouch);
+    const strategy = page.getByRole("combobox", { name: /strategy/i });
+    const balanced = page.getByRole("option", { name: "Balanced" });
+    if (target === "option") {
+      if (hasTouch) await strategy.tap();
+      else await strategy.click();
+    }
+    const control = target === "trigger" ? strategy : balanced;
+    await control.hover();
+    await page.mouse.down();
+    await writeFile(gate, "");
+    await expect(page.getByText("Peer finished", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop @claude" })).toHaveCount(0);
+    await page.mouse.up();
+    if (target === "trigger") {
+      await expect(balanced).toBeVisible();
+      await balanced.click();
+    }
+    await expect(strategy).toHaveText("Balanced");
+    await expect(page.getByRole("button", { name: "Jump to bottom" })).toBeVisible();
+    const submit = page.getByRole("button", { name: "Send answer" });
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    if (target === "option") {
+      await strategy.press("ArrowDown");
+      await strategy.press("Home");
+      await strategy.press("Enter");
+      await submit.click();
+      await expect(page.getByRole("alert").filter({ hasText: "Please select an answer" })).toBeVisible();
+      await expect(submit).toBeInViewport({ ratio: 1 });
+      await strategy.click();
+      await balanced.click();
+    }
+    await submit.click();
+    await expect(page.getByText(/Received user choice/)).toContainText("Balanced");
+  });
+}
 
 test("peeks at each live agent while the composer and transcript stay in place", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);

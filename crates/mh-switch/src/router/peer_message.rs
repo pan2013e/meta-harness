@@ -1,11 +1,20 @@
 use super::*;
 
+#[derive(Debug, Clone)]
+pub(super) struct PendingHandoff {
+    pub(super) message: Arc<ChatMessage>,
+    pub(super) access: mh_core::AccessScopeSpec,
+}
+
 impl ChainState {
     pub(super) fn queue_peer_handoff(&mut self, spec: DispatchTaskSpec, message: Arc<ChatMessage>) {
         self.peer_handoffs
             .entry(spec.target)
             .or_default()
-            .push(message);
+            .push(PendingHandoff {
+                message,
+                access: spec.access,
+            });
     }
 
     pub(super) fn pending_peer_handoffs(
@@ -13,15 +22,17 @@ impl ChainState {
         target: &str,
         trigger_seq: i64,
     ) -> Option<Vec<Arc<ChatMessage>>> {
-        if !self
-            .peer_handoffs
-            .get(target)?
+        let pending = self.peer_handoffs.get(target)?;
+        let trigger = pending.iter().find(|item| {
+            item.message.seq == trigger_seq && item.message.chain_id == self.chain_id
+        })?;
+        // A queued trigger starts one turn with one access scope. Other scopes
+        // keep their own triggers, including when the first turn fails to start.
+        let mut messages: Vec<_> = pending
             .iter()
-            .any(|message| message.seq == trigger_seq)
-        {
-            return None;
-        }
-        let mut messages = self.peer_handoffs.get(target)?.clone();
+            .filter(|item| item.message.chain_id == self.chain_id && item.access == trigger.access)
+            .map(|item| Arc::clone(&item.message))
+            .collect();
         messages.sort_unstable_by_key(|message| message.seq);
         Some(messages)
     }
@@ -32,7 +43,7 @@ impl ChainState {
         batch: &[Arc<ChatMessage>],
     ) {
         if let Some(messages) = self.peer_handoffs.get_mut(target) {
-            messages.retain(|message| !batch.iter().any(|saved| saved.seq == message.seq));
+            messages.retain(|item| !batch.iter().any(|saved| saved.seq == item.message.seq));
             if messages.is_empty() {
                 self.peer_handoffs.remove(target);
             }

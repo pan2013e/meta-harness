@@ -5,6 +5,7 @@
 ### Fixed
 
 - Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.
+- Decline a disallowed read-only Codex request when the adapter offers that choice. Report refusals and observed sandbox startup failures separately from Stop. Recognize the structured switch tool title used by codex-acp 2.18.0.
 
 - Enable Preview after the editable file toolbar finishes loading. Keep job approval, permission and dispatch cards steady while a user presses a button.
 

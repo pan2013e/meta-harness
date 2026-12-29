@@ -35,6 +35,10 @@ pub enum AcpError {
     },
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+    #[error(
+        "Codex reported a bwrap sandbox startup failure (uid map permission denied) before cancelling this read-only turn."
+    )]
+    SandboxUnavailable,
     #[error("this harness does not accept image inputs")]
     ImageInputUnsupported,
     #[error(

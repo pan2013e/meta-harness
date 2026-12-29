@@ -64,10 +64,12 @@ Two consults to Codex on 2026-12-28 ended after 12 to 17 seconds with only "oper
 
 The exact request that ended each turn was not recorded, so the first task is a test that reproduces it.
 
-- [ ] Offline tests that tell apart a sandbox that cannot start, a refused request, a Stop and a timeout
-- [ ] A refusal lets the turn continue when the harness offers that choice. Otherwise the refusal stands and is reported.
+- [x] Offline tests that tell apart a sandbox that cannot start, a refused request, a Stop and a timeout
+- [x] A refusal lets the turn continue when the harness offers that choice. Otherwise the refusal stands and is reported.
 - [ ] Where worker isolation already enforces read-only access, use the adapter's mode for a sandbox provided by the host. First confirm that files, network and processes are limited for every child process.
-- [ ] The agent that asked is told the actual reason
+- [x] The agent that asked is told the actual reason
+
+The base container does not enforce network isolation for all descendants. Keep the Codex sandbox enabled. A [read-only file operation](READ-ONLY-FILES.md) is proposed separately.
 
 **Finished when** a consult to each harness can read files and answer in the single container and on native installs, and the same tests pass for read-only side chats.
 

@@ -106,6 +106,44 @@ impl mh_acp::supervisor::OneOffConversationObserver for EphemeralConversationLog
 }
 
 #[tokio::test]
+async fn codex_read_only_decline_continues_and_cancel_only_reports_the_refusal() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut adapter = mock_adapter_config();
+    // Mark the offline adapter as Codex without invoking a provider binary.
+    adapter.args.push("@agentclientprotocol/codex-acp".into());
+    let supervisor = AcpSupervisor::new(300);
+    let prompt = async |text: &str| {
+        supervisor
+            .run_ephemeral_prompt(
+                &adapter,
+                EphemeralPrompt {
+                    model: None,
+                    effort: None,
+                    adapter_id: "codex",
+                    cwd: temp.path(),
+                    prompt_text: text,
+                    timeout: Duration::from_secs(10),
+                    read_only: true,
+                    fs_isolation: None,
+                },
+            )
+            .await
+    };
+    let reply = prompt("[MOCK:CODEX_REFUSAL] [MOCK:BWRAP_FAILURE]")
+        .await
+        .unwrap();
+    assert_eq!(reply, "Command declined, continuing without it");
+    for (extra, sandbox) in [("", false), ("[MOCK:BWRAP_FAILURE]", true)] {
+        let error = prompt(&format!("[MOCK:CODEX_REFUSAL] [MOCK:CANCEL_ONLY] {extra}"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AcpError::PermissionDenied(_)), "{error}");
+        assert!(error.to_string().contains("Read-only"), "{error}");
+        assert_eq!(error.to_string().contains("bwrap"), sandbox, "{error}");
+    }
+}
+
+#[tokio::test]
 async fn one_off_prompt_records_and_deletes_its_native_conversation() {
     let tmp = tempfile::tempdir().unwrap();
     let supervisor = AcpSupervisor::new(300);

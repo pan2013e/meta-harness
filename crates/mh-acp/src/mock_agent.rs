@@ -839,6 +839,54 @@ async fn handle_prompt(
         reply = format!("Received user choice: {}", response["result"]);
     }
 
+    if directive_text.contains("[MOCK:CODEX_REFUSAL]") {
+        if directive_text.contains("[MOCK:BWRAP_FAILURE]") {
+            write_json(&stdout, json!({
+                "jsonrpc":"2.0", "method":"session/update",
+                "params":{"sessionId":sid, "update":{
+                    "sessionUpdate":"tool_call_update", "toolCallId":"sandbox",
+                    "kind":"execute","status":"failed",
+                    "rawOutput":{"exit_code":1},
+                    "content":[{"type":"content","content":{"type":"text","text":"bwrap: setting up uid map: Permission denied"}}]
+                }}
+            })).await;
+        }
+        let mut options = vec![
+            json!({"optionId":"cancel","kind":"reject_once"}),
+            json!({"optionId":"allow_once","kind":"allow_once"}),
+        ];
+        if !directive_text.contains("[MOCK:CANCEL_ONLY]") {
+            options.push(json!({"optionId":"decline","kind":"reject_once"}));
+        }
+        let response = call_client(
+            &stdout,
+            &req_seq,
+            &pending_calls,
+            "session/request_permission",
+            json!({
+                "sessionId":sid, "options":options,
+                "toolCall":{"toolCallId":"permission-1","kind":"execute","title":"Unlisted command",
+                    "rawInput":{"command":"unlisted-fixture-command"}}
+            }),
+        )
+        .await;
+        // codex-acp continues on decline. A protocol error or cancel ends the prompt.
+        let choice = &response["result"]["outcome"]["optionId"];
+        if choice == "allow_once" {
+            reply = "Unexpected permission grant".into();
+        } else if choice == "decline" {
+            reply = "Command declined, continuing without it".into();
+        } else {
+            if let Some(id) = id {
+                write_json(
+                    &stdout,
+                    json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}),
+                )
+                .await;
+            }
+            return;
+        }
+    }
     if directive_text.contains("[MOCK:ASK_PERMISSION]") {
         let response = call_client(&stdout, &req_seq, &pending_calls, "session/request_permission", json!({
             "sessionId": sid,
@@ -851,9 +899,29 @@ async fn handle_prompt(
     if let Some(tool) = extract_tag_attr(directive_text, "[MOCK:MCP", "tool") {
         let args_json = extract_tag_json(directive_text, "[MOCK:MCP", "args").unwrap_or(json!({}));
         if let Some(spec) = mcp_spec.as_ref() {
-            let allowed = if extract_tag_attr(directive_text, "[MOCK:MCP", "permission").as_deref()
-                == Some("required")
-            {
+            let permission = extract_tag_attr(directive_text, "[MOCK:MCP", "permission");
+            let allowed = if permission.as_deref() == Some("codex") {
+                let server = spec["name"].as_str().unwrap_or_default();
+                let call_id = format!("mock-mcp-{tool}");
+                write_json(&stdout, json!({
+                    "jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,
+                        "update":{"sessionUpdate":"tool_call","toolCallId":call_id,
+                            "kind":"execute","status":"in_progress","title":format!("{server}: {tool}"),
+                            "_meta":{"is_mcp_tool_call":true},
+                            "rawInput":{"server":server,"tool":tool,"arguments":args_json}}}
+                })).await;
+                let call_id = if directive_text.contains("[MOCK:UNMATCHED_ID]") {
+                    "different-call"
+                } else {
+                    &call_id
+                };
+                let response = call_client(&stdout, &req_seq, &pending_calls, "session/request_permission", json!({
+                    "sessionId":sid, "_meta":{"is_mcp_tool_approval":true},
+                    "toolCall":{"toolCallId":call_id,"kind":"execute","status":"pending"},
+                    "options":[{"optionId":"allow_once","kind":"allow_once"},{"optionId":"cancel","kind":"reject_once"}]
+                })).await;
+                response["result"]["outcome"]["optionId"] == "allow_once"
+            } else if permission.as_deref() == Some("required") {
                 let server = spec["name"].as_str().unwrap_or_default();
                 let name = format!("mcp_{server}_{tool}");
                 let response = call_client(

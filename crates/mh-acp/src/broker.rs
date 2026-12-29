@@ -155,6 +155,20 @@ pub struct WorkspaceBroker {
 }
 
 impl WorkspaceBroker {
+    pub(crate) async fn active_read_only_turn(&self) -> Option<String> {
+        if self.ctx.effective_scope.read().await.read_only
+            || self
+                .ctx
+                .fs_isolation
+                .as_ref()
+                .is_some_and(|policy| policy.read_only_workspace)
+        {
+            self.ctx.active_turn_id.read().await.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn new(ctx: MemberBrokerContext, callbacks: Arc<dyn BrokerCallbacks>) -> Self {
         Self::new_in_scope(
             ctx,

@@ -637,7 +637,7 @@ async fn restart_keeps_dispatch_confirmation_actionable_and_resumes_only_on_requ
                 .open_request(sid, "pre-restart", mh_store::RequestBudget::new(6))
                 .unwrap()
                 .id,
-            consult_caller: None,
+            source: Default::default(),
             turn_id: None,
             session_id: sid.into(),
             member_handle: "codex".into(),

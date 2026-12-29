@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 58;
+pub const LATEST_SCHEMA_VERSION: i64 = 59;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1107,6 +1107,14 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 59 && latest_version >= 59 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE handoffs ADD COLUMN source_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;
+             INSERT INTO schema_migrations(version) VALUES (59);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1126,6 +1134,11 @@ mod tests {
         check_request_upgrade(57);
     }
 
+    #[test]
+    fn peer_message_migration_retains_the_v58_consult_result() {
+        check_request_upgrade(58);
+    }
+
     fn check_request_upgrade(version: i64) {
         let temp = tempfile::tempdir().unwrap();
         let original = temp.path().join("original.sqlite");
@@ -1138,12 +1151,22 @@ mod tests {
                  INSERT INTO messages (id,session_id,chain_id,sender_kind,sender_id,kind,content,created_at)
                  VALUES ('m','s','old','user','user','text','Existing request',1);"
             ).unwrap();
-            if version == 57 {
+            if version >= 57 {
                 conn.execute_batch(
                     "INSERT INTO requests (session_id,id,max_hops,hops_used,recovery_handoff_used,stopped)
                      VALUES ('s','old',6,3,1,1);
                      INSERT INTO turn_trajectories (turn_id,session_id,member_handle,adapter_id,status,started_at,summary)
                      VALUES ('t','s','reader','codex','completed',2,'Saved reply');"
+                ).unwrap();
+            }
+            if version == 58 {
+                conn.execute_batch(
+                    "INSERT INTO turn_trajectories (turn_id,session_id,member_handle,adapter_id,status,started_at)
+                     VALUES ('caller','s','writer','claude','completed',1);
+                     INSERT INTO request_turns(turn_id,session_id,request_id)
+                     VALUES ('caller','s','old'),('t','s','old');
+                     INSERT INTO handoffs(session_id,request_id,caller_turn_id,helper_turn_id,waits,result)
+                     VALUES ('s','old','caller','t',1,'Saved reply');"
                 ).unwrap();
             }
         }
@@ -1173,15 +1196,22 @@ mod tests {
             .unwrap()
             .query_row("SELECT count(*) FROM requests", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(count, i64::from(version == 57));
-        if version == 57 {
+        assert_eq!(count, i64::from(version >= 57));
+        if version >= 57 {
             let request = store
                 .open_request("s", "old", crate::RequestBudget::new(12))
                 .unwrap();
             assert!(request.stopped && request.budget.recovery_handoff_used);
             assert_eq!((request.budget.max_hops, request.budget.hops_used), (6, 3));
             assert_eq!(store.get_trajectory("t").unwrap().summary, "Saved reply");
-            assert!(store.request_handoffs("s", "old").unwrap().is_empty());
+            let links = store.request_handoffs("s", "old").unwrap();
+            if version == 58 {
+                assert_eq!(links.len(), 1);
+                assert_eq!(links[0].result.as_deref(), Some("Saved reply"));
+                assert!(links[0].waits && links[0].source_message_id.is_none());
+            } else {
+                assert!(links.is_empty());
+            }
         }
     }
 

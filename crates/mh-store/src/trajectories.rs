@@ -35,7 +35,7 @@ pub struct StartTrajectoryParams {
     pub turn_id: Option<String>,
     pub session_id: String,
     pub request_id: String,
-    pub consult_caller: Option<String>,
+    pub source: crate::TurnSource,
     pub member_handle: String,
     pub adapter_id: String,
     pub model: Option<String>,
@@ -139,13 +139,7 @@ impl Store {
                 started_at,
             ],
         )?;
-        crate::handoffs::record_turn(
-            &tx,
-            &p.session_id,
-            &p.request_id,
-            &turn_id,
-            p.consult_caller.as_deref(),
-        )?;
+        crate::handoffs::record_turn(&tx, &p.session_id, &p.request_id, &turn_id, &p.source)?;
         tx.commit()?;
         self.trajectory_activity().insert(
             turn_id.clone(),
@@ -622,7 +616,7 @@ mod tests {
                     .open_request(&session.id, "fixture", crate::RequestBudget::new(6))
                     .unwrap()
                     .id,
-                consult_caller: None,
+                source: Default::default(),
                 turn_id: None,
                 session_id: session.id,
                 member_handle: "fixture".to_owned(),
@@ -636,13 +630,84 @@ mod tests {
     }
 
     #[test]
+    fn peer_batch_records_every_source_and_rolls_back_an_invalid_batch() {
+        use crate::{NewMessageParams, TurnSource};
+        use mh_core::{MessageKind, SenderKind};
+        let (store, caller) = fixture();
+        let session = &caller.session_id;
+        let post = |target: &str| {
+            store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.clone(),
+                    chain_id: "fixture".into(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::Member,
+                    sender_id: "fixture".into(),
+                    recipients: vec![target.into()],
+                    kind: MessageKind::Text,
+                    content: "Review".into(),
+                    turn_id: Some(caller.turn_id.clone()),
+                    metadata: json!({"via":"mcp_chat_send_message"}),
+                })
+                .unwrap()
+                .id
+        };
+        let first = post("reader");
+        let second = post("reader");
+        let unrelated = post("other");
+        let start = |messages| {
+            store.start_trajectory(StartTrajectoryParams {
+                session_id: session.clone(),
+                request_id: "fixture".into(),
+                source: TurnSource::PeerMessages(messages),
+                turn_id: Some("batch".into()),
+                member_handle: "reader".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+        };
+        assert!(start(vec![first.clone(), unrelated]).is_err());
+        assert!(store.get_trajectory("batch").is_err());
+        assert!(
+            store
+                .request_handoffs(session, "fixture")
+                .unwrap()
+                .is_empty()
+        );
+        start(vec![first.clone(), second.clone()]).unwrap();
+        store
+            .finish_trajectory(
+                "batch",
+                TurnStatus::Failed,
+                "Reader unavailable",
+                &[],
+                &DiffStat::default(),
+                None,
+            )
+            .unwrap();
+        let links = store.request_handoffs(session, "fixture").unwrap();
+        assert_eq!(links.len(), 2);
+        for (link, id) in links.iter().zip([first, second]) {
+            assert_eq!(link.source_message_id.as_deref(), Some(id.as_str()));
+            assert_eq!(link.caller_turn_id, caller.turn_id);
+            assert_eq!(link.helper_turn_id, "batch");
+            assert!(!link.waits);
+            assert_eq!(link.status, TurnStatus::Failed);
+            assert_eq!(link.result.as_deref(), Some("Reader unavailable"));
+        }
+    }
+
+    #[test]
     fn a_consult_keeps_the_full_answer_and_a_short_trajectory_summary() {
         let (store, caller) = fixture();
         let helper = store
             .start_trajectory(StartTrajectoryParams {
                 session_id: caller.session_id.clone(),
                 request_id: "fixture".into(),
-                consult_caller: Some(caller.turn_id),
+                source: crate::TurnSource::Consult(caller.turn_id),
                 turn_id: None,
                 member_handle: "reader".into(),
                 adapter_id: "codex".into(),
@@ -679,7 +744,7 @@ mod tests {
             turn_id: Some(id.into()),
             session_id: sid.clone(),
             request_id: request.into(),
-            consult_caller: Some(caller.turn_id.clone()),
+            source: crate::TurnSource::Consult(caller.turn_id.clone()),
             member_handle: "reader".into(),
             adapter_id: "codex".into(),
             model: None,

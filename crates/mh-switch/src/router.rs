@@ -3073,9 +3073,14 @@ impl SwitchEngine {
 
             let traj = self.store.start_trajectory(StartTrajectoryParams {
                 request_id: chain_id.to_owned(),
-                consult_caller: match &context {
-                    TurnContext::Consult { caller_turn_id, .. } => Some(caller_turn_id.clone()),
-                    _ => None,
+                source: match &context {
+                    TurnContext::Consult { caller_turn_id, .. } => {
+                        mh_store::TurnSource::Consult(caller_turn_id.clone())
+                    }
+                    TurnContext::PeerHandoff(_) => mh_store::TurnSource::PeerMessages(
+                        handoffs.iter().map(|message| message.id.clone()).collect(),
+                    ),
+                    _ => mh_store::TurnSource::Independent,
                 },
                 turn_id: Some(turn_id),
                 session_id: session_id.to_string(),
@@ -5448,7 +5453,7 @@ mod reclamation_tests {
                         )
                         .unwrap()
                         .id,
-                    consult_caller: None,
+                    source: Default::default(),
                     turn_id: Some(turn_id.into()),
                     session_id: session.id.clone(),
                     member_handle: "mock".into(),
@@ -5839,7 +5844,7 @@ mod prompt_and_tool_scope_tests {
                     .open_request(&session.id, "stream", mh_store::RequestBudget::new(6))
                     .unwrap()
                     .id,
-                consult_caller: None,
+                source: Default::default(),
                 turn_id: None,
                 session_id: session.id.clone(),
                 member_handle: "reviewer".into(),
@@ -6415,7 +6420,7 @@ mod prompt_and_tool_scope_tests {
                         .open_request(&session.id, "c_1", mh_store::RequestBudget::new(6))
                         .unwrap()
                         .id,
-                    consult_caller: None,
+                    source: Default::default(),
                     turn_id: Some(turn_id.into()),
                     session_id: session.id.clone(),
                     member_handle: handle.into(),

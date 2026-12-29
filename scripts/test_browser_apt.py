@@ -23,7 +23,7 @@ class BrowserAptTest(unittest.TestCase):
         self.version = SimpleNamespace(
             version="1:2.0-1", architecture="amd64", size=len(self.data), is_installed=False,
             sha256=hashlib.sha256(self.data).hexdigest(),
-            origins=[SimpleNamespace(trusted=True, origin="Ubuntu")],
+            origins=[SimpleNamespace(trusted=True, origin="Ubuntu")], record={},
         )
         self.index = {"libsample": SimpleNamespace(candidate=self.version)}
 
@@ -53,6 +53,15 @@ class BrowserAptTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.restore()
         self.assertFalse(list(self.cache.iterdir()))
+
+    def test_use_only_the_architecture_variant_in_the_signed_record(self):
+        self.version.record = {"Architecture-Variant": "amd64v3"}
+        self.assertEqual(self.restore(), 0)
+        name = "libsample_1%3a2.0-1_amd64v3.deb"
+        self.source.rename(self.artifact / name)
+        self.assertEqual(self.restore(), 1)
+        self.assertEqual((self.cache / name).read_bytes(), self.data)
+        self.assertFalse((self.cache / self.name).exists())
 
     def test_old_candidate_and_untrusted_origin_do_not_enter_cache(self):
         self.version.version = "new"

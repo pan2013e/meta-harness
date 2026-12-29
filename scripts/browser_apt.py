@@ -50,7 +50,10 @@ def populate(directory, archives, index):
             version = index[package].candidate if package in index else None
             if not version or version.is_installed:
                 continue
-            expected = f"{package}_{version.version.replace(':', '%3a')}_{version.architecture}.deb"
+            # apt names an optimized binary after its architecture variant,
+            # even when the package architecture is still amd64.
+            arch = version.record.get("Architecture-Variant") or version.architecture
+            expected = f"{package}_{version.version.replace(':', '%3a')}_{arch}.deb"
             if name != expected:
                 # A newer candidate may have appeared since preparation.
                 continue

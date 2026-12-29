@@ -33,9 +33,16 @@ test("commits workspace edits, saves from the modified diff and discards a file 
   await git.getByRole("button", { name: "Commit", exact: true }).click();
   expect((await (await commit).json()).committed).toBe(true);
   await expect(git.getByRole("textbox", { name: "Commit message" })).toHaveCount(0);
+  const review = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === `${base}/diff/file` && url.searchParams.get("path") === "new.txt";
+  });
   await git.getByRole("button", { name: "Review new.txt" }).click();
   const controls = page.locator('header[aria-label="Diff controls"]');
   await expect(controls.getByRole("combobox", { name: "Changed file" })).toHaveAttribute("data-value", "new.txt");
+  const reviewed = await review;
+  expect(reviewed.status()).toBe(200);
+  expect((await reviewed.json()).diff.modified_content).toBe("first");
   const editor = page.locator(".monaco-diff-editor .modified .view-lines:not(.line-delete)").first();
   await expect(editor).toContainText("first");
   if (!hasTouch) {

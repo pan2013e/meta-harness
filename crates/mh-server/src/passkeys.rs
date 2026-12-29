@@ -17,7 +17,7 @@ use crate::{
     AppState,
     auth::{
         LoginSource, SessionAccess, authority_from, generate_random_hex_token, issue_session,
-        local_authority, tokens_equal,
+        local_authority,
     },
     routes::{ApiResult, err_resp},
 };
@@ -486,7 +486,7 @@ fn verify_proof(
     match proof {
         RemovalProof::Pairing { token } => {
             let (origin, _) = relying_party(state, headers, uri)?;
-            if !tokens_equal(&token, &state.auth.token) {
+            if !state.auth.accepts_pairing_token(&token) {
                 return Err(invalid());
             }
             Ok(origin)

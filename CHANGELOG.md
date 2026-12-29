@@ -4,6 +4,14 @@
 
 ### Maintenance
 
+- Record the reviewed HTTPS origin as the only sign-in address for passkey-only mode in the Hub design.
+
+- Use one pairing-token check for API access, browser sign-in and proof of identity. Keep native launch codes limited to sign-in.
+
+- Group pairing and native launch codes in the authentication module and cover the three uses of a pairing token on a temporary Hub.
+
+- Keep browser pairing, passkey and remembered-device integration tests together for the Hub sign-in changes.
+
 - Reuse the Windows fixture dependency cache in the subsequent Rust checks. Keep the same compiler, test suite and warnings policy.
 
 - Keep Git publication preparation and journal creation together in the worktree broker.

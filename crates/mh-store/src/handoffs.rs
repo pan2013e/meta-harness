@@ -62,6 +62,7 @@ pub struct Handoff {
     pub source_message_id: Option<String>,
     pub caller_turn_id: String,
     pub helper_turn_id: String,
+    pub result_turn_id: String,
     pub waits: bool,
     pub status: TurnStatus,
     pub result: Option<String>,
@@ -72,6 +73,7 @@ impl Store {
         &self,
         session: &str,
         message: &str,
+        target: Option<&str>,
         reason: &str,
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
@@ -79,8 +81,11 @@ impl Store {
         tx.execute(
             "UPDATE pending_handoffs SET failure=?3
              WHERE message_id=?2 AND failure IS NULL
+               AND (?4 IS NULL OR id=(
+                   SELECT id FROM pending_handoffs WHERE message_id=?2 AND target=?4
+                     AND failure IS NULL ORDER BY id LIMIT 1))
                AND EXISTS (SELECT 1 FROM messages WHERE id=?2 AND session_id=?1)",
-            [session, message, reason],
+            rusqlite::params![session, message, reason, target],
         )?;
         crate::reports::settle(&tx, Some(session))?;
         tx.commit()?;
@@ -140,7 +145,15 @@ impl Store {
     ) -> Result<Vec<Handoff>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
-            "SELECT h.caller_turn_id, h.helper_turn_id, h.waits, t.status, h.result, h.source_message_id
+            "SELECT h.caller_turn_id, h.helper_turn_id, h.waits, t.status, h.result, h.source_message_id,
+                COALESCE((
+                    SELECT rt.turn_id FROM request_turns rt
+                    JOIN request_reports r ON r.report_turn_id=rt.turn_id
+                    JOIN turn_trajectories a ON a.turn_id=rt.turn_id
+                    WHERE rt.session_id=h.session_id AND rt.request_id=h.request_id
+                      AND rt.report_for=h.helper_turn_id AND a.status<>'running' AND r.state<>'stopped'
+                    ORDER BY rt.rowid DESC LIMIT 1
+                ),h.helper_turn_id)
              FROM handoffs h JOIN turn_trajectories t ON t.turn_id=h.helper_turn_id
              WHERE h.session_id=?1 AND h.request_id=?2 ORDER BY h.id",
         )?;
@@ -152,6 +165,7 @@ impl Store {
                 status: TurnStatus::parse(&row.get::<_, String>(3)?),
                 result: row.get(4)?,
                 source_message_id: row.get(5)?,
+                result_turn_id: row.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

@@ -242,7 +242,7 @@ impl SwitchEngine {
     }
 
     pub async fn cancel_dispatch(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
@@ -250,6 +250,7 @@ impl SwitchEngine {
             .take_dispatch_decision(session_id, dispatch_id, "cancelled")
             .await?;
         self.publish_dispatch_status(message, &pending, "cancelled");
+        self.schedule_reports();
         Ok(())
     }
 
@@ -315,15 +316,20 @@ impl SwitchEngine {
             if let Err(error) = &result {
                 let reason = error.to_string();
                 for card in cards {
-                    self.store
-                        .fail_pending_handoffs(session_id, &card.message_id, &reason)?;
+                    self.store.fail_pending_handoffs(
+                        session_id,
+                        &card.message_id,
+                        None,
+                        &reason,
+                    )?;
                 }
                 for dispatch in &dispatches {
                     if let DispatchOrigin::Peer(message) = &dispatch.origin {
                         self.store
-                            .fail_pending_handoffs(session_id, &message.id, &reason)?;
+                            .fail_pending_handoffs(session_id, &message.id, None, &reason)?;
                     }
                 }
+                self.schedule_reports();
             }
         }
         let task = result?;
@@ -370,7 +376,8 @@ impl SwitchEngine {
             let cid = chain_id.to_string();
             tokio::spawn(async move {
                 let _task = task;
-                for (spec, context) in sequential {
+                let mut remaining = sequential.into_iter();
+                while let Some((spec, context)) = remaining.next() {
                     if engine
                         .execute_member_turn_with_context(
                             &sid,
@@ -382,6 +389,19 @@ impl SwitchEngine {
                         .await
                         .is_err()
                     {
+                        for (spec, context) in remaining {
+                            if let TurnContext::DispatchCard(message) = context
+                                && let Err(error) = engine.store.fail_pending_handoffs(
+                                    &sid,
+                                    &message,
+                                    Some(&spec.target),
+                                    "An earlier sequential assignment failed.",
+                                )
+                            {
+                                warn!(%error, "Could not close an unstarted sequential assignment");
+                            }
+                        }
+                        engine.schedule_reports();
                         break;
                     }
                 }

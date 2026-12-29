@@ -2685,6 +2685,7 @@ impl SwitchEngine {
         mut task: DispatchTaskSpec,
         purpose: TurnPurpose,
         context: TurnContext,
+        started: &'a mut bool,
     ) -> BoxTurnFuture<'a> {
         Box::pin(async move {
             let rt = self.runtime(session_id).await?;
@@ -3129,6 +3130,7 @@ impl SwitchEngine {
                 effort: task.effort.clone().or_else(|| member.active_effort.clone()),
                 worktree_branch: work_branch.clone(),
             })?;
+            *started = true;
             let turn_id = traj.turn_id.clone();
 
             self.set_member_status(

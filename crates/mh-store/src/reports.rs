@@ -553,6 +553,10 @@ mod tests {
         finish(&store, "report", TurnStatus::Completed).unwrap();
         assert_eq!(store.ready_reports().unwrap(), ["lead"]);
         let links = store.request_handoffs("s", "req").unwrap();
+        let first = links.iter().find(|h| h.helper_turn_id == "first").unwrap();
+        assert_eq!(first.result_turn_id, "report");
+        let second = links.iter().find(|h| h.helper_turn_id == "second").unwrap();
+        assert_eq!(second.result_turn_id, "second");
         assert_eq!(
             links
                 .iter()

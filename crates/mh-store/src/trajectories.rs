@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(pending().len(), 4);
         let refused = post("pending");
         store
-            .fail_pending_handoffs(sid, &refused.id, "Target unavailable")
+            .fail_pending_handoffs(sid, &refused.id, None, "Target unavailable")
             .unwrap();
         assert!(
             pending()[4..]

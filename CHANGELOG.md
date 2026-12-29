@@ -10,6 +10,8 @@
 
 ### Maintenance
 
+- Record assignments that could not start and settle the caller after a declined dispatch. Link clipped helper results to the turn that wrote the final report.
+
 - Save pending recipients with their messages and claim each one when its helper starts. Preserve unconfirmed cards and mark interrupted work on restart.
 - Name the requesting agents in helper briefs and keep helper replies out of other agents' automatic updates. Keep direct calls and single-agent routing addressed to the user.
 - Preserve the calling turn on dispatch cards and link sequential and parallel assignments after confirmation, including after restart.

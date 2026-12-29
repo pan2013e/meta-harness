@@ -49,6 +49,7 @@ pub(super) const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you 
 const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with each turn as the current session context. Use chat_send_message to hand off work to a peer.";
 
 pub(super) struct PromptScope<'a> {
+    pub(super) audience: &'a mh_store::TurnAudience,
     pub(super) skills: &'a [SkillSummary],
     pub(super) include_skill_catalog: bool,
     pub(super) managed_executor: bool,
@@ -69,6 +70,25 @@ pub(super) type ComposedPrompt = (
     PromptOverhead,
     Vec<(String, i64)>,
 );
+
+fn reporting_instruction(audience: &mh_store::TurnAudience) -> String {
+    match audience {
+        mh_store::TurnAudience::User => String::new(),
+        mh_store::TurnAudience::Plan => {
+            "Return a short task result for the Sketchboard plan summary.\n".into()
+        }
+        mh_store::TurnAudience::Agents(callers) => {
+            let names = callers
+                .iter()
+                .map(|name| format!("@{name}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Return a short result for {names}. Describe what you did, what changed and what is still open. Do not write a separate summary for the user.\n"
+            )
+        }
+    }
+}
 
 fn turn_instructions(
     handle: &str,
@@ -103,6 +123,20 @@ fn turn_instructions(
 
 #[cfg(test)]
 #[test]
+fn helpers_get_a_brief_for_the_callers_only() {
+    use mh_store::TurnAudience;
+    let instruction =
+        reporting_instruction(&TurnAudience::Agents(vec!["lead".into(), "peer".into()]));
+    assert!(instruction.contains("@lead, @peer"));
+    assert!(instruction.contains("what changed"));
+    assert!(instruction.contains("still open"));
+    assert!(instruction.contains("Do not write a separate summary for the user"));
+    assert!(reporting_instruction(&TurnAudience::User).is_empty());
+    assert!(reporting_instruction(&TurnAudience::Plan).contains("plan"));
+}
+
+#[cfg(test)]
+#[test]
 fn turn_context_introduces_the_app_once_and_tracks_the_current_invocation() {
     let initial = turn_instructions("codex", true, &TurnPurpose::OrchestratorTriage, true);
     assert!(initial.contains("@codex, the session orchestrator"));
@@ -132,6 +166,7 @@ impl SwitchEngine {
             scope.first_message,
         );
         buf.push_str(&scope.access.prompt_instructions());
+        buf.push_str(&reporting_instruction(scope.audience));
         if scope.managed_executor {
             buf.push_str("Stay on the current checkout branch. To publish work for a PR without switching branches, push the intended commit with git push origin <commit>:refs/heads/<name>. Meta-Harness integrates managed work when the turn finishes.\n");
         }

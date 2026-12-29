@@ -118,6 +118,7 @@ enum TurnContext {
     UserMessage {
         message_id: String,
         directly_addressed: bool,
+        unaddressed: bool,
     },
     ScheduledFollowUp {
         cancellation: watch::Sender<u64>,
@@ -1708,6 +1709,7 @@ impl SwitchEngine {
         }
 
         let directly_addressed = !parsed.has_orchestrator && !parsed.is_unmentioned();
+        let unaddressed = parsed.is_unmentioned();
         let tasks: Vec<(DispatchTaskSpec, TurnPurpose)> =
             if parsed.has_orchestrator || parsed.is_unmentioned() {
                 let TurnModelSelection { model, effort } = selection(&recipients[0]);
@@ -1815,6 +1817,7 @@ impl SwitchEngine {
             let context = TurnContext::UserMessage {
                 message_id: user_msg.id.clone(),
                 directly_addressed,
+                unaddressed,
             };
             let queued = chain_task.clone();
             tokio::spawn(async move {
@@ -3085,6 +3088,12 @@ impl SwitchEngine {
             let traj = self.store.start_trajectory(StartTrajectoryParams {
                 request_id: chain_id.to_owned(),
                 source: match &context {
+                    TurnContext::UserMessage {
+                        unaddressed: true, ..
+                    } if matches!(purpose, TurnPurpose::OrchestratorTriage) => {
+                        mh_store::TurnSource::Unaddressed
+                    }
+                    TurnContext::PlanTask(..) => mh_store::TurnSource::PlanTask,
                     TurnContext::Consult { caller_turn_id, .. } => {
                         mh_store::TurnSource::Consult(caller_turn_id.clone())
                     }
@@ -3355,15 +3364,20 @@ impl SwitchEngine {
                                 effective_effort,
                             )?;
                         }
-                        self.store.list_member_prompt_messages(
+                        let (messages, cursor) = self.store.list_member_prompt_messages(
                             session_id,
                             (!fresh_context).then_some(member.last_seen_msg_seq),
                             50,
-                            (!fresh_context).then_some(&member.handle),
-                        )
+                            Some(&member.handle),
+                        )?;
+                        Ok((
+                            messages,
+                            cursor,
+                            self.store.turn_audience(session_id, &turn_id)?,
+                        ))
                     })
             };
-            let (mut unseen, max_seen_seq) = match snapshot {
+            let (mut unseen, max_seen_seq, audience) = match snapshot {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     *managed.active_turn_id.write().await = None;
@@ -3431,6 +3445,7 @@ impl SwitchEngine {
                     &brief,
                     &purpose,
                     PromptScope {
+                        audience: &audience,
                         skills: &session_skills,
                         time_zone: effective_time_zone.as_deref(),
                         first_message,
@@ -6149,6 +6164,7 @@ mod prompt_and_tool_scope_tests {
                     "Curate this turn",
                     &TurnPurpose::MemoryCuration,
                     PromptScope {
+                        audience: &mh_store::TurnAudience::User,
                         skills: &skills,
                         time_zone: None,
                         first_message: false,
@@ -6173,6 +6189,7 @@ mod prompt_and_tool_scope_tests {
                         "Review the guide",
                         &TurnPurpose::Normal,
                         PromptScope {
+                            audience: &mh_store::TurnAudience::User,
                             skills: &skills,
                             time_zone: None,
                             first_message: false,
@@ -6673,6 +6690,7 @@ mod prompt_and_tool_scope_tests {
                 "Hello",
                 &TurnPurpose::Normal,
                 PromptScope {
+                    audience: &mh_store::TurnAudience::User,
                     skills: &[],
                     include_skill_catalog: true,
                     managed_executor: false,
@@ -6700,6 +6718,7 @@ mod prompt_and_tool_scope_tests {
                 "Hello",
                 &TurnPurpose::Normal,
                 PromptScope {
+                    audience: &mh_store::TurnAudience::User,
                     skills: &[],
                     include_skill_catalog: true,
                     managed_executor: false,

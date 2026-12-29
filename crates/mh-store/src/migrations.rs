@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 59;
+pub const LATEST_SCHEMA_VERSION: i64 = 60;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1115,6 +1115,19 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 60 && latest_version >= 60 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE request_turns ADD COLUMN audience TEXT NOT NULL DEFAULT 'user'
+                 CHECK (audience IN ('user', 'agents', 'plan'));
+             ALTER TABLE request_turns ADD COLUMN unaddressed INTEGER NOT NULL DEFAULT 0
+                 CHECK (unaddressed IN (0, 1));
+             UPDATE request_turns SET audience='agents'
+                 WHERE turn_id IN (SELECT helper_turn_id FROM handoffs);
+             INSERT INTO schema_migrations(version) VALUES (60);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1139,6 +1152,11 @@ mod tests {
         check_request_upgrade(58);
     }
 
+    #[test]
+    fn audience_migration_keeps_a_v59_consult_linked_to_its_caller() {
+        check_request_upgrade(59);
+    }
+
     fn check_request_upgrade(version: i64) {
         let temp = tempfile::tempdir().unwrap();
         let original = temp.path().join("original.sqlite");
@@ -1159,7 +1177,7 @@ mod tests {
                      VALUES ('t','s','reader','codex','completed',2,'Saved reply');"
                 ).unwrap();
             }
-            if version == 58 {
+            if version >= 58 {
                 conn.execute_batch(
                     "INSERT INTO turn_trajectories (turn_id,session_id,member_handle,adapter_id,status,started_at)
                      VALUES ('caller','s','writer','claude','completed',1);
@@ -1205,10 +1223,18 @@ mod tests {
             assert_eq!((request.budget.max_hops, request.budget.hops_used), (6, 3));
             assert_eq!(store.get_trajectory("t").unwrap().summary, "Saved reply");
             let links = store.request_handoffs("s", "old").unwrap();
-            if version == 58 {
+            if version >= 58 {
                 assert_eq!(links.len(), 1);
                 assert_eq!(links[0].result.as_deref(), Some("Saved reply"));
                 assert!(links[0].waits && links[0].source_message_id.is_none());
+                assert_eq!(
+                    store.turn_audience("s", "t").unwrap(),
+                    crate::TurnAudience::Agents(vec!["writer".into()])
+                );
+                assert_eq!(
+                    store.turn_audience("s", "caller").unwrap(),
+                    crate::TurnAudience::User
+                );
             } else {
                 assert!(links.is_empty());
             }

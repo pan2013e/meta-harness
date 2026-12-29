@@ -8,6 +8,7 @@
 
 ### Maintenance
 
+- Name the requesting agents in helper briefs and keep helper replies out of other agents' automatic updates. Keep direct calls and single-agent routing addressed to the user.
 - Preserve the calling turn on dispatch cards and link sequential and parallel assignments after confirmation, including after restart.
 - Keep a separate handoff record for each message when a busy peer handles several messages together.
 - Record the caller, helper and outcome of each consultation in its request, including interrupted turns. Keep full answers separate from the compact trajectory summary.

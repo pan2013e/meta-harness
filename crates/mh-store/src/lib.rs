@@ -18,7 +18,7 @@ mod passkeys;
 pub mod projects;
 mod prompt_state;
 mod requests;
-pub use handoffs::{Handoff, TurnSource};
+pub use handoffs::{Handoff, TurnAudience, TurnSource};
 pub use prompt_state::MemberPromptState;
 pub use requests::{Request, RequestBudget};
 mod scheduled_jobs;

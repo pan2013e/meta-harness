@@ -26,6 +26,30 @@ test("opens a workspace file from chat in a sandboxed preview tab", async ({ pag
   await expect(previewLink).toBeVisible();
 });
 
+test("keeps Preview disabled until the editable file toolbar is ready", async ({ page, workspace, hasTouch }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const editing = page.waitForRequest(request => request.url().endsWith("/files/preview.html?edit=true"));
+  await page.route("**/files/preview.html?edit=true", async route => {
+    await gate;
+    await route.continue();
+  });
+  await openWorkspace(page, workspace, hasTouch);
+  if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  await page.getByRole("button", { name: /^Files$/i }).click();
+  await page.getByRole("button", { name: /^preview.html/ }).click();
+  await editing;
+  const preview = page.getByRole("button", { name: "Preview", exact: true });
+  try {
+    await expect(preview).toBeVisible();
+    expect(await preview.isDisabled()).toBe(true);
+  } finally {
+    release();
+  }
+  await expect(preview).toBeEnabled();
+  await expectProjectPreview(page);
+});
+
 test("pins a Project memory fact and finds it after reopening", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   await openMemorySettings(page, hasTouch);

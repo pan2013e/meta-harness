@@ -63,3 +63,9 @@ The workflow shards cases across systems. Its existing mobile editor and Windows
 The [Ubuntu trace](https://github.com/pan2013e/meta-harness/actions/runs/52368784357/job/161979446816) shows the strategy label intercepting the pointer. In the [macOS trace](https://github.com/pan2013e/meta-harness/actions/runs/52459039949/job/162283188051), a peer reply appears below the question and the highlighted option remains unselected. Neither trace establishes an intersection observer dismissal.
 
 The regression tests in `parallel-work.spec.ts` fill the transcript, hold a peer behind a file gate, press the trigger or the option, release the peer and wait for completion before releasing the pointer. On Windows before the fix both tests failed on desktop Chromium and WebKit. Without enough content to scroll, both clicks succeeded. On WebKit a focus-only fix still lost the trigger when mousedown returned focus to the pane. The trigger moved from y=445.6 to y=300.1 between press and release.
+
+## Initial split runs
+
+The [first full matrix](https://github.com/pan2013e/meta-harness/actions/runs/52474530296) and [next full matrix](https://github.com/pan2013e/meta-harness/actions/runs/52477180243) used Playwright 1.66.1. On shard zero the browser restore and installation steps went from 44 to 27 seconds on Ubuntu and from 26 to 13 seconds on Windows. Linux still installs system packages. Fixture builds took 107 then 39 seconds on Ubuntu and 217 then 73 seconds on Windows. Each OS built the fixture once and shared it across six shards.
+
+Neither run qualifies for the streak. The first exposed overlapping refreshes after reverting a rename on Windows. Two responses showed zero changed files, but a third request superseded both and the view still showed the old name. The next run exposed a moving approval button in a scheduled job card. Keep the duration data separate from the reliability count.

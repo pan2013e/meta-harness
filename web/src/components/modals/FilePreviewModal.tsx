@@ -230,8 +230,10 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
   }, [path, refresh, renderHtml, sessionId, url, canEdit, editorReady]);
 
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
+  // The save and copy actions change the toggle's position when the editor opens.
+  const loadingSource = sourceView && canEdit && !editorReady && preview.type === "loading";
   const viewToggle = (markdown || html) && (
-    <Button variant="ghost" size="sm" disabled={html && dirty} tooltip={html && dirty ? "Save before previewing the page" : undefined} onClick={() => {
+    <Button variant="ghost" size="sm" disabled={loadingSource || (html && dirty)} tooltip={html && dirty ? "Save before previewing the page" : undefined} onClick={() => {
       if (html) setPreview({ type: "loading" });
       setRendered(sourceView);
     }}>

@@ -26,6 +26,17 @@ export function distribute(cases, hosts, perHost) {
   return shards;
 }
 
+// Allocate the same cases to each host regardless of its worker count. Only
+// repartition that host's cases when its runner count differs from the plan.
+export function planHost(cases, hosts, index, parts) {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= hosts) throw new Error("Invalid browser host");
+  if (hosts === 1) return distribute(cases, 1, parts);
+  const assigned = distribute(cases, hosts, 2).slice(2 * index, 2 * index + 2);
+  if (parts === assigned.length) return assigned;
+  const names = new Set(assigned.flatMap(shard => shard.names));
+  return distribute(cases.filter(item => names.has(item.name)), 1, parts);
+}
+
 function asCase(config, test) {
   const file = relative(config.rootDir, test.location.file).split(sep).join("/");
   const [, project, , ...titles] = test.titlePath();
@@ -43,7 +54,8 @@ export default class BrowserShards {
     const cases = suite.allTests().map(test => asCase(config, test));
     const path = process.env.BROWSER_LIST;
     if (process.env.PLAN_BROWSER_TESTS === "1") {
-      const shards = distribute(cases, Number(process.env.BROWSER_HOSTS), Number(process.env.SHARDS_PER_HOST));
+      const shards = planHost(cases, Number(process.env.BROWSER_HOSTS), Number(process.env.OS_INDEX),
+        Number(process.env.SHARDS_PER_HOST));
       const shard = shards[Number(process.env.BROWSER_SHARD)];
       console.log("Planned browser cases and estimated worker seconds", shards.map(s => [s.names.length, Math.round(s.seconds)]));
       writeFileSync(path, shard.names.join("\n") + "\n", { flag: "wx" });

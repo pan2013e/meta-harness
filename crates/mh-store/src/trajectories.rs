@@ -701,6 +701,83 @@ mod tests {
     }
 
     #[test]
+    fn pending_handoffs_survive_confirmation_but_never_replay_interrupted_work() {
+        let (store, caller) = fixture();
+        let sid = &caller.session_id;
+        let post = |status: &str| {
+            store
+                .append_message(crate::NewMessageParams {
+                    id: None,
+                    session_id: sid.clone(),
+                    chain_id: "fixture".into(),
+                    sender_kind: mh_core::SenderKind::Orchestrator,
+                    sender_id: caller.member_handle.clone(),
+                    recipients: vec!["reader".into(), "writer".into()],
+                    kind: mh_core::MessageKind::DispatchCard,
+                    content: "Review".into(),
+                    turn_id: Some(caller.turn_id.clone()),
+                    parent_msg_id: None,
+                    metadata: json!({"status":status,"dispatch_id":status,"dispatches":[]}),
+                })
+                .unwrap()
+        };
+        let accepted = post("dispatched");
+        let waiting = post("awaiting_confirmation");
+        let pending = || store.pending_handoffs(sid, &caller.turn_id).unwrap();
+        assert_eq!(pending().len(), 4);
+        let refused = post("pending");
+        store
+            .fail_pending_handoffs(sid, &refused.id, "Target unavailable")
+            .unwrap();
+        assert!(
+            pending()[4..]
+                .iter()
+                .all(|task| task.failure.as_deref() == Some("Target unavailable"))
+        );
+        let start = |handle: &str| {
+            store.start_trajectory(StartTrajectoryParams {
+                turn_id: None,
+                session_id: sid.clone(),
+                request_id: "fixture".into(),
+                source: crate::TurnSource::Handoffs(vec![accepted.id.clone()]),
+                member_handle: handle.into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+        };
+        assert!(start("unrelated").is_err());
+        assert_eq!(pending().len(), 6);
+        start("reader").unwrap();
+        assert_eq!(pending().len(), 5);
+        assert!(start("reader").is_err());
+        assert_eq!(pending().len(), 5);
+        store.reconcile_startup_state().unwrap();
+        let rows = pending();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].target, "writer");
+        assert_eq!(
+            rows[0].failure.as_deref(),
+            Some("Interrupted by server restart.")
+        );
+        assert!(
+            rows[1..3]
+                .iter()
+                .all(|row| row.message_id == waiting.id && row.failure.is_none())
+        );
+        assert!(start("writer").is_err());
+        assert!(
+            rows[3..]
+                .iter()
+                .all(|task| task.failure.as_deref() == Some("Target unavailable"))
+        );
+        store.stop_requests(sid, &["fixture"]).unwrap();
+        assert!(pending().iter().all(|row| row.failure.is_some()));
+        assert_eq!(pending()[0].failure, rows[0].failure);
+    }
+
+    #[test]
     fn peer_batch_records_every_source_and_rolls_back_an_invalid_batch() {
         use crate::{NewMessageParams, TurnSource};
         use mh_core::{MessageKind, SenderKind};
@@ -727,6 +804,8 @@ mod tests {
         let first = post("reader");
         let second = post("reader");
         let unrelated = post("other");
+        let pending = || store.pending_handoffs(session, &caller.turn_id).unwrap();
+        assert_eq!(pending().len(), 3);
         let start = |messages| {
             store.start_trajectory(StartTrajectoryParams {
                 session_id: session.clone(),
@@ -741,6 +820,7 @@ mod tests {
             })
         };
         assert!(start(vec![first.clone(), unrelated]).is_err());
+        assert_eq!(pending().len(), 3);
         assert!(store.get_trajectory("batch").is_err());
         assert!(
             store
@@ -749,6 +829,8 @@ mod tests {
                 .is_empty()
         );
         start(vec![first.clone(), second.clone()]).unwrap();
+        assert_eq!(pending().len(), 1);
+        assert_eq!(pending()[0].target, "other");
         store
             .finish_trajectory(
                 "batch",

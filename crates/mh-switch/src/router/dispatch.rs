@@ -312,6 +312,19 @@ impl SwitchEngine {
             for card in cards {
                 self.update_dispatch_status(card, status)?;
             }
+            if let Err(error) = &result {
+                let reason = error.to_string();
+                for card in cards {
+                    self.store
+                        .fail_pending_handoffs(session_id, &card.message_id, &reason)?;
+                }
+                for dispatch in &dispatches {
+                    if let DispatchOrigin::Peer(message) = &dispatch.origin {
+                        self.store
+                            .fail_pending_handoffs(session_id, &message.id, &reason)?;
+                    }
+                }
+            }
         }
         let task = result?;
 

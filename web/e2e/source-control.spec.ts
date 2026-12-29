@@ -83,7 +83,9 @@ test("discarding a renamed file brings the original back", async ({ page, reques
   await git.getByRole("button", { name: "Discard renamed.txt" }).click();
   const dialog = page.getByRole("dialog", { name: "Discard file changes?" });
   await expect(dialog).toContainText(`Restore ${tracked}`);
+  const restored = page.waitForResponse(response => response.url().endsWith(`${base}/diff/revert`));
   await dialog.getByRole("button", { name: "Discard file" }).click();
+  expect((await (await restored).json()).reverted).toBe(true);
   await expect(git).toContainText("No file changes.");
   expect(await (await request.get(`${base}/files/${tracked}`)).text()).toBe(original);
   expect((await request.get(`${base}/files/renamed.txt`)).ok()).toBe(false);

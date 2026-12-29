@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Refresh Source Control once after reverting a rename while still updating both affected file tabs.
+
 - Keep file and diff toolbar actions in place when reopening a hidden tab. Test mobile editing with the sidebar drawer, use the browser's editor shortcuts, and restore Windows Firefox accessibility scans with Playwright 1.66.1.
 
 ### Changed

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Build the offline fixture once per system, then run browser shards alongside Rust checks. Balance shards by measured durations and verify each selection against Playwright's test list.
+
 ### Fixed
 
 - Keep a question in place while you choose an answer, even if another agent replies between pressing and releasing the button.

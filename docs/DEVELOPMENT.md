@@ -58,6 +58,14 @@ npm --prefix web run test:e2e
 
 On Linux, add `--with-deps` to the browser installation command to install system libraries. CI runs desktop Chromium, Firefox, and WebKit, plus Chromium with an Android profile and WebKit with an iPhone profile, on Ubuntu, macOS, and Windows. The browser fixture uses temporary data and offline agents. Physical-device checks belong in the [manual release checklist](RELEASE-CHECKLIST.md).
 
+### Browser CI
+
+The CI workflow prepares the web assets and offline fixture on each OS. Rust checks and browser jobs then run independently. Rerun a failed browser job only after investigating its trace. A rerun is excluded from the first-pass streak. Playwright retries are disabled and a flaky result fails the job.
+
+Normal CI runs two shards per OS. Every `@platform` case runs once per OS and each remaining case runs once across the matrix. To measure a full suite on each OS, dispatch **CI** with **Run every browser case on every OS** enabled. This runs six shards per system. Each runner still uses two workers. All shards must succeed on the first attempt.
+
+`scripts/browser-shards.mjs` assigns longer cases first using mean seconds per case in each spec from the [baseline](BROWSER-BASELINE.md). New specs start at six seconds per case. The reporter checks the loaded tests against the generated list. Run `node --test scripts/browser-shards.test.mjs` to check the distribution rules.
+
 ## Documentation media
 
 With the web app, browser fixture, and Playwright browser installed, capture screenshots from the current workbench.

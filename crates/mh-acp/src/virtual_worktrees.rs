@@ -302,7 +302,7 @@ pub(crate) fn move_new_blocking(root: &Path, from: &str, to: &str) -> io::Result
         .map_err(workspace_io)
 }
 
-fn workspace_io(error: mh_vfs::VfsError) -> io::Error {
+pub(crate) fn workspace_io(error: mh_vfs::VfsError) -> io::Error {
     match error {
         mh_vfs::VfsError::Io(error) => error,
         mh_vfs::VfsError::InvalidPath(_) => io::Error::new(io::ErrorKind::InvalidInput, error),

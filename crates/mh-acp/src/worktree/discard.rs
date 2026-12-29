@@ -9,11 +9,11 @@
 //! The commit is built from Git objects, so an edit that lands meanwhile is neither
 //! committed nor lost. Git's index stays locked throughout and is replaced last.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+mod checkout;
 
+use std::{io, path::Path};
+
+use checkout::{Checkout, Kind};
 use mh_core::scoped_file;
 use mh_vfs::RelPath;
 
@@ -45,29 +45,28 @@ fn parents(relative: &str) -> impl DoubleEndedIterator<Item = &str> {
     relative.match_indices('/').map(|(end, _)| &relative[..end])
 }
 
-fn path_state(root: &Path, relative: &str) -> io::Result<PathState> {
-    let metadata = |path: &str| match scoped_file::symlink_metadata(&root.join(path)) {
+fn path_state(root: &Checkout, relative: &str) -> io::Result<PathState> {
+    let metadata = |path: &str| match root.kind(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         result => result.map(Some),
     };
     for parent in parents(relative) {
         match metadata(parent)? {
             None => return Ok(PathState::Absent),
-            Some(info) if info.is_dir() => {}
+            Some(Kind::Directory) => {}
             Some(_) => return Ok(PathState::Blocked(parent.to_owned())),
         }
     }
-    let path = root.join(relative);
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     match metadata(relative)? {
         None => Ok(PathState::Absent),
-        Some(info) if info.is_symlink() => {
-            let target = scoped_file::read_link(&path)?;
-            hash.update(target.as_os_str().as_encoded_bytes());
+        Some(Kind::Symlink) => {
+            let target = root.read_link(relative)?;
+            hash.update(&target);
             Ok(PathState::Symlink(hex::encode(hash.finish())))
         }
-        Some(info) if info.is_file() => {
-            let mut file = scoped_file::open_read(&path)?;
+        Some(Kind::File) => {
+            let mut file = root.open_read(relative)?;
             #[cfg(unix)]
             let executable = {
                 use std::os::unix::fs::PermissionsExt;
@@ -268,7 +267,7 @@ pub(super) async fn add_fingerprints(
     let root = verified.checkout().to_owned();
     let (base, head) = (base.to_owned(), head.to_owned());
     blocking(move || {
-        let root = dunce::canonicalize(root)?;
+        let root = Checkout::open(root)?;
         for file in &mut files {
             let original = file.old_path.as_deref().filter(|_| file.status == 'R');
             let states = original
@@ -340,7 +339,7 @@ pub async fn revert_workspace_file_to_base(
     let previous_head = verified.head().to_owned();
     let base = review::session_base(repo, base_branch, base_commit_sha).await?;
     let root = verified.checkout().to_owned();
-    let checkout = blocking(move || dunce::canonicalize(root)).await?;
+    let checkout = blocking(move || Checkout::open(root)).await?;
     // Nobody can stage, commit or switch branches until this is dropped.
     let index = PromotionIndex::lock(verified.checkout(), Some(&verified)).await?;
 
@@ -487,7 +486,7 @@ fn changed_since_review(relative: &str) -> AcpError {
     ))
 }
 
-async fn state_of(root: &Path, relative: &str) -> Result<PathState, AcpError> {
+async fn state_of(root: &Checkout, relative: &str) -> Result<PathState, AcpError> {
     let (root, relative) = (root.to_owned(), relative.to_owned());
     blocking(move || path_state(&root, &relative)).await
 }
@@ -539,8 +538,8 @@ fn temporary_name(path: &str) -> String {
 
 /// The file changes made so far, so that a failure can undo exactly those.
 struct Files {
-    root: PathBuf,
-    created: Vec<PathBuf>,
+    root: Checkout,
+    created: Vec<String>,
     prepared: Vec<Held>,
     installed: Vec<Held>,
     aside: Option<Held>,
@@ -555,12 +554,10 @@ impl Files {
         file: &BaseFile,
     ) -> Result<(), AcpError> {
         let root = self.root.clone();
-        let folders: Vec<_> = parents(&file.path)
-            .map(|parent| root.join(parent))
-            .collect();
-        for folder in folders {
-            let target = folder.clone();
-            let created = blocking(move || match scoped_file::create_dir(&target) {
+        for folder in parents(&file.path) {
+            let dir = root.clone();
+            let target = folder.to_owned();
+            let created = blocking(move || match dir.create_dir(&target) {
                 Ok(()) => Ok(true),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
                 Err(error) => Err(error),
@@ -568,17 +565,17 @@ impl Files {
             .await?;
             if created {
                 // Nearest folder first, which is the order they can be removed in.
-                self.created.insert(0, folder);
+                self.created.insert(0, folder.to_owned());
             }
         }
 
         let temporary = temporary_name(&file.path);
-        self.prepared.push(Held {
+        let held = Held {
             path: file.path.clone(),
             temporary: temporary.clone(),
             state: PathState::Absent,
-        });
-        let target = root.join(&temporary);
+        };
+        let target = root.path.join(&temporary);
         let link = file.mode == "120000";
         #[cfg(unix)]
         if link {
@@ -590,7 +587,7 @@ impl Files {
                 &["cat-file", "blob", &file.object],
             );
             let (bytes, _) = review::git_prefix_bytes(command, 64 * 1024).await?;
-            let destination = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+            let destination = std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes));
             blocking(move || {
                 if destination.is_absolute() {
                     scoped_file::symlink_to_absolute_path(&destination, &target)
@@ -599,24 +596,9 @@ impl Files {
                 }
             })
             .await?;
+            self.prepared.push(held);
             return self.record_prepared(temporary).await;
         }
-        let executable = file.mode == "100755";
-        let output = blocking(move || {
-            let output = scoped_file::create_new_in_existing_directory(&target)?;
-            #[cfg(unix)]
-            if executable {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = output.metadata()?.permissions().mode();
-                // Add execute wherever the umask allows reading.
-                output
-                    .set_permissions(std::fs::Permissions::from_mode(mode | (mode & 0o444) >> 2))?;
-            }
-            #[cfg(not(unix))]
-            let _ = executable;
-            Ok(output)
-        })
-        .await?;
         // Without core.symlinks, Git checks a link out as a file holding its target.
         let source = format!("{base}:{}", file.path);
         let arguments = if link {
@@ -624,17 +606,46 @@ impl Files {
         } else {
             ["cat-file", "--filters", source.as_str()]
         };
-        write_git_output(
-            checkout_git(verified.checkout(), Some(verified), &[], &arguments),
-            output,
-        )
-        .await
-        .map_err(|error| {
-            AcpError::Git(format!(
-                "Could not read {} from the session base: {error}",
-                file.path
-            ))
-        })?;
+        let command = checkout_git(verified.checkout(), Some(verified), &[], &arguments);
+        let write = async |output| {
+            write_git_output(command, output).await.map_err(|error| {
+                AcpError::Git(format!(
+                    "Could not read {} from the session base: {error}",
+                    file.path
+                ))
+            })
+        };
+        if let Some(view) = root.view {
+            // Git needs a real output handle. Publish the anonymous file only after Git succeeds.
+            use std::io::Seek;
+            let mut staged = blocking(tempfile::tempfile).await?;
+            write(staged.try_clone()?).await?;
+            staged.rewind()?;
+            view.create_file_from(&checkout::relative(&temporary)?, staged)
+                .await
+                .map_err(virtual_worktrees::workspace_io)?;
+            self.prepared.push(held);
+        } else {
+            let output =
+                blocking(move || scoped_file::create_new_in_existing_directory(&target)).await?;
+            self.prepared.push(held);
+            #[cfg(unix)]
+            let output = if file.mode == "100755" {
+                blocking(move || {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = output.metadata()?.permissions().mode();
+                    // Add execute wherever the umask allows reading.
+                    output.set_permissions(std::fs::Permissions::from_mode(
+                        mode | (mode & 0o444) >> 2,
+                    ))?;
+                    Ok(output)
+                })
+                .await?
+            } else {
+                output
+            };
+            write(output).await?;
+        }
         self.record_prepared(temporary).await
     }
 
@@ -661,7 +672,7 @@ impl Files {
         let temporary = held.temporary.clone();
         let name = path.to_owned();
         blocking(move || {
-            virtual_worktrees::move_new_blocking(&root, &name, &temporary).map_err(|error| {
+            virtual_worktrees::move_new_blocking(&root.path, &name, &temporary).map_err(|error| {
                 io::Error::new(error.kind(), format!("Could not delete {name}: {error}"))
             })
         })
@@ -683,7 +694,7 @@ impl Files {
             let temporary = held.temporary.clone();
             let path = held.path.clone();
             blocking(move || {
-                virtual_worktrees::move_new_blocking(&root, &temporary, &path).map_err(|error| {
+                virtual_worktrees::move_new_blocking(&root.path, &temporary, &path).map_err(|error| {
                     let detail = if error.kind() == io::ErrorKind::AlreadyExists {
                         format!("{path} exists again in this workspace. Move it before discarding this change.")
                     } else {
@@ -711,13 +722,13 @@ impl Files {
             } = self;
             let mut problems = Vec::new();
             for held in prepared {
-                let _ = scoped_file::remove_file(&root.join(held.temporary));
+                let _ = root.remove(&held.temporary, false);
             }
             for Held { path, state, .. } in installed {
                 // Take the file off its name before checking it, so an edit cannot
                 // land between the check and the deletion.
                 let temporary = temporary_name(&path);
-                match virtual_worktrees::move_new_blocking(&root, &path, &temporary) {
+                match virtual_worktrees::move_new_blocking(&root.path, &path, &temporary) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     Err(error) => {
@@ -727,16 +738,16 @@ impl Files {
                 }
                 let current = path_state(&root, &temporary);
                 let undone = if matches!(&current, Ok(current) if *current == state) {
-                    scoped_file::remove_file(&root.join(&temporary))
+                    root.remove(&temporary, false)
                 } else {
-                    virtual_worktrees::move_new_blocking(&root, &temporary, &path)
+                    virtual_worktrees::move_new_blocking(&root.path, &temporary, &path)
                 };
                 if let Err(error) = undone {
                     problems.push(format!("A version of {path} is kept as {temporary}: {error}."));
                 }
             }
             if let Some(Held { path, temporary, .. }) = aside {
-                match virtual_worktrees::move_new_blocking(&root, &temporary, &path) {
+                match virtual_worktrees::move_new_blocking(&root.path, &temporary, &path) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                         problems.push(format!(
@@ -749,7 +760,7 @@ impl Files {
                 }
             }
             for folder in created {
-                let _ = scoped_file::remove_empty_dir(&folder);
+                let _ = root.remove(&folder, true);
             }
             if problems.is_empty() {
                 Ok(())
@@ -770,10 +781,9 @@ impl Files {
         let root = self.root;
         let recovery = temporary.clone();
         let result = blocking(move || {
-            let kept = root.join(&temporary);
             // A writer may still hold the old inode even after the rename.
             if path_state(&root, &temporary)? != state {
-                return match virtual_worktrees::move_new_blocking(&root, &temporary, &path) {
+                return match virtual_worktrees::move_new_blocking(&root.path, &temporary, &path) {
                     Ok(()) => Ok(Some(DiscardWarning {
                         message: format!("An editor saved {path} during discard. Its edit is back at {path}."),
                         path,
@@ -785,9 +795,9 @@ impl Files {
                     Err(error) => Err(error),
                 };
             }
-            scoped_file::remove_file(&kept)?;
+            root.remove(&temporary, false)?;
             for folder in parents(&path).rev().filter(|_| removed) {
-                if scoped_file::remove_empty_dir(&root.join(folder)).is_err() {
+                if root.remove(folder, true).is_err() {
                     break;
                 }
             }

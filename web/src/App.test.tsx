@@ -3338,6 +3338,28 @@ describe("UI primitives", () => {
     expect(push).toHaveBeenCalledExactlyOnceWith("project", { expected_branch: "main", expected_head_sha: "abc123fe" });
   });
 
+  it("shares an in-flight review for the same commit and keeps a newer refresh authoritative", async () => {
+    const store = useAppStore.getState();
+    useAppStore.setState({ activeSession: { ...testSession, isolation_mode: "worktree_per_member" }, diffModalOpen: true });
+    let rejectFirst!: (reason: Error) => void;
+    const full = vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null })
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+    const event = { type: "git.branch_updated" as const, session_id: testSession.id, integration_branch: "integration",
+      commit: "first", ahead_commits: 1, diff_stat: { files_changed: 1, insertions: 1, deletions: 0 } };
+    store.handleWsEvent(event);
+    const acknowledgement = store.refreshSessionDiff(false, event.commit);
+    expect(full).toHaveBeenCalledTimes(1);
+    await store.refreshSessionDiff(false, "next");
+    expect(full).toHaveBeenCalledTimes(2);
+    rejectFirst(new Error("Superseded review"));
+    await acknowledgement;
+    expect(useAppStore.getState().sessionDiffStatus).toBe("ready");
+    await store.refreshSessionDiff(false, "next");
+    expect(full).toHaveBeenCalledTimes(3);
+    await Promise.all([store.refreshSessionDiff(), store.refreshSessionDiff()]);
+    expect(full).toHaveBeenCalledTimes(5);
+  });
+
   it("uses branch event totals in the header and refreshes a full diff only for open reviews", async () => {
     const store = useAppStore.getState();
     useAppStore.setState({ activeSession: { ...testSession, isolation_mode: "worktree_per_member" } });

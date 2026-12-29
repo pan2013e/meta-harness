@@ -1,6 +1,95 @@
 use super::*;
 
 #[tokio::test]
+async fn check_publication_waits_with_file_operations_without_hiding_active_turns() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("check-publication");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("notes.txt"), "Original").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Check publication", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let opened = successful_ssh_json(
+        http.post(format!("{base}/api/projects/{}/sessions", project.id))
+            .json(&json!({"title":"Check publication","orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let id = opened["session"]["id"].as_str().unwrap();
+    let url = format!("{base}/api/sessions/{id}");
+    http.patch(&url)
+        .json(&json!({"check_command_override":"exit 0"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let session = engine.store.get_session(id).unwrap();
+    let path = std::path::Path::new(session.integration_wt_path.as_ref().unwrap());
+    let head = mh_acp::get_head_sha(path).await.unwrap();
+    let runtime = engine.runtime(id).await.unwrap();
+    let merge = runtime.git_merge_lock.lock().await;
+    engine
+        .after_integration_commit(
+            &session,
+            "fixture",
+            path,
+            session.integration_branch.as_deref().unwrap(),
+            head.clone(),
+            None,
+            "user",
+        )
+        .await;
+    // The command has returned and the broker is waiting to publish its
+    // result. There is no agent in this otherwise idle chat.
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while runtime.integration_checkout.try_write().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let busy = runtime.lifecycle_lock.try_lock().is_err();
+    drop(merge);
+    assert!(
+        busy,
+        "file operations can enter while the check holds the checkout"
+    );
+    let revert = |body: Value| http.post(format!("{url}/diff/revert")).json(&body).send();
+    // With publication complete, require the actual precondition instead of
+    // failing because an internal reader looked like an agent.
+    assert_eq!(
+        revert(json!({"path":"notes.txt"})).await.unwrap().status(),
+        428
+    );
+    assert_eq!(
+        revert(json!({"path":"notes.txt","fingerprint":"stale"}))
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let active = runtime.integration_checkout.read().await;
+    let response = revert(json!({"path":"notes.txt"})).await.unwrap();
+    assert_eq!(response.status(), 409);
+    assert!(response.text().await.unwrap().contains("active turns"));
+    drop(active);
+    assert_eq!(mh_acp::get_head_sha(path).await.unwrap(), head);
+    assert_eq!(
+        std::fs::read_to_string(path.join("notes.txt")).unwrap(),
+        "Original"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
     let root = dunce::canonicalize(temp.path())

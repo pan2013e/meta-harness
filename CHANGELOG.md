@@ -17,12 +17,20 @@
 - Keep pending peer handoff selection and recovery beside the peer message handler.
 
 - Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.
+- Keep Git publication preparation and journal creation together in the worktree broker.
+- Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
+- Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.
+- Wait for the matching session check before scanning Git in the inbox browser test, and verify that its revision matches the checked commit.
+- Split the Windows browser inventory across three shards in normal CI and nine in full runs. Preserve the tests assigned to every platform.
+- Trial one browser worker per Windows CI runner to reduce contention. Keep two workers locally and on other platforms.
 - Keep folder listing and its workspace boundary checks together in one route module.
 
 ### Fixed
 
 - Keep the original request budget and Stop state across runtime cleanup and restarts. Save a plan dispatch or scheduled follow-up and its hop together.
 - Keep queued peer handoffs with different access limits in separate turns, even when they share a request and recipient.
+- Serialize publication of a background Git check result with workspace saves, commits and discards. Keep the active-turn and file fingerprint checks in place.
+- Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.
 - Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.
 - Share an in-flight Git review when a workspace edit reports the same commit in the branch event and the save response. Other revisions and manual refreshes still read the current checkout.
 - Use the checked revision in the inbox browser test without repeating three Git scans.

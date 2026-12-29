@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Keep folder listing and its workspace boundary checks together in one route module.
+
 ### Fixed
 
 - Share an in-flight Git review when a workspace edit reports the same commit in the branch event and the save response. Other revisions and manual refreshes still read the current checkout.

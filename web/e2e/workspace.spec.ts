@@ -22,8 +22,7 @@ async function expectAccessible(page: Page, selector?: string) {
   }))).toEqual([]);
 }
 
-test("meets accessibility checks across chat, Sketchboard and project memory", { tag: "@platform" }, async ({ page, workspace, hasTouch, browserName }) => {
-  test.skip(browserName === "firefox" && process.platform === "win32", "Firefox 159 crashed inside axe on Windows.");
+test("meets accessibility checks across chat, Sketchboard and project memory", { tag: "@platform" }, async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   await sendChatMessage(page, '[MOCK:REPLY text="Accessibility review complete"]', hasTouch);
   await expect(page.getByText("Accessibility review complete", { exact: true })).toBeVisible();
@@ -46,7 +45,7 @@ test("meets accessibility checks across chat, Sketchboard and project memory", {
   await expectAccessible(page, 'section[aria-label="Project memory"]');
 });
 
-test("saves and restores workspace settings with readable, labeled controls", async ({ page, request, workspace, hasTouch, browserName }) => {
+test("saves and restores workspace settings with readable, labeled controls", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
   await page.getByRole("button", { name: "Usage and settings" }).click();
@@ -78,10 +77,7 @@ test("saves and restores workspace settings with readable, labeled controls", as
   const save = session.getByRole("button", { name: "Save session settings" });
   await expect(mode).toHaveAccessibleName("Post-merge check");
   await expect(save).toHaveAccessibleName("Save session settings");
-  // Firefox 159 crashed inside axe on Windows. Playwright checks roles, names and layout in all engines.
-  if (browserName !== "firefox" || process.platform !== "win32") {
-    await expectAccessible(page, 'dialog[aria-label="Settings"]');
-  }
+  await expectAccessible(page, 'dialog[aria-label="Settings"]');
   await chooseOption(page, mode, "Run a custom check");
   await expect(save).toBeDisabled();
   await session.getByRole("textbox", { name: "Session check command" }).fill("echo draft");

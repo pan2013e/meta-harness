@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      full_browser_suite:
+        description: Run every browser case on every OS
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -14,177 +19,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
+  platform:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            browser_shard: 1
+            index: 0
           - os: windows-latest
-            browser_shard: 2
+            index: 1
           - os: macos-latest
-            browser_shard: 3
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_INCREMENTAL: "0"
-      SCCACHE_CACHE_SIZE: "512M"
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/docs/media/screenshots/
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: rustup update stable
-      - run: rustup component add rustfmt clippy
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.21.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: node scripts/version.mjs --check
-      - run: node --test desktop/main.test.cjs scripts/update-container.test.mjs scripts/check-container-layers.test.mjs scripts/test-harness-handshake.test.mjs
-      - name: Test the Microsoft Store submission script
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: scripts/test-store-submission.ps1
-      - run: npm ci
-        working-directory: web
-      - run: npm run typecheck
-        working-directory: web
-      - run: npm test
-        working-directory: web
-      - run: npm run build
-        working-directory: web
-      - name: Check the Docker deployment bundle
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          deployment=$(mktemp -d)
-          trap 'rm -rf -- "$deployment"' EXIT
-          docker buildx build --target deployment --output "type=local,dest=$deployment" .
-          bash scripts/test-deployment-compose.sh "$deployment"
-          bash scripts/test-container-refresh.sh
-      - name: Prepare Linux FUSE and loopback SSH tests
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          # Prevent package installation from starting the system SSH listener.
-          sudo systemctl mask --runtime ssh.socket ssh.service sshd.service
-          for unit in ssh.socket ssh.service sshd.service; do
-            if systemctl is-active --quiet "$unit"; then
-              sudo systemctl stop "$unit"
-            fi
-          done
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends btrfs-progs fuse3 openssh-server
-          if systemctl is-active --quiet ssh.socket ssh.service sshd.service; then
-            echo 'The system SSH listener unexpectedly started.' >&2
-            exit 1
-          fi
-          sudo install -d -m 0755 /run/sshd
-          test -x /usr/sbin/sshd
-          command -v ssh
-          command -v ssh-keygen
-          command -v fusermount3
-          if [[ ! -c /dev/fuse ]]; then
-            sudo modprobe fuse
-            sudo udevadm settle
-          fi
-          if [[ ! -c /dev/fuse ]] || ! : <>/dev/fuse; then
-            echo 'The CI user must be able to open /dev/fuse for reading and writing.' >&2
-            exit 1
-          fi
-          printf '%s\n' MH_REQUIRE_LINUX_FUSE=1 MH_REQUIRE_LOOPBACK_SSH=1 MH_REQUIRE_LANDLOCK=1 >> "$GITHUB_ENV"
-      - name: Prepare the dependency cache test tools
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          go version
-          npm --version
-          python3 --version
-          printf '%s\n' MH_REQUIRE_DEPENDENCY_CACHE_TOOLS=1 >> "$GITHUB_ENV"
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
-      - name: Verify Cargo dependency reuse across native reflink worktrees
-        if: runner.os == 'macOS' || runner.os == 'Linux'
-        shell: bash
-        env:
-          RUNNER_PLATFORM: ${{ runner.os }}
-        run: |
-          # This toolchain contains Cargo's trim-paths fingerprint fix.
-          rustup toolchain install nightly-2026-12-09 --profile minimal
-          export MH_TEST_REFLINK_CARGO="$(rustup which --toolchain nightly-2026-12-09 cargo)"
-          if [[ "$RUNNER_PLATFORM" == "Linux" ]]; then
-            fixture="$(mktemp -d)"
-            trap 'if mountpoint -q "$fixture/mount"; then sudo umount "$fixture/mount"; fi; rm -rf -- "$fixture"' EXIT
-            mkdir "$fixture/mount"
-            truncate -s 256M "$fixture/btrfs.img"
-            mkfs.btrfs -q "$fixture/btrfs.img"
-            sudo mount -o loop "$fixture/btrfs.img" "$fixture/mount"
-            sudo chown "$(id -u):$(id -g)" "$fixture/mount"
-            export TMPDIR="$fixture/mount"
-          fi
-          cargo test --locked -p mh-acp --lib cargo_seed_reuses_dependency_artifacts_across_private_homes
-      - name: Verify PTY access under Docker worker restrictions
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          report=$(cargo test --locked -p mh-acp --lib --no-run --message-format=json)
-          binary=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mh_acp" and .profile.test) | .executable' <<< "$report")
-          test -x "$binary"
-          docker run --rm --read-only --network none --cap-drop=ALL --security-opt=no-new-privileges \
-            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --user 1000:1000 --env MH_REQUIRE_LANDLOCK=1 \
-            --tmpfs /home/node:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000 \
-            --mount "type=bind,source=$binary,target=/pty-smoke,readonly" \
-            --entrypoint /pty-smoke node:24-trixie-slim confined_worker_can_open_its_pty --nocapture
-      # GitHub's hosted Windows runner is elevated. Run the Windows smoke on a standard-user desktop.
-      - name: Smoke test native macOS Electron
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          npm ci --prefix desktop
-          # Workspace integration tests already built the native backend.
-          test -x target/debug/meta-harness
-          node desktop/native-smoke.cjs
-      - name: Install Playwright browsers and Linux dependencies
-        if: runner.os == 'Linux'
-        run: npm exec -- playwright install --with-deps chromium firefox webkit
-        working-directory: web
-      - name: Install Playwright browsers
-        if: runner.os != 'Linux'
-        run: npm exec -- playwright install chromium firefox webkit
-        working-directory: web
-      - name: Exercise browser startup and loopback on Linux
-        if: runner.os == 'Linux'
-        run: node scripts/probe-browsers.mjs
-      - name: Run browser shard and platform checks
-        working-directory: web
-        env:
-          BROWSER_SHARD: ${{ matrix.browser_shard }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The Linux job has time for a second shard while macOS runs Electron
-          # and Windows links the workspace. Keep two browser workers per host.
-          npm run test:e2e -- --grep-invert @platform --shard="$BROWSER_SHARD/4"
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            npm run test:e2e -- --grep-invert @platform --shard=4/4
-          fi
-          npm run test:e2e -- --grep @platform
-      - name: Upload Playwright failure traces
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-failures-${{ matrix.os }}
-          path: web/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
+            index: 2
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      os: ${{ matrix.os }}
+      index: ${{ matrix.index }}
+      full: ${{ inputs.full_browser_suite || false }}

@@ -222,6 +222,7 @@ impl SwitchEngine {
             .await
             {
                 let _ = self.events_tx.send(WsEvent::GitBranchUpdated {
+                    commit: None,
                     session_id: id.into(),
                     integration_branch: integration.into(),
                     ahead_commits: diff.ahead_commits,

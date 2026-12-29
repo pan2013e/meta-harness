@@ -71,6 +71,7 @@ impl SwitchEngine {
                         .await
                         {
                             let _ = self.events_tx.send(WsEvent::GitBranchUpdated {
+                                commit: None,
                                 session_id: session.id.clone(),
                                 integration_branch: branch.to_owned(),
                                 ahead_commits: report.ahead_commits,

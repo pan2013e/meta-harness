@@ -1,7 +1,7 @@
 {
   "name": "meta-harness-web",
   "private": true,
-  "version": "3.0.3",
+  "version": "3.0.20",
   "type": "module",
   "allowScripts": {
     "esbuild@0.28.2": true,
@@ -42,7 +42,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.1",
     "@tailwindcss/vite": "^4.1.14",
     "@testing-library/react": "^16.3.0",
     "@types/node": "24.19.4",

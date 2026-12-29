@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Check the integrated commit as well as the checkout in the late background tool test. Git can write the file before the branch advances.
+- Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
+- Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.
+- Wait for the matching session check before scanning Git in the inbox browser test, and verify that its revision matches the checked commit.
+- Split the Windows browser inventory across three shards in normal CI and nine in full runs. Preserve the tests assigned to every platform.
+- Trial one browser worker per Windows CI runner to reduce contention. Keep two workers locally and on other platforms.
+- Keep folder listing and its workspace boundary checks together in one route module.
+
+### Fixed
+
+- Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.
+- Share an in-flight Git review when a workspace edit reports the same commit in the branch event and the save response. Other revisions and manual refreshes still read the current checkout.
+- Use the checked revision in the inbox browser test without repeating three Git scans.
+- Check the background turn and Git integration together before reading the checkout. The Stop button can disappear while Git is still working.
+- Launch the Linux worker environment check from the compiled test fixture. This avoids executing a newly written script while preserving the real supervisor and environment assertions.
+- Check the current diff marker after loading the icon font. Switching layouts can replace the original marker.
+- Load the diff editor alongside a text file's revision checks instead of waiting for all Git requests to finish first.
+
+- Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.
+
+- Enable Preview after the editable file toolbar finishes loading. Keep job approval, permission and dispatch cards steady while a user presses a button.
+
+- Refresh Source Control once after reverting a rename while still updating both affected file tabs.
+
+- Keep file and diff toolbar actions in place when reopening a hidden tab. Test mobile editing with the sidebar drawer, use the browser's editor shortcuts, and restore Windows Firefox accessibility scans with Playwright 1.66.1.
+
+### Changed
+
+- Limit the macOS browser matrix to two simultaneous shards while retaining all six shards in full runs.
+
+- Build the offline fixture once per system, then run browser shards alongside Rust checks. Balance shards by measured durations and verify each selection against Playwright's test list.
+
 ### Fixed
 
 - Keep a question in place while you choose an answer, even if another agent replies between pressing and releasing the button.

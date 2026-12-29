@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import type { InboxRecap } from "../src/api/client";
-import type { SessionDiffReport } from "../src/types/api";
+import type { GitCheckStatus, SessionDiffReport } from "../src/types/api";
 import { clickWorkspaceAction, showDiffActions, openWorkspace, test } from "./fixtures";
 
 test("binds a review to the checked revision and prioritizes failed checks in the recap", async ({
@@ -12,19 +12,34 @@ test("binds a review to the checked revision and prioritizes failed checks in th
     data: { check_command_override: 'node -e "process.exit(require(\'node:fs\').readFileSync(\'review.txt\',\'utf8\').includes(\'bad\') ? 9 : 0)"' },
   })).toBeOK();
   const send = async (text: string) => {
-    await expect(await request.post(`/api/sessions/${id}/messages`, {
+    const sent = await request.post(`/api/sessions/${id}/messages`, {
       data: { content: `@codex [MOCK:WRITE path="review.txt" content="${text}"] [MOCK:REPLY text="Agent reports success"]` },
-    })).toBeOK();
+    });
+    await expect(sent).toBeOK();
+    const chain: string = (await sent.json()).message.chain_id;
+    expect(chain).toBeTruthy();
+    return chain;
   };
   const diff = async () => (await (await request.get(`/api/sessions/${id}/diff`)).json()).diff as SessionDiffReport | null;
-  await send("good");
-  await expect.poll(async () => (await diff())?.review?.state, { timeout: 20_000 }).toBe("ready");
-  const old = (await diff())!.review!.revision!;
+  const waitForCheck = async (chain: string, state: "ready" | "failed") => {
+    // A full diff scans Git. Wait for this message's check before asking for
+    // the review, and require both sources to identify the same commit.
+    let checked: SessionDiffReport;
+    await expect.poll(async () => {
+      const snapshot = await request.get(`/api/sessions/${id}?view=chat`);
+      const check: GitCheckStatus | null = (await snapshot.json()).session.last_check_status;
+      if (!check || check.chain_id !== chain || check.status !== (state === "ready" ? "passed" : "failed")) return;
+      const report = await diff();
+      if (!report?.review?.revision || report.review.revision.head !== check.commit_sha) return;
+      checked = report;
+      return report.review.state;
+    }, { timeout: 20_000 }).toBe(state);
+    return checked!.review!;
+  };
+  const old = (await waitForCheck(await send("good"), "ready")).revision!;
   await expect(await request.put(`/api/inbox/${id}/review`, { data: old })).toBeOK();
   await expect.poll(async () => (await diff())?.review?.state).toBe("reviewed");
-  await send("bad");
-  await expect.poll(async () => (await diff())?.review?.state, { timeout: 20_000 }).toBe("failed");
-  const failed = (await diff())!.review!;
+  const failed = await waitForCheck(await send("bad"), "failed");
   expect(failed.changed_since_review).toBe(true);
   expect(failed.revision?.head).not.toBe(old.head);
   expect((await request.put(`/api/inbox/${id}/review`, { data: old })).status()).toBe(409);
@@ -40,10 +55,11 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await openWorkspace(page, workspace, hasTouch);
   await expect(page.getByRole("separator", { name: "New messages" })).toBeVisible();
 
-  const originalFileDiff = page.waitForResponse(response => {
+  const waitForReview = () => page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.pathname.endsWith("/diff/file") && url.searchParams.get("review_head") === failed.revision?.head;
   });
+  const originalFileDiff = waitForReview();
   await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   const pinned = await originalFileDiff;
   expect(pinned.ok()).toBe(true);
@@ -60,14 +76,16 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await page.route("**/diff/file?**", route => route.fulfill({ status: 409, json: { error: "The review changed. Refresh to see the current diff." } }), { times: 1 });
   await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   await expect(files.getByRole("alert")).toContainText("The review changed");
+  const refreshed = waitForReview();
   await files.getByRole("button", { name: "Refresh review" }).click();
+  const refreshedFile = await refreshed;
+  expect(refreshedFile.status()).toBe(200);
+  expect((await refreshedFile.json()).diff.modified_content).toBe("bad");
   await expect(files.locator(".modified .view-lines:not(.line-delete)").getByText("bad", { exact: true }).first()).toBeVisible();
   await showDiffActions(page);
   await page.getByRole("button", { name: "Close diff review" }).click();
 
-  await send("good again");
-  await expect.poll(async () => (await diff())?.review?.state, { timeout: 20_000 }).toBe("ready");
-  const updated = (await diff())!.review!;
+  const updated = await waitForCheck(await send("good again"), "ready");
   expect(updated.changed_since_review).toBe(true);
   expect(updated.revision?.head).not.toBe(old.head);
   const inboxReview = async () => (await (await request.get("/api/inbox?details=true")).json()).chats.find((chat: { session_id: string }) => chat.session_id === id)?.review?.state;

@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { openMemorySettings, clickWorkspaceAction, showDiffActions, openWorkspace, sendChatMessage, test } from "./fixtures";
+import { openMemorySettings, clickWorkspaceAction, showDiffActions, openWorkspace, selectEditorText, sendChatMessage, test } from "./fixtures";
 
 async function expectProjectPreview(page: Page) {
   await page.getByRole("button", { name: "Preview", exact: true }).click();
@@ -24,6 +24,30 @@ test("opens a workspace file from chat in a sandboxed preview tab", async ({ pag
   if (hasTouch) await tabs.getByRole("button", { name: "Open tabs" }).click();
   await tabs.getByRole("button", { name: workspace.title, exact: true }).click();
   await expect(previewLink).toBeVisible();
+});
+
+test("keeps Preview disabled until the editable file toolbar is ready", async ({ page, workspace, hasTouch }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const editing = page.waitForRequest(request => request.url().endsWith("/files/preview.html?edit=true"));
+  await page.route("**/files/preview.html?edit=true", async route => {
+    await gate;
+    await route.continue();
+  });
+  await openWorkspace(page, workspace, hasTouch);
+  if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  await page.getByRole("button", { name: /^Files$/i }).click();
+  await page.getByRole("button", { name: /^preview.html/ }).click();
+  await editing;
+  const preview = page.getByRole("button", { name: "Preview", exact: true });
+  try {
+    await expect(preview).toBeVisible();
+    expect(await preview.isDisabled()).toBe(true);
+  } finally {
+    release();
+  }
+  await expect(preview).toBeEnabled();
+  await expectProjectPreview(page);
 });
 
 test("pins a Project memory fact and finds it after reopening", async ({ page, workspace, hasTouch }) => {
@@ -178,13 +202,16 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
   const oldMode = hasTouch ? "Side by side" : "Inline";
   const nextMode = hasTouch ? "Inline" : "Side by side";
   await page.getByRole("button", { name: oldMode, exact: true }).click();
+  await expect(page.getByRole("button", { name: nextMode, exact: true })).toBeVisible();
   const marker = page.getByRole("region", { name: "File changes" }).locator(".insert-sign.codicon").first();
   await expect(marker).toBeVisible();
-  expect(await marker.evaluate(async (element) => {
-    const style = getComputedStyle(element, "::before");
+  // Monaco replaces the gutter when changing layout. A computed style kept
+  // across the font load can belong to a marker that has left the document.
+  expect(await page.evaluate(async () => {
     const fonts = await document.fonts.load("16px codicon");
-    return style.fontFamily.includes("codicon") && fonts.some((font) => font.status === "loaded");
+    return fonts.some((font) => font.status === "loaded");
   })).toBe(true);
+  await expect(marker).toHaveCSS("font-family", /codicon/, { pseudo: "before" });
   await showDiffActions(page);
   if (hasTouch) {
     const menu = page.locator(".editor-actions:popover-open");
@@ -233,7 +260,7 @@ test("opens workspace files from the tree and checkpoints an edit from Quick ope
     await quickOpen.getByRole("button", { name: "preview.html", exact: true }).click();
     await page.getByRole("button", { name: "View source" }).click();
     await page.locator(".monaco-editor .view-lines").click();
-    await page.keyboard.press("ControlOrMeta+a");
+    await selectEditorText(page);
     const replacement = "<!DOCTYPE html><h1>Edited from the keyboard</h1>";
     await page.keyboard.insertText(replacement);
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();

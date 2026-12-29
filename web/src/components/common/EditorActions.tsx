@@ -10,7 +10,11 @@ export function EditorActions({ label, width, children }: { label: string; width
   useLayoutEffect(() => {
     const toolbar = panel.current?.parentElement;
     if (!toolbar || !toolbar.showPopover || typeof ResizeObserver === "undefined") return;
-    const measure = () => setCompact(toolbar.clientWidth < width);
+    const measure = () => {
+      // Hidden tabs have no layout. Preserve their actions until the next visible measurement.
+      const available = toolbar.clientWidth;
+      if (available > 0) setCompact(available < width);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(toolbar);
     measure();

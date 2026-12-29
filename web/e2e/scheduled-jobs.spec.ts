@@ -53,6 +53,31 @@ test("a separate-chat one-off still needs owner approval", async ({ page, worksp
   await expect(page.getByText("Enabled by you")).toBeVisible();
 });
 
+test("a peer reply cannot move a job approval between press and release", async ({ page, workspace, hasTouch, request }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const send = async (content: string) => {
+    const response = await request.post(`/api/sessions/${workspace.sessionId}/messages`, {
+      data: { content, client_time_zone: "America/Los_Angeles" },
+    });
+    await expect(response).toBeOK();
+  };
+  const args = JSON.stringify({ settings: {
+    title: "Review notes", instruction: "Review the changes",
+    schedule: "in 20 minutes", target: { kind: "adapter", adapter_id: "codex" },
+  } });
+  await send(`@codex [MOCK:MCP tool="job_create" args=${args}]`);
+  const enable = page.getByRole("button", { name: "Enable job" });
+  await expect(enable).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop @codex", exact: true })).toHaveCount(0);
+  await enable.hover();
+  await page.mouse.down();
+  await send(`@claude ${"Another update.\n".repeat(6)}[MOCK:REPLY text="Peer replied"]`);
+  await expect(page.getByText("Peer replied", { exact: true })).toBeVisible();
+  await expect(page.getByText("Needs your OK", { exact: true })).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByText("Enabled by you")).toBeVisible();
+});
+
 test("an agent can schedule a one-off follow-up for itself in the same chat", async ({ page, workspace, hasTouch, request }) => {
   await openWorkspace(page, workspace, hasTouch);
   const args = JSON.stringify({ settings: {
@@ -103,12 +128,18 @@ test("rejects a past one-off edit while allowing a title change", async ({ page,
 
   await expect(await update({ instruction: "Check the release artifacts" })).toBeOK();
   await expect(page.getByText(/Choose a future date and time for a one-off job/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop @codex", exact: true })).toHaveCount(0);
   await expect(page.getByRole("article", { name: /wants to change a scheduled job/ })).toHaveCount(0);
   await expect(await update({ title: "Renamed release check" })).toBeOK();
-  await expect.poll(async () => {
-    const jobs: ScheduledJob[] = await (await request.get(jobsPath)).json();
-    return jobs.find(({ id }) => id === job.id)?.settings;
-  }).toMatchObject({ title: "Renamed release check", instruction: "Review the release notes", enabled: false });
+  // Posting a chat message only queues the turn. Check the tool response and
+  // then require the persisted settings to match on the first read.
+  await expect(page.getByText(/^MCP job_update ok:.*Renamed release check/s)).toBeVisible();
+  const saved = await request.get(jobsPath);
+  await expect(saved).toBeOK();
+  const jobs: ScheduledJob[] = await saved.json();
+  expect(jobs.find(({ id }) => id === job.id)?.settings).toMatchObject({
+    title: "Renamed release check", instruction: "Review the release notes", enabled: false,
+  });
 });
 
 test("previews a recurring job and saves it from the easy editor", async ({ page, workspace, hasTouch }) => {

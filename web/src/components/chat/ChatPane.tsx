@@ -180,18 +180,18 @@ export function ChatPane() {
   const paneRef = useRef<HTMLElement | null>(null);
   const [awayFromTail, setAwayFromTail] = useState(false);
   const [focusedQuestion, setFocusedQuestion] = useState<string | null>(null);
-  const [pressedQuestion, setPressedQuestion] = useState<string | null>(null);
+  const [pressedCard, setPressedCard] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (!pressedQuestion) return;
-    // A drag may end outside the question. Leave click and focus handling to the browser.
-    const release = () => setPressedQuestion(null);
+    if (!pressedCard) return;
+    // A drag may end outside the card. Leave click and focus handling to the browser.
+    const release = () => setPressedCard(null);
     const controller = new AbortController();
     const options = { capture: true, signal: controller.signal };
     window.addEventListener("pointerup", release, options);
     window.addEventListener("pointercancel", release, options);
     window.addEventListener("blur", release, { signal: controller.signal });
     return () => controller.abort();
-  }, [pressedQuestion]);
+  }, [pressedCard]);
   const visit = useUnreadBoundary(activeSession?.id, paneRef, completedThrough, !awayFromTail && !sessionLoading && !messageJump);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [projPickerOpen, setProjPickerOpen] = useState(false);
@@ -270,8 +270,8 @@ export function ChatPane() {
     [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent, expandedProgress]);
 
   const boundary = unreadBoundary(rows, visit);
-  const question = pressedQuestion ?? focusedQuestion;
-  const questionIndex = question === null ? -1 : rows.findIndex(row => row.id === question);
+  const heldCard = pressedCard ?? focusedQuestion;
+  const anchorIndex = heldCard === null ? -1 : rows.findIndex(row => row.id === heldCard);
   const virtualizer = useVirtualizer({
     count: rows.length,
     getItemKey: (index) => rows[index].id,
@@ -279,19 +279,19 @@ export function ChatPane() {
     estimateSize: () => 118,
     paddingStart: hasOlderMessages ? 42 : 0,
     overscan: 8,
-    anchorTo: questionIndex < 0 ? "end" : "start",
-    followOnAppend: questionIndex < 0,
+    anchorTo: anchorIndex < 0 ? "end" : "start",
+    followOnAppend: anchorIndex < 0,
     scrollEndThreshold: 80,
   });
-  // Keep the answer in place even when an earlier turn grows or folds.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = questionIndex < 0
+  // Keep the active card in place even when an earlier turn grows or folds.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = anchorIndex < 0
     ? undefined
-    : item => item.index < questionIndex;
+    : item => item.index < anchorIndex;
   const transcriptHeight = virtualizer.getTotalSize();
   useLayoutEffect(() => {
-    // An append while answering changes the distance to the tail without a scroll event.
-    if (questionIndex >= 0) setAwayFromTail(!virtualizer.isAtEnd());
-  }, [questionIndex, transcriptHeight, virtualizer]);
+    // An append during interaction changes the distance to the tail without a scroll event.
+    if (anchorIndex >= 0) setAwayFromTail(!virtualizer.isAtEnd());
+  }, [anchorIndex, transcriptHeight, virtualizer]);
 
   useEffect(() => {
     if (!activeSession || messageJump?.sessionId !== activeSession.id) return;
@@ -395,19 +395,28 @@ export function ChatPane() {
     };
   }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
 
+  function holdTranscript() {
+    // An earlier resize may have tried to scroll past the old end. An explicit
+    // offset supersedes that pending adjustment when a new reply makes room.
+    const transcript = parentRef.current;
+    if (transcript) virtualizer.scrollToOffset(transcript.scrollTop, { align: "start" });
+  }
+
   function renderMessage(msg: ChatMessage) {
     if (!activeSession) return null;
     const outage = outages.groups.get(msg.id);
     const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
+    const actionable = msg.kind === "user_question" || msg.kind === "agent_action"
+      || msg.kind === "permission_card" || msg.kind === "dispatch_card";
     return <div key={msg.id} data-chat-message={msg.id}
-      onPointerDownCapture={msg.kind === "user_question" ? event => {
+      onPointerDownCapture={actionable ? event => {
         // WebKit doesn't focus a button until our Select opens on click.
         if (!event.isPrimary || event.button !== 0) return;
-        virtualizer.cancelScroll();
-        setPressedQuestion(msg.id);
+        holdTranscript();
+        setPressedCard(msg.id);
       } : undefined}
       onFocusCapture={msg.kind === "user_question" ? () => {
-        virtualizer.cancelScroll();
+        holdTranscript();
         setFocusedQuestion(msg.id);
       } : undefined}
       onBlurCapture={msg.kind === "user_question" ? () => setFocusedQuestion(null) : undefined}
@@ -689,7 +698,7 @@ export function ChatPane() {
 
           {awayFromTail && (
             <button type="button" onClick={() => virtualizer.scrollToEnd()}
-              className={`mx-auto mb-1 ${questionIndex < 0 ? "mt-1" : ""} rounded-md border border-line px-3 py-1 text-xs hover:bg-hover`}>
+              className={`mx-auto mb-1 ${anchorIndex < 0 ? "mt-1" : ""} rounded-md border border-line px-3 py-1 text-xs hover:bg-hover`}>
               Jump to bottom
             </button>
           )}

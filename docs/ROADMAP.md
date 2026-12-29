@@ -47,9 +47,9 @@ The [browser baseline](BROWSER-BASELINE.md) records the CI samples and a reprodu
 
 - [x] Record a baseline: time for each part, the slowest tests, and how often each test fails when the same commit runs many times
 - [ ] Find the cause of each unreliable test, and fix the app when the app is at fault
-- [ ] Run the browser tests in their own CI jobs, so they start early and can be run again alone
-- [ ] Reuse browser downloads and the built test server where that saves time, and divide the tests by measured duration
-- [ ] Report a test that passes only on a second try as unreliable, not as passed
+- [x] Run the browser tests in their own CI jobs, so they start early and can be run again alone
+- [x] Reuse browser downloads and the built test server where that saves time, and divide the tests by measured duration
+- [x] Report a test that passes only on a second try as unreliable, not as passed
 
 Tests are not skipped, weakened or given longer timeouts to make them pass. Every browser and system covered today stays covered.
 

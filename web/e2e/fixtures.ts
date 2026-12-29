@@ -136,6 +136,12 @@ export async function openMemorySettings(page: Page, touch: boolean | undefined)
   await settings.getByRole("region", { name: "Project memory" }).waitFor();
 }
 
+// Monaco chooses bindings from the emulated browser, which can differ from the runner.
+export async function selectEditorText(page: Page) {
+  const mac = await page.evaluate(() => navigator.userAgent.includes("Macintosh"));
+  await page.keyboard.press(mac ? "Meta+a" : "Control+a");
+}
+
 export async function showDiffActions(page: Page) {
   const more = page.getByRole("button", { name: "More diff actions" });
   if (await more.isVisible() && !await page.locator(".editor-actions:popover-open").count()) await more.click();

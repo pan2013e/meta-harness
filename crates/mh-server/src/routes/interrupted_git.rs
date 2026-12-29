@@ -257,6 +257,7 @@ pub async fn recover(
                     .await
                 {
                     let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                        commit: None,
                         session_id: id.clone(),
                         integration_branch: branch.into(),
                         ahead_commits: diff.ahead_commits,
@@ -307,6 +308,7 @@ async fn apply_recovered_commit(
             .await
             {
                 let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                    commit: None,
                     session_id: session.id.clone(),
                     integration_branch: branch.into(),
                     ahead_commits: diff.ahead_commits,

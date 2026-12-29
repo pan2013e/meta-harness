@@ -8,6 +8,7 @@
 
 ### Maintenance
 
+- Group request reservations, hop checks and Continue in the switch router.
 - Keep pending peer handoff selection and recovery beside the peer message handler.
 
 - Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.

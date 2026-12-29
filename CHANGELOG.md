@@ -4,6 +4,7 @@
 
 ### Maintenance
 
+- Keep Git publication preparation and journal creation together in the worktree broker.
 - Check the integrated commit as well as the checkout in the late background tool test. Git can write the file before the branch advances.
 - Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
 - Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.
@@ -14,6 +15,7 @@
 
 ### Fixed
 
+- Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.
 - Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.
 - Share an in-flight Git review when a workspace edit reports the same commit in the branch event and the save response. Other revisions and manual refreshes still read the current checkout.
 - Use the checked revision in the inbox browser test without repeating three Git scans.

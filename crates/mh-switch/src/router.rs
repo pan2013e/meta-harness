@@ -313,33 +313,6 @@ impl ChainState {
         ChainTask(Arc::clone(&self.in_flight_tasks))
     }
 
-    fn pending_peer_handoffs(
-        &self,
-        target: &str,
-        trigger_seq: i64,
-    ) -> Option<Vec<Arc<ChatMessage>>> {
-        if !self
-            .peer_handoffs
-            .get(target)?
-            .iter()
-            .any(|message| message.seq == trigger_seq)
-        {
-            return None;
-        }
-        let mut messages = self.peer_handoffs.get(target)?.clone();
-        messages.sort_unstable_by_key(|message| message.seq);
-        Some(messages)
-    }
-
-    fn record_peer_handoff_recovery(&mut self, target: &str, batch: &[Arc<ChatMessage>]) {
-        if let Some(messages) = self.peer_handoffs.get_mut(target) {
-            messages.retain(|message| !batch.iter().any(|saved| saved.seq == message.seq));
-            if messages.is_empty() {
-                self.peer_handoffs.remove(target);
-            }
-        }
-    }
-
     pub fn paused_handoff(&self) -> Option<(String, i64)> {
         self.paused_message()
             .map(|message| (message.id.clone(), message.seq))
@@ -2372,11 +2345,7 @@ impl SwitchEngine {
         commit()?;
         for dispatch in pending_specs {
             if let Some(message) = dispatch.peer_message {
-                chain
-                    .peer_handoffs
-                    .entry(dispatch.spec.target)
-                    .or_default()
-                    .push(message);
+                chain.queue_peer_handoff(dispatch.spec, message);
             }
         }
         chain.hops_used += 1;

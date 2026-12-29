@@ -1,5 +1,45 @@
 use super::*;
 
+impl ChainState {
+    pub(super) fn queue_peer_handoff(&mut self, spec: DispatchTaskSpec, message: Arc<ChatMessage>) {
+        self.peer_handoffs
+            .entry(spec.target)
+            .or_default()
+            .push(message);
+    }
+
+    pub(super) fn pending_peer_handoffs(
+        &self,
+        target: &str,
+        trigger_seq: i64,
+    ) -> Option<Vec<Arc<ChatMessage>>> {
+        if !self
+            .peer_handoffs
+            .get(target)?
+            .iter()
+            .any(|message| message.seq == trigger_seq)
+        {
+            return None;
+        }
+        let mut messages = self.peer_handoffs.get(target)?.clone();
+        messages.sort_unstable_by_key(|message| message.seq);
+        Some(messages)
+    }
+
+    pub(super) fn record_peer_handoff_recovery(
+        &mut self,
+        target: &str,
+        batch: &[Arc<ChatMessage>],
+    ) {
+        if let Some(messages) = self.peer_handoffs.get_mut(target) {
+            messages.retain(|message| !batch.iter().any(|saved| saved.seq == message.seq));
+            if messages.is_empty() {
+                self.peer_handoffs.remove(target);
+            }
+        }
+    }
+}
+
 impl SwitchEngine {
     pub(crate) async fn send_peer_message(
         self: &Arc<Self>,

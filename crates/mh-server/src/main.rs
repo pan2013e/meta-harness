@@ -246,6 +246,9 @@ struct BrowserLaunch {
 impl BrowserLaunch {
     fn url(&self) -> anyhow::Result<String> {
         let mut url = self.origin.clone();
+        if self.auth.passkey_only() {
+            return Ok(url.to_string());
+        }
         let code;
         let token = if self.one_time {
             code = self
@@ -535,6 +538,8 @@ async fn run(
         if open_browser && let Err(error) = open_url_in_browser(&launch.url()?) {
             warn!("could not open browser automatically: {error}");
         }
+    } else if launch.auth.passkey_only() {
+        println!("Passkey-only sign-in is enabled. Open the reviewed HTTPS address.");
     } else {
         let display_url = launch.url()?;
         let label = if launch.auth.deployment() == mh_server::auth::Deployment::Container {
@@ -723,6 +728,33 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn a_locked_hub_does_not_print_a_pairing_token_at_startup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = "https://workspace.example";
+        let store = mh_store::Store::open_in_memory().unwrap();
+        store
+            .register_passkey(origin, &[1], "fixture", None)
+            .unwrap();
+        store
+            .require_passkeys(origin, 0, &["01".to_owned()])
+            .unwrap();
+        let mut auth = super::AuthConfig::for_listener(
+            "127.0.0.1:4410".parse().unwrap(),
+            false,
+            Some(super::generate_random_hex_token()),
+        )
+        .unwrap();
+        auth.workspace_root = Some(tmp.path().to_path_buf());
+        auth.restore_remembered_devices(store, true).unwrap();
+        let launch = super::BrowserLaunch {
+            auth,
+            origin: reqwest::Url::parse(origin).unwrap(),
+            one_time: false,
+        };
+        assert_eq!(launch.url().unwrap(), "https://workspace.example/");
+    }
 
     #[test]
     fn serve_uses_options_on_either_side_of_the_subcommand() {

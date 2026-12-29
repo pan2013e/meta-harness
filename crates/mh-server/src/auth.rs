@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 mod devices;
+mod mode;
 mod pairing;
 mod throttle;
 pub(crate) use devices::{DeviceOptions, list_devices, revoke_device};
@@ -34,25 +35,26 @@ const SESSION_LIFETIME_SECS: u64 = 24 * 60 * 60;
 const REMEMBER_SECS: u64 = 30 * SESSION_LIFETIME_SECS;
 
 #[derive(Clone)]
-pub(crate) struct SessionAccess(Option<BrowserAccess>);
+pub(crate) struct SessionAccess(Option<BrowserAccess>, CancellationToken);
 
 #[derive(Clone)]
 struct BrowserAccess {
     id: String,
     expires: u64,
     verified_at: u64,
-    revoked: CancellationToken,
 }
 
 impl SessionAccess {
     pub(crate) fn scheduled_job() -> Self {
-        Self(None)
+        Self(None, CancellationToken::new())
     }
 
     pub(crate) fn is_expired(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|browser| browser.expires <= now() || browser.revoked.is_cancelled())
+        self.1.is_cancelled()
+            || self
+                .0
+                .as_ref()
+                .is_some_and(|browser| browser.expires <= now())
     }
 
     pub(crate) fn binding(&self) -> &str {
@@ -75,10 +77,10 @@ impl SessionAccess {
         if let Some(browser) = self.0 {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_secs(browser.expires.saturating_sub(now()))) => {},
-                () = browser.revoked.cancelled() => {},
+                () = self.1.cancelled() => {},
             }
         } else {
-            std::future::pending::<()>().await;
+            self.1.cancelled().await;
         }
     }
 }
@@ -118,6 +120,8 @@ pub struct AuthConfig {
     tls: bool,
     cookie_name: String,
     sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
+    pub(crate) login_policy: Arc<Mutex<mh_store::HubLoginPolicy>>,
+    pairing_revoked: CancellationToken,
     launch_code: Arc<Mutex<Option<BrowserLaunchCode>>>,
     remembered: Option<(mh_store::Store, String)>,
     throttle: throttle::LoginThrottle,
@@ -153,6 +157,11 @@ impl AuthConfig {
             tls,
             cookie_name: format!("mh_session_{}", address.port()),
             sessions: Default::default(),
+            login_policy: Arc::new(Mutex::new(mh_store::HubLoginPolicy {
+                generation: 0,
+                passkey_origin: None,
+            })),
+            pairing_revoked: CancellationToken::new(),
             launch_code: Default::default(),
             remembered: None,
             throttle: Default::default(),
@@ -195,7 +204,7 @@ impl AuthConfig {
 
     fn access(&self, req: &Request) -> Option<SessionAccess> {
         if !self.required || self.valid_bearer(req) {
-            return Some(SessionAccess(None));
+            return Some(SessionAccess(None, self.pairing_revoked.clone()));
         }
         self.cookie_access(req)
     }
@@ -220,12 +229,14 @@ impl AuthConfig {
                     tracing::warn!("Could not save device activity: {e}");
                 }
             }
-            Some(SessionAccess(Some(BrowserAccess {
-                id: login.id.clone(),
-                expires: login.expires_at,
-                verified_at: session.verified_at,
-                revoked: session.revoked.clone(),
-            })))
+            Some(SessionAccess(
+                Some(BrowserAccess {
+                    id: login.id.clone(),
+                    expires: login.expires_at,
+                    verified_at: session.verified_at,
+                }),
+                session.revoked.clone(),
+            ))
         })
     }
 
@@ -257,6 +268,11 @@ impl AuthConfig {
         store: mh_store::Store,
         stable_pairing_token: bool,
     ) -> Result<(), mh_store::StoreError> {
+        let policy = store.hub_login_policy()?;
+        if policy.passkey_origin.is_some() {
+            self.pairing_revoked.cancel();
+        }
+        self.login_policy = Arc::new(Mutex::new(policy));
         let scope = if stable_pairing_token {
             devices::digest(&self.token)
         } else {
@@ -308,7 +324,7 @@ impl AuthConfig {
     }
 
     pub(crate) fn preview_login_active(&self, owner: &str, authority: &Authority) -> bool {
-        owner == "bearer"
+        (owner == "bearer" && !self.pairing_revoked.is_cancelled())
             || self.sessions.lock().is_ok_and(|sessions| {
                 sessions.values().any(|s| {
                     s.login.id == owner

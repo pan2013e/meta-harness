@@ -1,6 +1,232 @@
 use super::*;
 
 #[tokio::test]
+async fn only_a_fresh_passkey_login_at_the_reviewed_origin_survives_activation() {
+    use futures_util::StreamExt;
+    use reqwest::{StatusCode, header};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest, protocol::frame::coding::CloseCode},
+    };
+    use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, engine, auth, server) = start_server_with_root(true, Some(tmp.path().into())).await;
+    let origin = "https://workspace.example";
+    let client = |host: &str| {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::HOST, host.parse().unwrap());
+        headers.insert(header::ORIGIN, format!("https://{host}").parse().unwrap());
+        reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .unwrap()
+    };
+    let hub = client("workspace.example");
+    let other = client("other.example");
+    let endpoint = |suffix: &str| format!("{base}/api/auth/{suffix}");
+    let projects = format!("{base}/api/projects");
+    let mut device = SoftPasskey::new(true);
+    let mut old_cookie = String::new();
+    for (host, url) in [(&hub, origin), (&other, "https://other.example")] {
+        let login = host
+            .post(endpoint("session"))
+            .json(&json!({"token":auth.token,"remember":true}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let options: Value = host
+            .post(endpoint("passkey/register/start"))
+            .header(header::COOKIE, cookie)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let registration = device
+            .do_registration(
+                url.parse().unwrap(),
+                serde_json::from_value(options["options"].clone()).unwrap(),
+            )
+            .unwrap();
+        host.post(endpoint("passkey/register/finish"))
+            .header(header::COOKIE, cookie)
+            .json(&json!({"id":options["id"],"credential":registration,"label":"Phone"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        if url == origin {
+            old_cookie = cookie.to_owned();
+        }
+    }
+    let keys: Value = hub
+        .get(endpoint("passkeys"))
+        .header(header::COOKIE, &old_cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key_id = keys["passkeys"][0]["id"].as_str().unwrap().to_owned();
+    let begin = || hub.post(endpoint("passkey/login/start")).send();
+    let sign = |device: &mut SoftPasskey, options: Value| {
+        let assertion = device
+            .do_authentication(
+                origin.parse().unwrap(),
+                serde_json::from_value(options["options"].clone()).unwrap(),
+            )
+            .unwrap();
+        json!({"id":options["id"],"credential":assertion})
+    };
+    let pending = sign(
+        &mut device,
+        begin()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap(),
+    );
+    let mut sockets = Vec::new();
+    for (header, value) in [
+        (header::COOKIE, old_cookie.clone()),
+        (header::AUTHORIZATION, format!("Bearer {}", auth.token)),
+    ] {
+        let mut request = format!("{}/api/ws", base.replacen("http://", "ws://", 1))
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert(header::HOST, "workspace.example".parse().unwrap());
+        headers.insert(header::ORIGIN, origin.parse().unwrap());
+        headers.insert(header, value.parse().unwrap());
+        sockets.push(connect_async(request).await.unwrap().0);
+    }
+    auth.lock_to_passkeys(origin, 0, &[key_id]).unwrap();
+    for mut socket in sockets {
+        let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Close(Some(frame)) if frame.code == CloseCode::Policy));
+    }
+    assert_eq!(
+        hub.get(&projects)
+            .header(header::COOKIE, old_cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        hub.get(&projects)
+            .bearer_auth(&auth.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        hub.post(endpoint("session"))
+            .json(&json!({"token":auth.token}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        hub.post(endpoint("passkey/login/finish"))
+            .json(&pending)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        other
+            .post(endpoint("passkey/login/start"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        engine
+            .store
+            .passkeys("https://other.example")
+            .unwrap()
+            .len(),
+        1
+    );
+    let proof = sign(
+        &mut device,
+        begin()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap(),
+    );
+    let login = hub
+        .post(endpoint("passkey/login/finish"))
+        .json(&proof)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    hub.get(&projects)
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        hub.post(endpoint("verify"))
+            .header(header::COOKIE, cookie)
+            .json(&json!({"token":auth.token}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn pairing_enabled_accepts_the_configured_token_for_api_login_and_verification() {
     use reqwest::{StatusCode, header};
 

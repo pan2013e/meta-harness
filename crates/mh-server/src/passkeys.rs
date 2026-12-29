@@ -66,6 +66,13 @@ fn invalid() -> Error {
 }
 
 impl Ceremonies {
+    pub(crate) fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     fn insert(
         &self,
         origin: String,
@@ -125,13 +132,17 @@ impl Ceremonies {
     }
 }
 
+// Hold the policy until a challenge or session is published. Switching modes
+// takes the same lock before revoking old sessions and pending ceremonies.
+type LoginGuard<'a> = std::sync::MutexGuard<'a, mh_store::HubLoginPolicy>;
+
 // The outer authentication middleware has already checked the Origin against Host.
 // Use the exact HTTPS origin as the namespace for persisted keys and pending requests.
-fn relying_party(
-    state: &AppState,
+fn relying_party<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
     uri: &Uri,
-) -> Result<(String, Webauthn), Error> {
+) -> Result<(String, Webauthn, LoginGuard<'a>), Error> {
     let authority = authority_from(uri, headers).ok_or_else(invalid)?;
     let url = headers
         .get(header::ORIGIN)
@@ -148,7 +159,12 @@ fn relying_party(
     let rp = WebauthnBuilder::new(url.domain().ok_or_else(invalid)?, &url)
         .and_then(|b| b.rp_name("Meta-Harness").build())
         .map_err(|_| invalid())?;
-    Ok((url.origin().ascii_serialization(), rp))
+    let origin = url.origin().ascii_serialization();
+    let policy = state.auth.login_policy.lock().map_err(|_| unavailable())?;
+    if !policy.permits_origin(&origin) {
+        return Err(invalid());
+    }
+    Ok((origin, rp, policy))
 }
 
 fn credentials(state: &AppState, origin: &str) -> Result<Vec<(String, Passkey)>, Error> {
@@ -172,8 +188,8 @@ pub(crate) async fn register_start(
     headers: HeaderMap,
     uri: Uri,
 ) -> ApiResult<Value> {
-    let (origin, rp) = relying_party(&state, &headers, &uri)?;
-    if !access.recently_verified() {
+    let (origin, rp, policy) = relying_party(&state, &headers, &uri)?;
+    if access.is_expired() || policy.passkey_origin.is_some() || !access.recently_verified() {
         return Err(err_resp(
             StatusCode::PRECONDITION_REQUIRED,
             "Verify your identity before adding a passkey.",
@@ -221,7 +237,10 @@ pub(crate) async fn register_finish(
     uri: Uri,
     Json(body): Json<Finish<RegisterPublicKeyCredential>>,
 ) -> ApiResult<Value> {
-    let (origin, rp) = relying_party(&state, &headers, &uri)?;
+    let (origin, rp, _guard) = relying_party(&state, &headers, &uri)?;
+    if access.is_expired() {
+        return Err(invalid());
+    }
     let Ceremony::Register {
         registration: ceremony,
         ..
@@ -278,7 +297,7 @@ fn verification_start(
     purpose: Purpose,
     public_source: Option<LoginSource>,
 ) -> ApiResult<Value> {
-    let (origin, rp) = relying_party(state, headers, uri)?;
+    let (origin, rp, _guard) = relying_party(state, headers, uri)?;
     let existing = credentials(state, &origin)?;
     if existing.is_empty() {
         return Err(err_resp(
@@ -309,7 +328,7 @@ pub(crate) async fn login_finish(
     Json(mut body): Json<Finish<PublicKeyCredential>>,
 ) -> Result<Response, Error> {
     let device = std::mem::take(&mut body.device);
-    verify_assertion(&state, &headers, &uri, body, Purpose::SignIn)?;
+    let (_, _guard) = verify_assertion(&state, &headers, &uri, body, Purpose::SignIn)?;
     Ok(issue_session(
         &state.auth,
         &authority_from(&uri, &headers).ok_or_else(invalid)?,
@@ -318,14 +337,14 @@ pub(crate) async fn login_finish(
     ))
 }
 
-fn verify_assertion(
-    state: &AppState,
+fn verify_assertion<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
     uri: &Uri,
     body: Finish<PublicKeyCredential>,
     expected: Purpose,
-) -> Result<String, Error> {
-    let (origin, rp) = relying_party(state, headers, uri)?;
+) -> Result<(String, LoginGuard<'a>), Error> {
+    let (origin, rp, guard) = relying_party(state, headers, uri)?;
     let Ceremony::Verify {
         auth: ceremony,
         keys: existing,
@@ -355,7 +374,7 @@ fn verify_assertion(
     {
         return Err(invalid());
     }
-    Ok(origin)
+    Ok((origin, guard))
 }
 
 pub(crate) async fn list(
@@ -429,7 +448,7 @@ pub(crate) async fn remove(
     Path(id): Path<String>,
     Json(proof): Json<RemovalProof>,
 ) -> ApiResult<Value> {
-    let origin = verify_proof(
+    let (origin, _guard) = verify_proof(
         &state,
         &headers,
         &uri,
@@ -462,7 +481,7 @@ pub(crate) async fn reauthenticate(
     uri: Uri,
     Json(proof): Json<RemovalProof>,
 ) -> ApiResult<Value> {
-    verify_proof(
+    let (_, _guard) = verify_proof(
         &state,
         &headers,
         &uri,
@@ -476,20 +495,20 @@ pub(crate) async fn reauthenticate(
     Ok(Json(json!({"verified": true})))
 }
 
-fn verify_proof(
-    state: &AppState,
+fn verify_proof<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
     uri: &Uri,
     proof: RemovalProof,
     purpose: Purpose,
-) -> Result<String, Error> {
+) -> Result<(String, LoginGuard<'a>), Error> {
     match proof {
         RemovalProof::Pairing { token } => {
-            let (origin, _) = relying_party(state, headers, uri)?;
+            let (origin, _, guard) = relying_party(state, headers, uri)?;
             if !state.auth.accepts_pairing_token(&token) {
                 return Err(invalid());
             }
-            Ok(origin)
+            Ok((origin, guard))
         }
         RemovalProof::Passkey(proof) => verify_assertion(state, headers, uri, *proof, purpose),
     }

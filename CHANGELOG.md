@@ -11,6 +11,8 @@
 
 ### Maintenance
 
+- Enforce the stored passkey-only policy across sign-in, verification, authenticated requests and preview grants. End old browser and bearer access and invalidate outstanding passkey requests on activation.
+
 - Prepare the Hub sign-in checks against the reviewed-origin storage and current browser fixes.
 - Store the reviewed Hub address and sign-in generation. Check the passkey list and revoke remembered logins in a single transaction when locking the Hub. Existing installations keep their login settings.
 

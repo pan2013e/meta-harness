@@ -84,7 +84,9 @@ Adding nodes raises the value of the Hub. Someone who controls it can direct age
 - Turning the mode on ends every existing browser session, open socket and unfinished sign-in, because the Hub does not record which of them began with the token. The mode is stored and stays on even after all nodes are revoked. Only a command on the Hub's host can turn it off, and that suspends all nodes.
 - Enrolling or restoring a node, adding or removing a passkey, and sending a credential to a node each require a new passkey assertion. The assertion is tied to that action, its target, the login and the Hub's address, and works once.
 
-If every passkey is lost, or the Hub's hostname changes, the owner runs a recovery command on the Hub's host. It ends all browser sessions, suspends all nodes and prints a short-lived link that works once. The link can only register a new passkey at the Hub's address and gives no access to the API. The owner then signs in and restores each node. After a hostname change, each device also needs the new address, as described under Enrollment.
+If every passkey is lost, or the Hub's hostname changes, the owner stops the Hub and runs a recovery command on the Hub's host. The command and the Hub hold the same exclusive lock. The command revokes previous logins, suspends all nodes and prints a link that works once and expires after ten minutes. After the Hub restarts, the link can only register a new passkey at the specified HTTPS origin. It cannot sign the owner in or grant API access. The owner then signs in and restores each node. After a hostname change, each device also needs the new address, as described under Enrollment.
+
+Disabling passkey-only mode requires a separate explicit command while the Hub is stopped.
 
 Agents on the Hub cannot reach node credentials or the owner controls for nodes. They interact with remote members only through the switch.
 

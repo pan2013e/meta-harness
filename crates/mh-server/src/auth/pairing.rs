@@ -18,7 +18,7 @@ use std::{
 
 impl AuthConfig {
     pub(crate) fn accepts_pairing_token(&self, submitted: &str) -> bool {
-        tokens_equal(submitted, &self.token)
+        !self.passkey_only() && tokens_equal(submitted, &self.token)
     }
 
     /// Create a short-lived browser pairing code that cannot authorize API requests.
@@ -138,6 +138,10 @@ pub async fn create_auth_session(
     }
     let Some(authority) = authority_from(&uri, &request_headers) else {
         return forbidden_origin();
+    };
+    // A successful check and publication of its session must not straddle a mode change.
+    let Ok(_policy) = state.auth.login_policy.lock() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     if !state.auth.accepts_pairing_token(&body.token) && !state.auth.redeem_launch_code(&body.token)
     {

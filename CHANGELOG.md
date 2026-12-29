@@ -4,6 +4,7 @@
 
 ### Maintenance
 
+- Check the integrated commit as well as the checkout in the late background tool test. Git can write the file before the branch advances.
 - Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
 - Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.
 - Wait for the matching session check before scanning Git in the inbox browser test, and verify that its revision matches the checked commit.

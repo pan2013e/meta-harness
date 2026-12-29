@@ -346,14 +346,18 @@ impl SwitchEngine {
                     .filter(|reset| *reset > now())
                     .max()
             });
-        let (hops_used, chain_handed_off) = runtime
-            .chains
-            .lock()
-            .await
-            .get(&turn.chain_id)
-            .map_or((0, false), |chain| {
-                (chain.hops_used, chain.recovery_handoff_used)
-            });
+        let (hops_used, chain_handed_off) =
+            runtime
+                .chains
+                .lock()
+                .await
+                .get(&turn.chain_id)
+                .map_or((0, false), |chain| {
+                    (
+                        chain.request.budget.hops_used,
+                        chain.request.budget.recovery_handoff_used,
+                    )
+                });
         let already_handed_off = handoff || chain_handed_off;
         let auto_handoff = session.auto_handoff_on_rate_limit
             && !already_handed_off
@@ -701,21 +705,25 @@ impl SwitchEngine {
         };
         let queued = {
             let mut chains = runtime.chains.lock().await;
-            let chain = chains
-                .entry(source.chain_id.clone())
-                .or_insert_with(|| ChainState::new(&source.chain_id, session.max_hops));
-            if chain.cancelled
-                || chain.has_pending_turns()
+            let chain = self.request_queue(
+                &mut chains,
+                &session.id,
+                &source.chain_id,
+                RequestBudget::new(session.max_hops),
+            )?;
+            let budget = chain.request.budget;
+            if chain.has_pending_turns()
                 || chain.paused()
-                || chain.recovery_handoff_used
-                || chain.hops_used.max(pause.hops_used) >= chain.max_hops.min(session.max_hops)
+                || budget.recovery_handoff_used
+                || budget.hops_used.max(pause.hops_used) >= budget.max_hops.min(session.max_hops)
             {
                 return Err(invalid(
                     "This chain is busy or has reached its handoff limit.",
                 ));
             }
-            chain.hops_used = chain.hops_used.max(pause.hops_used) + 1;
-            chain.recovery_handoff_used = true;
+            chain.request =
+                self.store
+                    .spend_recovery_hop(&chain.request, pause.hops_used, session.max_hops)?;
             chain.reserve()
         };
         let epoch = *runtime.cancel_signal.borrow();

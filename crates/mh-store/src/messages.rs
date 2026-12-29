@@ -113,12 +113,11 @@ impl Store {
         Ok(decision)
     }
 
-    pub fn cancel_awaiting_dispatches(
-        &self,
+    pub(crate) fn cancel_awaiting_dispatches(
+        tx: &rusqlite::Transaction<'_>,
         session_id: &str,
     ) -> Result<Vec<ChatMessage>, StoreError> {
-        let conn = self.conn()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = tx.prepare(
             "UPDATE messages SET metadata_json = json_set(metadata_json, '$.status', 'cancelled')
              WHERE session_id = ?1 AND kind = 'dispatch_card' AND
                  CASE WHEN json_valid(metadata_json) THEN
@@ -210,6 +209,14 @@ impl Store {
 
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
+        if msg.sender_kind == SenderKind::User && msg.kind == MessageKind::Text {
+            tx.execute(
+                "INSERT INTO requests(session_id,id,max_hops,hops_used,recovery_handoff_used)
+                 SELECT id,?2,MAX(1,max_hops),0,0 FROM sessions WHERE id=?1
+                 ON CONFLICT(session_id,id) DO NOTHING",
+                params![msg.session_id, msg.chain_id],
+            )?;
+        }
         if let Some(anchor) = recovery_anchor {
             let removed = tx.execute(
                  "DELETE FROM messages WHERE id = ?1 AND session_id = ?2 AND turn_id = ?3

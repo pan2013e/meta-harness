@@ -16,7 +16,9 @@ pub mod native_import;
 mod passkeys;
 pub mod projects;
 mod prompt_state;
+mod requests;
 pub use prompt_state::MemberPromptState;
+pub use requests::{Request, RequestBudget};
 mod scheduled_jobs;
 pub mod session_versions;
 pub mod sessions;
@@ -383,12 +385,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            store
-                .cancel_awaiting_dispatches(&session.id)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(store.stop_requests(&session.id, &[]).unwrap().is_empty());
         assert_eq!(
             store.get_message(&forked.id).unwrap().metadata["status"],
             "awaiting_confirmation",

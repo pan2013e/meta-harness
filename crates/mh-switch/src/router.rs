@@ -1,6 +1,7 @@
 mod chat_updates;
 mod peer_message;
 mod recovery;
+mod request;
 use chat_updates::{format_group_chat_updates, message_context_text};
 mod prompt;
 mod publish_pr;
@@ -55,7 +56,8 @@ use mh_core::{
     trajectory_activity::TrajectoryActivityTracker,
 };
 use mh_store::{
-    NewMessageParams, PatchSessionParams, RecordEpisodicJobParams, StartTrajectoryParams, Store,
+    NewMessageParams, PatchSessionParams, RecordEpisodicJobParams, RequestBudget,
+    StartTrajectoryParams, Store,
 };
 
 use crate::orchestrator::{
@@ -246,11 +248,7 @@ impl ConflictResolution {
 
 #[derive(Debug, Clone)]
 pub struct ChainState {
-    pub chain_id: String,
-    pub max_hops: u32,
-    pub hops_used: u32,
-    pub cancelled: bool,
-    recovery_handoff_used: bool,
+    pub request: mh_store::Request,
     paused_targets: Vec<QueuedDispatch>,
     peer_handoffs: HashMap<String, Vec<peer_message::PendingHandoff>>,
     peer_turn_overrides: HashMap<String, TurnModelSelection>,
@@ -291,13 +289,19 @@ impl Drop for ChainTask {
 }
 
 impl ChainState {
+    #[cfg(test)]
     fn new(chain_id: &str, max_hops: u32) -> Self {
+        Self::for_request(mh_store::Request {
+            session_id: "test".into(),
+            id: chain_id.into(),
+            budget: RequestBudget::new(max_hops),
+            stopped: false,
+        })
+    }
+
+    fn for_request(request: mh_store::Request) -> Self {
         Self {
-            chain_id: chain_id.to_owned(),
-            max_hops,
-            hops_used: 0,
-            cancelled: false,
-            recovery_handoff_used: false,
+            request,
             paused_targets: Vec::new(),
             peer_handoffs: HashMap::new(),
             peer_turn_overrides: HashMap::new(),
@@ -348,7 +352,7 @@ impl ChainState {
     }
 
     pub fn has_paused_work(&self) -> bool {
-        !self.cancelled && self.paused()
+        !self.request.stopped && self.paused()
     }
 
     pub fn paused_request_targets(&self) -> Vec<&str> {
@@ -503,17 +507,6 @@ impl SessionRuntime {
         &self,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, tokio::sync::TryLockError> {
         self.shared_cwd_lock.try_lock()
-    }
-
-    async fn chain_task(&self, chain_id: &str, max_hops: u32) -> Result<ChainTask, SwitchError> {
-        let mut chains = self.chains.lock().await;
-        let chain = chains
-            .entry(chain_id.to_owned())
-            .or_insert_with(|| ChainState::new(chain_id, max_hops));
-        if chain.cancelled {
-            return Err(SwitchError::Cancelled);
-        }
-        Ok(chain.reserve())
     }
 
     fn reap_completed_chains(&self) {
@@ -695,7 +688,7 @@ impl SessionRuntime {
                 .lock()
                 .await
                 .get(&turn.chain_id)
-                .is_some_and(|chain| chain.cancelled)
+                .is_some_and(|chain| chain.request.stopped)
     }
 
     /// Decide whether publication may start under the same fences as Stop and
@@ -1242,12 +1235,20 @@ impl SwitchEngine {
 
     /// None means the request was cancelled. A reaped chain has no queued work.
     pub async fn chain_settled(&self, session_id: &str, chain_id: &str) -> Option<bool> {
+        let settled_without_queue = || match self.store.request_stopped(session_id, chain_id) {
+            Ok(true) => None,
+            Ok(false) => Some(true),
+            Err(error) => {
+                warn!(%error, %session_id, %chain_id, "Could not check whether the request stopped");
+                None
+            }
+        };
         let Some(runtime) = self.get_runtime(session_id).await else {
-            return Some(true);
+            return settled_without_queue();
         };
         let chains = runtime.chains.lock().await;
         if let Some(chain) = chains.get(chain_id) {
-            if chain.cancelled {
+            if chain.request.stopped {
                 return None;
             }
             if chain.has_pending_turns() || chain.has_paused_work() {
@@ -1262,10 +1263,12 @@ impl SwitchEngine {
             return Some(false);
         }
         let dispatched = runtime.orchestrator_dispatched_turn.lock().await;
-        Some(
-            !dispatched.contains(chain_id)
-                && runtime.git_check.lock().await.pending_chain() != Some(chain_id),
-        )
+        if dispatched.contains(chain_id)
+            || runtime.git_check.lock().await.pending_chain() == Some(chain_id)
+        {
+            return Some(false);
+        }
+        settled_without_queue()
     }
 
     pub async fn publish_session_activity(&self, session_id: &str) {
@@ -1367,7 +1370,7 @@ impl SwitchEngine {
             && !turn.cancellation.has_changed().unwrap_or(true)
             && !chains
                 .get(&turn.chain_id)
-                .is_some_and(|chain| chain.cancelled)
+                .is_some_and(|chain| chain.request.stopped)
             && active
                 .get(caller)
                 .is_some_and(|active| active.turn_id == turn.turn_id)
@@ -1673,9 +1676,9 @@ impl SwitchEngine {
             (message, should_auto_title)
         };
 
-        let chain = ChainState::new(&chain_id, session.max_hops.max(1));
-        let chain_task = chain.reserve();
-        rt.chains.lock().await.insert(chain_id.clone(), chain);
+        let chain_task = self
+            .chain_task(&rt, session_id, &chain_id, session.max_hops.max(1))
+            .await?;
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: user_msg.clone(),
         });
@@ -2071,17 +2074,18 @@ impl SwitchEngine {
             turn_id: None,
             metadata: json!({ "resumed_turn_id": turn_id }),
         })?;
-        let mut chain = ChainState::new(&chain_id, session.max_hops.max(1));
+        let mut budget = RequestBudget::new(session.max_hops.max(1));
         if recovery_confirmed {
-            chain.hops_used = source.metadata["turn_recovery"]["hops_used"]
+            budget.hops_used = source.metadata["turn_recovery"]["hops_used"]
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok())
                 .unwrap_or_default();
-            chain.recovery_handoff_used =
+            budget.recovery_handoff_used =
                 source.metadata["turn_recovery"]["already_handed_off"] == true;
         }
-        let queued = chain.reserve();
-        rt.chains.lock().await.insert(chain_id.clone(), chain);
+        let queued = self
+            .request_queue(&mut *rt.chains.lock().await, session_id, &chain_id, budget)?
+            .reserve();
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: message.clone(),
         });
@@ -2243,8 +2247,10 @@ impl SwitchEngine {
             .get_runtime(session_id)
             .await
             .ok_or(SwitchError::Cancelled)?;
-        let queued = runtime
+        let queued = self
             .chain_task(
+                &runtime,
+                session_id,
                 &turn.chain_id,
                 self.store.get_session(session_id)?.max_hops.max(1),
             )
@@ -2278,80 +2284,6 @@ impl SwitchEngine {
         })?
     }
 
-    async fn try_consume_hop(
-        &self,
-        session_id: &str,
-        chain_id: &str,
-        pending_specs: Vec<QueuedDispatch>,
-        cards: &[PendingDispatch],
-        conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
-    ) -> Result<(), SwitchError> {
-        self.try_consume_hop_after(session_id, chain_id, pending_specs, cards, conflict, || {
-            Ok(())
-        })
-        .await
-    }
-
-    async fn try_consume_hop_after(
-        &self,
-        session_id: &str,
-        chain_id: &str,
-        pending_specs: Vec<QueuedDispatch>,
-        cards: &[PendingDispatch],
-        conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
-        commit: impl FnOnce() -> Result<(), mh_store::StoreError>,
-    ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await?;
-        let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
-        let mut chains = rt.chains.lock().await;
-        let chain = chains
-            .entry(chain_id.to_string())
-            .or_insert_with(|| ChainState::new(chain_id, max_hops));
-
-        if chain.cancelled {
-            return Err(SwitchError::Cancelled);
-        }
-        if chain.hops_used >= chain.max_hops {
-            if !chain.paused() {
-                chain.paused_at = Some(chrono::Utc::now().timestamp_millis());
-            }
-            let mut target_names: Vec<String> = pending_specs
-                .iter()
-                .map(|dispatch| dispatch.spec.target.clone())
-                .collect();
-            if let Some((conflict, resolver, target)) = conflict {
-                target_names.push(target.to_owned());
-                chain.paused_conflicts.push((conflict.clone(), resolver));
-            }
-            for card in cards {
-                self.update_dispatch_status(card, "paused")?;
-            }
-            chain.paused_dispatches.extend_from_slice(cards);
-            chain.paused_targets.extend(pending_specs);
-            let _ = self.events_tx.send(WsEvent::SwitchHopLimitPaused {
-                session_id: session_id.to_string(),
-                chain_id: chain_id.to_string(),
-                hops_used: chain.hops_used,
-                max_hops: chain.max_hops,
-                pending_targets: target_names,
-                handoff: chain.paused_handoff(),
-            });
-            return Err(SwitchError::HopLimitReached {
-                chain_id: chain_id.to_string(),
-                hops_used: chain.hops_used,
-            });
-        }
-
-        commit()?;
-        for dispatch in pending_specs {
-            if let Some(message) = dispatch.peer_message {
-                chain.queue_peer_handoff(dispatch.spec, message);
-            }
-        }
-        chain.hops_used += 1;
-        Ok(())
-    }
-
     async fn schedule_executor_resolution(
         self: &Arc<Self>,
         session_id: &str,
@@ -2364,7 +2296,10 @@ impl SwitchEngine {
         let Ok(session) = self.store.get_session(session_id) else {
             return;
         };
-        let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+        let Ok(queued) = self
+            .chain_task(&runtime, session_id, chain_id, session.max_hops.max(1))
+            .await
+        else {
             return;
         };
         if self
@@ -2459,7 +2394,10 @@ impl SwitchEngine {
         let Some(runtime) = self.get_runtime(session_id).await else {
             return;
         };
-        let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+        let Ok(queued) = self
+            .chain_task(&runtime, session_id, chain_id, session.max_hops.max(1))
+            .await
+        else {
             return;
         };
         let orchestrator = session
@@ -2514,51 +2452,6 @@ impl SwitchEngine {
         }) {
             let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
         }
-    }
-
-    pub async fn continue_chain(
-        self: &Arc<Self>,
-        session_id: &str,
-        chain_id: &str,
-        extra_hops: u32,
-    ) -> Result<(), SwitchError> {
-        let rt = self
-            .get_runtime(session_id)
-            .await
-            .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
-        let (pending_specs, cards, conflicts, _task) = {
-            let mut chains = rt.chains.lock().await;
-            let chain = chains
-                .get_mut(chain_id)
-                .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
-            if chain.cancelled {
-                return Err(SwitchError::Cancelled);
-            }
-            chain.max_hops = chain.max_hops.saturating_add(extra_hops.max(1));
-            (
-                std::mem::take(&mut chain.paused_targets),
-                std::mem::take(&mut chain.paused_dispatches),
-                std::mem::take(&mut chain.paused_conflicts),
-                chain.reserve(),
-            )
-        };
-        for (conflict, resolver) in conflicts {
-            match resolver {
-                ConflictResolver::Executor => {
-                    self.schedule_executor_resolution(session_id, chain_id, conflict)
-                        .await
-                }
-                ConflictResolver::Orchestrator => {
-                    self.schedule_orchestrator_resolution(session_id, chain_id, conflict)
-                        .await
-                }
-            }
-        }
-        if !pending_specs.is_empty() {
-            self.enqueue_dispatch_batch(session_id, chain_id, pending_specs, &cards)
-                .await?;
-        }
-        Ok(())
     }
 
     pub async fn expire_scheduled_permission(&self, session_id: &str, request_id: &str) -> bool {
@@ -2682,7 +2575,7 @@ impl SwitchEngine {
             let Some(rt) = runtimes.get(session_id) else {
                 // A recovered card still needs to become non-actionable.
                 // Serialize this with creation of a runtime for confirmation.
-                self.cancel_persisted_dispatches(session_id);
+                self.stop_requests(session_id, &[]);
                 return;
             };
             Arc::clone(rt)
@@ -2699,11 +2592,12 @@ impl SwitchEngine {
         {
             let mut chains = rt.chains.lock().await;
             rt.orchestrator_dispatched_turn.lock().await.clear();
-            if self.cancel_persisted_dispatches(session_id) {
+            let ids: Vec<_> = chains.keys().map(String::as_str).collect();
+            if self.stop_requests(session_id, &ids) {
                 rt.pending_dispatches.lock().await.clear();
             }
             for c in chains.values_mut() {
-                c.cancelled = true;
+                c.request.stopped = true;
                 c.paused_targets.clear();
                 c.peer_handoffs.clear();
                 c.paused_conflicts.clear();
@@ -2772,7 +2666,7 @@ impl SwitchEngine {
             let rt = self.runtime(session_id).await?;
             let epoch_at_start = *rt.cancel_signal.borrow();
             let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
-            let _task = rt.chain_task(chain_id, max_hops).await?;
+            let _task = self.chain_task(&rt, session_id, chain_id, max_hops).await?;
             let deadline = match &purpose {
                 TurnPurpose::PeerConsult { deadline, .. } => Some(*deadline),
                 _ => None,
@@ -2952,7 +2846,7 @@ impl SwitchEngine {
                     .lock()
                     .await
                     .get(chain_id)
-                    .is_some_and(|chain| chain.cancelled)
+                    .is_some_and(|chain| chain.request.stopped)
             {
                 return Err(SwitchError::Cancelled);
             }
@@ -5258,7 +5152,7 @@ mod reclamation_tests {
             .chains
             .lock()
             .await
-            .insert(chain.chain_id.clone(), chain);
+            .insert(chain.request.id.clone(), chain);
         assert!(engine.session_activity(&session).await.unwrap().hop_paused);
 
         let mut events = engine.events_tx.subscribe();
@@ -5665,7 +5559,7 @@ mod prompt_and_tool_scope_tests {
         };
         let queue = |chain: &mut ChainState, seq, access| {
             let mut item = message(seq, "peer", format!("Task {seq}"));
-            item.chain_id.clone_from(&chain.chain_id);
+            item.chain_id.clone_from(&chain.request.id);
             chain.queue_peer_handoff(
                 DispatchTaskSpec {
                     target: "codex".into(),

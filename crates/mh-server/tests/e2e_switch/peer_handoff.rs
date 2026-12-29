@@ -34,7 +34,9 @@ async fn posted_peer_handoff_waits_for_continue_or_stop() {
         {
             let mut chains = runtime.chains.lock().await;
             let chain = chains.get_mut(chain_id).unwrap();
-            chain.hops_used = chain.max_hops;
+            while chain.request.budget.hops_used < chain.request.budget.max_hops {
+                chain.request = engine.store.spend_request_hop(&chain.request).unwrap();
+            }
         }
         let content = r#"Approved. [MOCK:REPLY text="Original review received"]"#;
         let result = successful_ssh_json(http.post(format!("{base}/internal/mcp")).bearer_auth(engine.member_bridge_token(sid,"claude")).json(&json!({

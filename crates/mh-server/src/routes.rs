@@ -1237,13 +1237,13 @@ pub async fn get_session(
             .lock()
             .await
             .values()
-            .filter(|chain| !chain.cancelled && chain.paused_targets().len() > 0)
-            .min_by_key(|chain| &chain.chain_id)
+            .filter(|chain| !chain.request.stopped && chain.paused_targets().len() > 0)
+            .min_by_key(|chain| &chain.request.id)
             .map(|chain| {
                 json!({
-                    "chain_id": chain.chain_id,
-                    "hops_used": chain.hops_used,
-                    "max_hops": chain.max_hops,
+                    "chain_id": chain.request.id,
+                    "hops_used": chain.request.budget.hops_used,
+                    "max_hops": chain.request.budget.max_hops,
                     "handoff": chain.paused_handoff(),
                     "pending_targets": chain.paused_targets().collect::<Vec<_>>()
                 })

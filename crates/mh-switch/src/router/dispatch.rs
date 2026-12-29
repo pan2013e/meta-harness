@@ -68,11 +68,15 @@ impl SwitchEngine {
         };
         let rt = self.runtime(session_id).await?;
         let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
-        let _task = rt.chain_task(&chain_id, max_hops).await?;
+        let _task = self
+            .chain_task(&rt, session_id, &chain_id, max_hops)
+            .await?;
         // Serialize publication with Stop All so a cancelled turn cannot leave a
         // newly actionable card behind after its chain has been stopped.
         let chains = rt.chains.lock().await;
-        if chains.get(&chain_id).is_some_and(|chain| chain.cancelled)
+        if chains
+            .get(&chain_id)
+            .is_some_and(|chain| chain.request.stopped)
             || turn.is_some_and(|turn| turn.cancellation.has_changed().unwrap_or(true))
         {
             return Err(SwitchError::Cancelled);
@@ -182,12 +186,19 @@ impl SwitchEngine {
                 rationale: card.content.clone(),
                 dispatches: payload.dispatches,
             });
-        let task = (status == "pending").then(|| {
-            chains
-                .entry(pending.chain_id.clone())
-                .or_insert_with(|| ChainState::new(&pending.chain_id, session.max_hops.max(1)))
-                .reserve()
-        });
+        let task = if status == "pending" {
+            Some(
+                self.request_queue(
+                    &mut chains,
+                    session_id,
+                    &pending.chain_id,
+                    RequestBudget::new(session.max_hops.max(1)),
+                )?
+                .reserve(),
+            )
+        } else {
+            None
+        };
         Ok((card, pending, task))
     }
 
@@ -270,7 +281,9 @@ impl SwitchEngine {
         let result = async {
             let runtime = self.runtime(session_id).await?;
             let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
-            let task = runtime.chain_task(chain_id, max_hops).await?;
+            let task = self
+                .chain_task(&runtime, session_id, chain_id, max_hops)
+                .await?;
             self.validate_dispatch_targets(
                 session_id,
                 dispatches
@@ -350,8 +363,8 @@ impl SwitchEngine {
         Ok(())
     }
 
-    pub(super) fn cancel_persisted_dispatches(&self, session_id: &str) -> bool {
-        match self.store.cancel_awaiting_dispatches(session_id) {
+    pub(super) fn stop_requests(&self, session_id: &str, ids: &[&str]) -> bool {
+        match self.store.stop_requests(session_id, ids) {
             Ok(messages) => {
                 for message in messages {
                     if let Ok(payload) = serde_json::from_value::<mh_store::PendingDispatchPayload>(
@@ -375,7 +388,7 @@ impl SwitchEngine {
                 true
             }
             Err(error) => {
-                warn!(%error, "Could not cancel awaiting dispatch cards");
+                warn!(%error, "Could not persist Stop and cancel awaiting dispatch cards");
                 false
             }
         }

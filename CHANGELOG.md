@@ -8,6 +8,7 @@
 
 ### Maintenance
 
+- Group request reservations, hop checks and Continue in the switch router.
 - Keep pending peer handoff selection and recovery beside the peer message handler.
 
 - Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.
@@ -21,6 +22,7 @@
 
 ### Fixed
 
+- Keep the original request budget and Stop state across runtime cleanup and restarts. Save a plan dispatch or scheduled follow-up and its hop together.
 - Keep queued peer handoffs with different access limits in separate turns, even when they share a request and recipient.
 - Serialize publication of a background Git check result with workspace saves, commits and discards. Keep the active-turn and file fingerprint checks in place.
 - Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.

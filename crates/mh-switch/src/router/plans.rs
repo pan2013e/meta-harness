@@ -88,7 +88,7 @@ impl SwitchEngine {
         let run = PlanRun::new(session_id, preview, &assignments);
         self.store.start_plan(&run, revision)?;
         self.broadcast_plan(&run);
-        self.launch_plan_worker(&run, &runtime).await;
+        self.launch_plan_worker(&run, &runtime).await?;
         Ok(run)
     }
 
@@ -158,17 +158,21 @@ impl SwitchEngine {
         if run.status == PlanRunStatus::Cancelled {
             self.cancel_plan_worker(session_id).await;
         } else if run.status == PlanRunStatus::Running {
-            if resume
-                && runtime
-                    .chains
-                    .lock()
-                    .await
-                    .get(id)
-                    .is_some_and(|chain| chain.hops_used >= chain.max_hops)
-            {
-                self.continue_chain(session_id, id, 6).await?;
+            if resume {
+                let budget = self
+                    .request_queue(
+                        &mut *runtime.chains.lock().await,
+                        session_id,
+                        id,
+                        RequestBudget::new(run.budget),
+                    )?
+                    .request
+                    .budget;
+                if budget.hops_used >= budget.max_hops {
+                    self.continue_chain(session_id, id, 6).await?;
+                }
             }
-            self.launch_plan_worker(&run, &runtime).await;
+            self.launch_plan_worker(&run, &runtime).await?;
         }
         Ok(run)
     }
@@ -197,21 +201,21 @@ impl SwitchEngine {
         }
     }
 
-    async fn launch_plan_worker(self: &Arc<Self>, run: &PlanRun, runtime: &Arc<SessionRuntime>) {
+    async fn launch_plan_worker(
+        self: &Arc<Self>,
+        run: &PlanRun,
+        runtime: &Arc<SessionRuntime>,
+    ) -> Result<(), SwitchError> {
+        let chain_guard = self
+            .chain_task(runtime, &run.session_id, &run.id, run.budget)
+            .await?;
         let mut workers = self.plans.active.lock().await;
         if workers.contains_key(&run.session_id) {
-            return;
+            return Ok(());
         }
         let (cancel, signal) = watch::channel(*runtime.cancel_signal.borrow());
         workers.insert(run.session_id.clone(), cancel.clone());
         let chain_id = run.id.clone();
-        let chain_guard = {
-            let mut chains = runtime.chains.lock().await;
-            let chain = chains
-                .entry(chain_id.clone())
-                .or_insert_with(|| ChainState::new(&chain_id, run.budget));
-            chain.reserve()
-        };
         let engine = Arc::clone(self);
         let session_id = run.session_id.clone();
         tokio::spawn(async move {
@@ -238,6 +242,7 @@ impl SwitchEngine {
             }
             engine.plans.active.lock().await.remove(&session_id);
         });
+        Ok(())
     }
 
     async fn run_plan_worker(
@@ -353,8 +358,8 @@ impl SwitchEngine {
                     task_brief: task_brief(&plan, task, card),
                 };
                 let turn_id = format!("turn_{}", uuid::Uuid::new_v4().simple());
-                let commit = || {
-                    self.update_plan_and_broadcast(session_id, id, |plan| {
+                let commit = |request: &mh_store::Request| {
+                    let (run, next) = self.store.dispatch_plan_task(request, |plan| {
                         if plan.status != PlanRunStatus::Running {
                             return Err(StoreError::Conflict(
                                 "The plan stopped before dispatch.".into(),
@@ -373,8 +378,9 @@ impl SwitchEngine {
                         item.assignee = Some(assignee.clone());
                         item.spec.title = card.title.clone();
                         Ok(())
-                    })
-                    .map(|_| ())
+                    })?;
+                    self.broadcast_plan(&run);
+                    Ok(next)
                 };
                 match self
                     .try_consume_hop_after(session_id, id, Vec::new(), &[], None, commit)

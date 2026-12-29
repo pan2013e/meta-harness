@@ -13,7 +13,8 @@ impl SwitchEngine {
         let mut outcome = None;
         self.with_active_mcp_chain(session_id, caller, turn, |chain| {
             let chain = chain.ok_or(SwitchError::Cancelled)?;
-            let remaining = chain.max_hops.saturating_sub(chain.hops_used);
+            let budget = chain.request.budget;
+            let remaining = budget.max_hops.saturating_sub(budget.hops_used);
             if remaining == 0 {
                 outcome = Some(None);
                 return Ok(());
@@ -22,10 +23,12 @@ impl SwitchEngine {
                 *remaining_hops = Some(remaining - 1);
             }
             settings.enabled = true;
-            let job = self
-                .store
-                .save_self_follow_up(project_id, settings, chrono::Utc::now())?;
-            chain.hops_used += 1;
+            let job = self.store.save_self_follow_up(
+                &mut chain.request,
+                project_id,
+                settings,
+                chrono::Utc::now(),
+            )?;
             outcome = Some(Some(job));
             Ok(())
         })
@@ -87,8 +90,13 @@ impl SwitchEngine {
         let message_id = message.id.clone();
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
         let max_hops = session.max_hops.max(1);
-        let _chain = runtime
-            .chain_task(&chain_id, remaining_hops.unwrap_or(max_hops).min(max_hops))
+        let _chain = self
+            .chain_task(
+                &runtime,
+                &session.id,
+                &chain_id,
+                remaining_hops.unwrap_or(max_hops).min(max_hops),
+            )
             .await?;
         let mut turn = self.execute_member_turn_with_context(
             &session.id,

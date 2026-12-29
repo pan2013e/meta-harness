@@ -25,16 +25,17 @@ impl Store {
         now: DateTime<Utc>,
         expected_updated_at: Option<i64>,
     ) -> Result<ScheduledJob, StoreError> {
-        self.save_job(project_id, id, settings, now, expected_updated_at, false)
+        self.save_job(project_id, id, settings, now, expected_updated_at, None)
     }
 
     pub fn save_self_follow_up(
         &self,
+        request: &mut crate::Request,
         project_id: &str,
         settings: ScheduledJobSettings,
         now: DateTime<Utc>,
     ) -> Result<ScheduledJob, StoreError> {
-        self.save_job(project_id, None, settings, now, None, true)
+        self.save_job(project_id, None, settings, now, None, Some(request))
     }
 
     fn save_job(
@@ -44,7 +45,7 @@ impl Store {
         mut settings: ScheduledJobSettings,
         now: DateTime<Utc>,
         expected_updated_at: Option<i64>,
-        limit_follow_ups: bool,
+        follow_up: Option<&mut crate::Request>,
     ) -> Result<ScheduledJob, StoreError> {
         settings
             .schedule
@@ -100,7 +101,7 @@ impl Store {
             }
             id.to_owned()
         } else {
-            if limit_follow_ups
+            if follow_up.is_some()
                 && let ScheduledJobTarget::FollowUp {
                     session_id, handle, ..
                 } = &settings.target
@@ -134,7 +135,14 @@ impl Store {
             )?;
             id
         };
+        let next = follow_up
+            .as_deref()
+            .map(|request| request.spend_hop(&tx))
+            .transpose()?;
         tx.commit()?;
+        if let (Some(request), Some(next)) = (follow_up, next) {
+            *request = next;
+        }
         Ok(ScheduledJob {
             id,
             project_id: project_id.into(),
@@ -724,25 +732,37 @@ mod tests {
             access: Vec::new(),
             remaining_hops: Some(5),
         };
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('chat','Chat',1,2)",
+                [],
+            )
+            .unwrap();
+        let mut request = store
+            .open_request("chat", "follow", crate::RequestBudget::new(4))
+            .unwrap();
         for _ in 0..3 {
             store
-                .save_self_follow_up(&project.id, settings.clone(), now)
+                .save_self_follow_up(&mut request, &project.id, settings.clone(), now)
                 .unwrap();
         }
         store.enqueue_due_jobs(run_at).unwrap();
         settings.schedule.descriptor.as_mut().unwrap().run_at =
             Some(run_at + TimeDelta::minutes(20));
         assert!(matches!(
-            store.save_self_follow_up(&project.id, settings.clone(), run_at),
+            store.save_self_follow_up(&mut request, &project.id, settings.clone(), run_at),
             Err(StoreError::Conflict(_))
         ));
+        assert_eq!(request.budget.hops_used, 3);
         let (job, id) = store.runnable_jobs().unwrap().pop().unwrap();
         store
             .cancel_scheduled_run(&project.id, &job.id, &id)
             .unwrap();
         assert!(
             store
-                .save_self_follow_up(&project.id, settings, run_at)
+                .save_self_follow_up(&mut request, &project.id, settings, run_at)
                 .is_ok()
         );
     }

@@ -354,7 +354,7 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
             startup_cancel: None,
             extra_env: vec![("MH_TEST_OMIT_MODELS_FOR".into(), method.into())],
             mcp_bridge_spec: None,
-            orchestrator_mcp_tools: false,
+            mcp_role: Default::default(),
             rules: Arc::new(RwLock::new(Vec::new())),
         };
         let failed = supervisor
@@ -417,7 +417,7 @@ async fn claude_rotation_replaces_an_idle_client_and_resumes_its_conversation() 
         startup_cancel: None,
         extra_env: Vec::new(),
         mcp_bridge_spec: None,
-        orchestrator_mcp_tools: false,
+        mcp_role: Default::default(),
         rules: Arc::new(RwLock::new(Vec::new())),
     };
     let first = sup
@@ -466,7 +466,7 @@ async fn cancellation_interrupts_a_stalled_acp_initialize() {
             marker.display().to_string(),
         )],
         mcp_bridge_spec: None,
-        orchestrator_mcp_tools: false,
+        mcp_role: Default::default(),
         rules: Arc::new(RwLock::new(Vec::new())),
     };
     let callbacks = Arc::new(NoopCallbacks {
@@ -526,7 +526,7 @@ async fn acp_config_options_diff_capture_and_cancel() {
                 startup_cancel: None,
                 extra_env: vec![("MH_TEST_EMPTY_SET_CONFIG_RESPONSE".into(), "1".into())],
                 mcp_bridge_spec: None,
-                orchestrator_mcp_tools: false,
+                mcp_role: Default::default(),
                 rules: Arc::new(RwLock::new(Vec::new())),
             },
             cb.clone(),
@@ -648,7 +648,7 @@ async fn refreshing_claude_credentials_keeps_a_worker_that_is_about_to_start_its
                 startup_cancel: None,
                 extra_env: Vec::new(),
                 mcp_bridge_spec: None,
-                orchestrator_mcp_tools: false,
+                mcp_role: Default::default(),
                 rules: Arc::new(RwLock::new(Vec::new())),
             },
             cb.clone(),

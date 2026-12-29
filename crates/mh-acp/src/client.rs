@@ -1035,6 +1035,18 @@ impl AcpClient {
         }
     }
 
+    pub(crate) async fn read_workspace_text(
+        &self,
+        turn: &str,
+        path: &str,
+        line: u32,
+        limit: u32,
+    ) -> Result<Value, AcpError> {
+        self.broker
+            .read_workspace_text(turn, path, line, limit)
+            .await
+    }
+
     pub async fn cancel(&self) -> Result<(), AcpError> {
         if let Some(stream) = self.active_stream.lock().await.as_mut() {
             stream.codex_permissions.stopped = true;

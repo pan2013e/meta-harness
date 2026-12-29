@@ -37,6 +37,26 @@ async fn codex_refusals_in_consults_and_side_chats_keep_their_reason() {
     )
     .await;
     let child_id = child["session"]["id"].as_str().unwrap();
+    let workspace = engine
+        .session_workspace(&engine.store.get_session(sid).unwrap())
+        .await
+        .unwrap();
+    std::fs::write(
+        workspace.join("notes.txt"),
+        "first line\nreadable page\nlast line\n",
+    )
+    .unwrap();
+    let read = r#"[MOCK:MCP tool="workspace_read_text" permission="codex" args={"path":"notes.txt","line":2,"limit":1}]"#;
+    let (_, normal) = engine
+        .execute_member_turn(
+            sid,
+            "ordinary-turn",
+            task_for("codex", read),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert!(!normal.contains("readable page"), "{normal}");
     for session in [sid, child_id] {
         let purpose = || {
             if session == sid {
@@ -78,6 +98,49 @@ async fn codex_refusals_in_consults_and_side_chats_keep_their_reason() {
             .await
             .unwrap();
         assert_eq!(answer, "Command declined, continuing without it");
+        let (_, page) = engine
+            .execute_member_turn(
+                session,
+                "read-only-page",
+                task_for(
+                    "codex",
+                    &format!("[MOCK:BWRAP_FAILURE] [MOCK:CODEX_REFUSAL] {read}"),
+                ),
+                purpose(),
+            )
+            .await
+            .unwrap();
+        assert!(page.contains("readable page"), "{page}");
+        let private = r#"[MOCK:MCP tool="workspace_read_text" permission="codex" args={"path":".git/config"}]"#;
+        let (_, denied_path) = engine
+            .execute_member_turn(
+                session,
+                "read-private",
+                task_for("codex", private),
+                purpose(),
+            )
+            .await
+            .unwrap();
+        assert!(!denied_path.contains("readable page"));
+        assert!(
+            denied_path.contains("isError") && denied_path.contains("true"),
+            "{denied_path}"
+        );
+        assert!(
+            !page.contains("first line") && !page.contains("last line"),
+            "{page}"
+        );
+        assert!(
+            execute_mcp_tool(
+                &engine,
+                session,
+                "codex",
+                "workspace_read_text",
+                json!({"path":"notes.txt"})
+            )
+            .await
+            .is_err()
+        );
         let read_skill = r#"[MOCK:MCP tool="skill_read" permission="codex" args={"skill":"meta-harness-docs","path":"references/architecture-and-crates.md"}]"#;
         let (_, mismatched) = engine
             .execute_member_turn(

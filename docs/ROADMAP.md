@@ -69,7 +69,7 @@ The exact request that ended each turn was not recorded, so the first task is a 
 - [ ] Where worker isolation already enforces read-only access, use the adapter's mode for a sandbox provided by the host. First confirm that files, network and processes are limited for every child process.
 - [x] The agent that asked is told the actual reason
 
-The base container does not enforce network isolation for all descendants. Keep the Codex sandbox enabled. A [read-only file operation](READ-ONLY-FILES.md) is proposed separately.
+The base container does not enforce network isolation for all descendants. Keep the Codex sandbox enabled. Consults and interactive side chats can use a [read-only file operation](READ-ONLY-FILES.md) without a shell. The real harness checks remain open.
 
 **Finished when** a consult to each harness can read files and answer in the single container and on native installs, and the same tests pass for read-only side chats.
 

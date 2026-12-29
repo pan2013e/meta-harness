@@ -1203,6 +1203,8 @@ fn make_rel_path(target: &Path, root: &Path) -> String {
         .replace('\\', "/")
 }
 
+mod workspace_text;
+
 const MAX_BROKER_TEXT: usize = 8 * 1024 * 1024;
 
 fn text_too_large() -> std::io::Error {
@@ -1901,6 +1903,107 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(new_file).unwrap(), "changed");
+    }
+
+    #[tokio::test]
+    async fn workspace_text_stays_in_the_active_read_only_checkout_even_with_full_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let checkout = root.join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(root.join("outside"), "private").unwrap();
+        std::fs::write(checkout.join("notes"), "one\r\ntwo\nthree").unwrap();
+        std::fs::write(checkout.join("binary"), [0, 1, 2]).unwrap();
+        std::fs::write(checkout.join("long"), "x".repeat(65537)).unwrap();
+        std::fs::write(checkout.join("bad"), [0xff]).unwrap();
+        for dir in [".git", ".meta-harness", ".vfs-upper"] {
+            std::fs::create_dir(checkout.join(dir)).unwrap();
+            std::fs::write(checkout.join(dir).join("data"), "private").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("outside"), checkout.join("link")).unwrap();
+        #[cfg(windows)]
+        junction::create(&root, checkout.join("junction")).unwrap();
+        let active_turn_id = Arc::new(RwLock::new(Some("current".to_string())));
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                effective_scope: Arc::new(RwLock::new(
+                    mh_core::EffectiveAccessScope::resolve(
+                        &mh_core::AccessScopeSpec {
+                            read_only: true,
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .unwrap(),
+                )),
+                fs_isolation: None,
+                session_id: "s".into(),
+                member_handle: "reader".into(),
+                project_root: root.clone(),
+                member_worktree: checkout.clone(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::FullAccess,
+                active_turn_id: active_turn_id.clone(),
+                rules: Default::default(),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+        let read = async |path: &str, line: u32, limit: u32| {
+            broker
+                .read_workspace_text("current", path, line, limit)
+                .await
+        };
+        let first = read("notes", 1, 2).await.unwrap();
+        assert_eq!(first["content"], "one\ntwo");
+        assert_eq!(first["next_line"], 3);
+        let last = read("notes", 3, 1).await.unwrap();
+        assert_eq!(last["content"], "three");
+        assert!(last["next_line"].is_null());
+        for path in [
+            "",
+            ".",
+            "..",
+            "/outside",
+            "../outside",
+            "dir/../notes",
+            "C:/outside",
+            "notes:stream",
+            "a\\b",
+            ".git/data",
+            ".GIT/data",
+            ".meta-harness/data",
+            ".vfs-upper/data",
+            "link",
+            "junction/outside",
+            "binary",
+            "bad",
+            "long",
+            "missing",
+        ] {
+            let error = read(path, 1, 1).await.unwrap_err().to_string();
+            assert!(
+                !error.contains(root.to_str().unwrap()),
+                "{path} leaked host details"
+            );
+        }
+        assert!(read("notes", 0, 10).await.is_err());
+        assert!(read("notes", 1, 0).await.is_err());
+        assert!(read("notes", 1, u32::MAX).await.is_err());
+        *active_turn_id.write().await = Some("later".into());
+        assert!(matches!(
+            read("notes", 1, 2).await,
+            Err(AcpError::Cancelled)
+        ));
+        *active_turn_id.write().await = None;
+        assert!(read("notes", 1, 2).await.is_err());
     }
 
     #[tokio::test]

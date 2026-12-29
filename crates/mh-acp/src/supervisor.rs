@@ -28,6 +28,15 @@ use crate::{AcpError, TurnActivity};
 mod catalog;
 pub use catalog::{RemoteCatalogProbe, builtin_adapter_catalog};
 
+/// ACP clients can cache the switch catalog when the session starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum McpRole {
+    #[default]
+    Executor,
+    Orchestrator,
+    Consult,
+}
+
 #[derive(Debug, Clone)]
 pub struct MemberSpawnSpec {
     pub session_id: String,
@@ -43,7 +52,7 @@ pub struct MemberSpawnSpec {
     pub startup_cancel: Option<watch::Receiver<u64>>,
     pub extra_env: Vec<(String, String)>,
     pub mcp_bridge_spec: Option<McpServerSpec>,
-    pub orchestrator_mcp_tools: bool,
+    pub mcp_role: McpRole,
     pub effective_scope: mh_core::EffectiveAccessScope,
     pub fs_isolation: Option<crate::FsIsolationPolicy>,
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
@@ -71,7 +80,7 @@ pub struct ManagedMemberClient {
     member_worktree: PathBuf,
     permission_policy: PermissionPolicy,
     approval_provider: Option<&'static str>,
-    orchestrator_mcp_tools: bool,
+    mcp_role: McpRole,
     effective_scope: mh_core::EffectiveAccessScope,
     fs_isolation: Option<crate::FsIsolationPolicy>,
     adapter_id: String,
@@ -368,7 +377,7 @@ impl AcpSupervisor {
             if let Some(existing) = clients.get(&key)
                 && existing.member_worktree == spec.member_worktree
                 && existing.permission_policy == spec.permission_policy
-                && existing.orchestrator_mcp_tools == spec.orchestrator_mcp_tools
+                && existing.mcp_role == spec.mcp_role
                 && existing
                     .effective_scope
                     .same_permissions(&spec.effective_scope)
@@ -565,7 +574,7 @@ impl AcpSupervisor {
             member_worktree: spec.member_worktree,
             permission_policy: spec.permission_policy,
             approval_provider,
-            orchestrator_mcp_tools: spec.orchestrator_mcp_tools,
+            mcp_role: spec.mcp_role,
             effective_scope: spec.effective_scope,
             fs_isolation: spec.fs_isolation,
             adapter_id: spec.adapter_id,
@@ -699,6 +708,28 @@ impl AcpSupervisor {
             })
             .await;
         }
+    }
+
+    pub async fn read_workspace_text(
+        &self,
+        session_id: &str,
+        handle: &str,
+        turn: &str,
+        path: &str,
+        line: u32,
+        limit: u32,
+    ) -> Result<serde_json::Value, AcpError> {
+        let member = self
+            .clients
+            .lock()
+            .await
+            .get(&(session_id.to_owned(), handle.to_owned()))
+            .cloned()
+            .ok_or(AcpError::Cancelled)?;
+        member
+            .client
+            .read_workspace_text(turn, path, line, limit)
+            .await
     }
 
     pub async fn get_discovered_options(

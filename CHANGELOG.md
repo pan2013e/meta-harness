@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Let consults and interactive read-only side chats inspect a bounded page of workspace text through the existing broker without starting a shell. Keep the Codex sandbox enabled.
+
 ### Maintenance
 
+- Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.
 - Keep Git publication preparation and journal creation together in the worktree broker.
 - Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
 - Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.

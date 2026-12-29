@@ -82,7 +82,7 @@ impl SwitchEngine {
                     startup_cancel: None,
                     extra_env: Vec::new(),
                     mcp_bridge_spec: None,
-                    orchestrator_mcp_tools: false,
+                    mcp_role: Default::default(),
                     rules: Arc::new(RwLock::new(Vec::new())),
                 },
                 native_id,
@@ -271,7 +271,7 @@ impl SwitchEngine {
                         extra_env: Vec::new(),
                         // The bridge is attached when the committed fork is first opened.
                         mcp_bridge_spec: None,
-                        orchestrator_mcp_tools: false,
+                        mcp_role: Default::default(),
                         rules: Arc::new(RwLock::new(Vec::new())),
                     };
                     match self.supervisor.fork_member(spec, &acp_source).await {

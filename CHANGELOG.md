@@ -8,6 +8,7 @@
 
 ### Maintenance
 
+- Preserve the calling turn on dispatch cards and link sequential and parallel assignments after confirmation, including after restart.
 - Keep a separate handoff record for each message when a busy peer handles several messages together.
 - Record the caller, helper and outcome of each consultation in its request, including interrupted turns. Keep full answers separate from the compact trajectory summary.
 - Group request reservations, hop checks and Continue in the switch router.

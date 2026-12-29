@@ -111,7 +111,7 @@ impl SwitchEngine {
 
         chain.request = commit(&chain.request)?;
         for dispatch in pending_specs {
-            if let Some(message) = dispatch.peer_message {
+            if let DispatchOrigin::Peer(message) = dispatch.origin {
                 chain.queue_peer_handoff(dispatch.spec, message);
             }
         }

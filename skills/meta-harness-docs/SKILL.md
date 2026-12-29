@@ -1,6 +1,6 @@
 ---
 name: meta-harness-docs
-version: 3.0.19
+version: 3.0.20
 title: Meta-Harness Docs
 description: Coordinate with agents inside Meta-Harness, use the workspace and collaboration tools, or find repository guidance when developing Meta-Harness itself.
 ---

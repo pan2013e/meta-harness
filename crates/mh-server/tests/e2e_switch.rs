@@ -4907,7 +4907,7 @@ async fn integration_writer_can_consult_readers_and_cancel_dropped_consults() {
         ),
         TurnPurpose::OrchestratorTriage,
     );
-    wait_for_prompt("codex").await;
+    let writer_turn = wait_for_prompt("codex").await;
     let runtime = engine.runtime(sid).await.unwrap();
     assert!(runtime.integration_checkout.try_read().is_err());
 
@@ -4972,6 +4972,31 @@ async fn integration_writer_can_consult_readers_and_cancel_dropped_consults() {
     );
     assert!(runtime.integration_checkout.try_read().is_err());
 
+    // The optional context supplied by a caller is not the turn that asked.
+    let handoffs = || {
+        engine
+            .store
+            .request_handoffs(sid, "consult-reservation")
+            .unwrap()
+    };
+    let active = handoffs();
+    assert_eq!(active.len(), 2);
+    let reader_link = active
+        .iter()
+        .find(|link| link.helper_turn_id == reader_turn)
+        .unwrap();
+    assert_eq!(reader_link.caller_turn_id, writer_turn);
+    assert!(reader_link.waits);
+    assert!(reader_link.result.is_none());
+    let nested_link = active
+        .iter()
+        .find(|link| link.helper_turn_id == nested["turn_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(nested_link.caller_turn_id, reader_turn);
+    assert!(nested_link.waits);
+    assert_eq!(nested_link.result.as_deref(), nested["answer"].as_str());
+    assert_eq!(nested_link.status, TurnStatus::Completed);
+
     reader.abort();
     assert!(reader.await.unwrap_err().is_cancelled());
     tokio::time::timeout(FIXTURE_TIMEOUT, async {
@@ -4988,6 +5013,20 @@ async fn integration_writer_can_consult_readers_and_cancel_dropped_consults() {
     })
     .await
     .unwrap();
+    let ended = handoffs();
+    assert_eq!(ended.len(), 2);
+    let cancelled = ended
+        .iter()
+        .find(|link| link.helper_turn_id == reader_turn)
+        .unwrap();
+    assert_eq!(cancelled.status, TurnStatus::Cancelled);
+    assert!(
+        cancelled
+            .result
+            .as_deref()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert!(ended.contains(nested_link));
     let mut graph = runtime.wait_for_graph.lock().await;
     graph.try_acquire_edge("claude", "codex").unwrap();
     graph.release_edge("claude", "codex");
@@ -9430,6 +9469,7 @@ async fn busy_peer_batches_handoffs_and_keeps_its_chain_overrides() {
     assert_eq!(peer["active_effort"], "high");
     assert!(peer["default_effort"].is_null());
 
+    let mut posted = Vec::new();
     for content in [
         r#"[MOCK:PROGRESS text="Handled first request"]"#,
         r#"[MOCK:REPLY text="Handled second request"]"#,
@@ -9445,6 +9485,7 @@ async fn busy_peer_batches_handoffs_and_keeps_its_chain_overrides() {
             .unwrap();
         assert_eq!(message.turn_id.as_deref(), Some(claude_turn.as_str()));
         assert_eq!(message.recipients, ["codex"]);
+        posted.push(message.id);
     }
     std::fs::write(gate, "").unwrap();
     let (first, second) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
@@ -9475,6 +9516,26 @@ async fn busy_peer_batches_handoffs_and_keeps_its_chain_overrides() {
     let followup = engine.store.get_trajectory(&second).unwrap();
     assert_eq!(followup.model.as_deref(), Some("mock-pro"));
     assert_eq!(followup.effort.as_deref(), Some("high"));
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while engine.store.get_trajectory(&second).unwrap().status == mh_core::TurnStatus::Running {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let links = engine
+        .store
+        .request_handoffs(sid, &kickoff.chain_id)
+        .unwrap();
+    assert_eq!(links.len(), 2);
+    for (link, message_id) in links.iter().zip(posted) {
+        assert_eq!(link.source_message_id.as_ref(), Some(&message_id));
+        assert_eq!(link.caller_turn_id, claude_turn);
+        assert_eq!(link.helper_turn_id, second);
+        assert!(!link.waits);
+        assert_eq!(link.status, mh_core::TurnStatus::Completed);
+        assert!(link.result.as_ref().is_some_and(|value| !value.is_empty()));
+    }
     assert_eq!(
         engine
             .store
@@ -10377,6 +10438,12 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
         switch
             .store
             .start_trajectory(mh_store::StartTrajectoryParams {
+                request_id: switch
+                    .store
+                    .open_request(sid, "fixture-activity", mh_store::RequestBudget::new(6))
+                    .unwrap()
+                    .id,
+                source: Default::default(),
                 turn_id: None,
                 session_id: sid.to_owned(),
                 member_handle: "codex".to_owned(),
@@ -10626,6 +10693,12 @@ async fn side_chat_uses_parent_checkout_and_reads_live_parent_activity() {
     let trajectory = engine
         .store
         .start_trajectory(mh_store::StartTrajectoryParams {
+            request_id: engine
+                .store
+                .open_request(parent_id, "side-parent", mh_store::RequestBudget::new(6))
+                .unwrap()
+                .id,
+            source: Default::default(),
             turn_id: None,
             session_id: parent_id.into(),
             member_handle: "codex".into(),

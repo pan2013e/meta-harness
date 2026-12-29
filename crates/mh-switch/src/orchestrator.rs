@@ -257,8 +257,4 @@ fn format_opts_summary(opts: &[DiscoveredConfigOption]) -> String {
         .join("; ")
 }
 
-pub fn truncate_str(s: &str, max_chars: usize) -> String {
-    s.char_indices()
-        .nth(max_chars)
-        .map_or_else(|| s.to_owned(), |(end, _)| format!("{}...", &s[..end]))
-}
+pub use mh_core::truncate_str;

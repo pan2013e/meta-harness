@@ -151,6 +151,7 @@ impl SwitchEngine {
                 deadline,
             },
             TurnContext::Consult {
+                caller_turn_id: turn.turn_id.clone(),
                 cancellation: signal.clone(),
                 checkout: turn.checkout.clone(),
             },

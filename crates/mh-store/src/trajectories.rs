@@ -16,6 +16,11 @@ use crate::{Store, StoreError, now_millis};
 pub(crate) fn fail_running_trajectories(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<usize, StoreError> {
+    tx.execute(
+        "UPDATE handoffs SET result='Interrupted by server restart.'
+         WHERE result IS NULL AND helper_turn_id IN (SELECT turn_id FROM turn_trajectories WHERE status='running')",
+        [],
+    )?;
     Ok(tx.execute(
         "UPDATE turn_trajectories
          SET status = 'failed', finished_at = ?1,
@@ -29,6 +34,8 @@ pub(crate) fn fail_running_trajectories(
 pub struct StartTrajectoryParams {
     pub turn_id: Option<String>,
     pub session_id: String,
+    pub request_id: String,
+    pub source: crate::TurnSource,
     pub member_handle: String,
     pub adapter_id: String,
     pub model: Option<String>,
@@ -114,8 +121,9 @@ impl Store {
             .turn_id
             .unwrap_or_else(|| format!("turn_{}", uuid::Uuid::new_v4().simple()));
         let started_at = now_millis();
-        let conn = self.conn()?;
-        conn.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO turn_trajectories (
                 turn_id, session_id, member_handle, adapter_id, model, effort,
                 worktree_branch, status, summary, touched_files, diff_stat_json, started_at
@@ -131,6 +139,8 @@ impl Store {
                 started_at,
             ],
         )?;
+        crate::handoffs::record_turn(&tx, &p.session_id, &p.request_id, &turn_id, &p.source)?;
+        tx.commit()?;
         self.trajectory_activity().insert(
             turn_id.clone(),
             LiveActivity {
@@ -219,7 +229,7 @@ impl Store {
         &self,
         turn_id: &str,
         status: TurnStatus,
-        summary: &str,
+        result: &str,
         touched_files: &[String],
         diff_stat: &DiffStat,
         head_commit_sha: Option<&str>,
@@ -227,8 +237,14 @@ impl Store {
         let finished_at = now_millis();
         let touched_json = serde_json::to_string(touched_files)?;
         let stat_json = serde_json::to_string(diff_stat)?;
-        let conn = self.conn()?;
-        conn.execute(
+        let summary = if status == TurnStatus::Completed {
+            mh_core::truncate_str(result, 400)
+        } else {
+            result.to_owned()
+        };
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE turn_trajectories
              SET status = ?1, summary = ?2, touched_files = ?3,
                  diff_stat_json = ?4, head_commit_sha = COALESCE(?5, head_commit_sha),
@@ -244,6 +260,11 @@ impl Store {
                 turn_id,
             ],
         )?;
+        tx.execute(
+            "UPDATE handoffs SET result=?2 WHERE helper_turn_id=?1 AND result IS NULL",
+            params![turn_id, result],
+        )?;
+        tx.commit()?;
         self.trajectory_activity().remove(turn_id);
         drop(conn);
         self.get_trajectory(turn_id)
@@ -591,6 +612,11 @@ mod tests {
             .unwrap();
         let turn = store
             .start_trajectory(StartTrajectoryParams {
+                request_id: store
+                    .open_request(&session.id, "fixture", crate::RequestBudget::new(6))
+                    .unwrap()
+                    .id,
+                source: Default::default(),
                 turn_id: None,
                 session_id: session.id,
                 member_handle: "fixture".to_owned(),
@@ -601,6 +627,155 @@ mod tests {
             })
             .unwrap();
         (store, turn)
+    }
+
+    #[test]
+    fn peer_batch_records_every_source_and_rolls_back_an_invalid_batch() {
+        use crate::{NewMessageParams, TurnSource};
+        use mh_core::{MessageKind, SenderKind};
+        let (store, caller) = fixture();
+        let session = &caller.session_id;
+        let post = |target: &str| {
+            store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.clone(),
+                    chain_id: "fixture".into(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::Member,
+                    sender_id: "fixture".into(),
+                    recipients: vec![target.into()],
+                    kind: MessageKind::Text,
+                    content: "Review".into(),
+                    turn_id: Some(caller.turn_id.clone()),
+                    metadata: json!({"via":"mcp_chat_send_message"}),
+                })
+                .unwrap()
+                .id
+        };
+        let first = post("reader");
+        let second = post("reader");
+        let unrelated = post("other");
+        let start = |messages| {
+            store.start_trajectory(StartTrajectoryParams {
+                session_id: session.clone(),
+                request_id: "fixture".into(),
+                source: TurnSource::PeerMessages(messages),
+                turn_id: Some("batch".into()),
+                member_handle: "reader".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+        };
+        assert!(start(vec![first.clone(), unrelated]).is_err());
+        assert!(store.get_trajectory("batch").is_err());
+        assert!(
+            store
+                .request_handoffs(session, "fixture")
+                .unwrap()
+                .is_empty()
+        );
+        start(vec![first.clone(), second.clone()]).unwrap();
+        store
+            .finish_trajectory(
+                "batch",
+                TurnStatus::Failed,
+                "Reader unavailable",
+                &[],
+                &DiffStat::default(),
+                None,
+            )
+            .unwrap();
+        let links = store.request_handoffs(session, "fixture").unwrap();
+        assert_eq!(links.len(), 2);
+        for (link, id) in links.iter().zip([first, second]) {
+            assert_eq!(link.source_message_id.as_deref(), Some(id.as_str()));
+            assert_eq!(link.caller_turn_id, caller.turn_id);
+            assert_eq!(link.helper_turn_id, "batch");
+            assert!(!link.waits);
+            assert_eq!(link.status, TurnStatus::Failed);
+            assert_eq!(link.result.as_deref(), Some("Reader unavailable"));
+        }
+    }
+
+    #[test]
+    fn a_consult_keeps_the_full_answer_and_a_short_trajectory_summary() {
+        let (store, caller) = fixture();
+        let helper = store
+            .start_trajectory(StartTrajectoryParams {
+                session_id: caller.session_id.clone(),
+                request_id: "fixture".into(),
+                source: crate::TurnSource::Consult(caller.turn_id),
+                turn_id: None,
+                member_handle: "reader".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap();
+        let prefix = "📚".repeat(400);
+        let result = format!("{prefix} keep the final line");
+        let finished = store
+            .finish_trajectory(
+                &helper.turn_id,
+                TurnStatus::Completed,
+                &result,
+                &[],
+                &DiffStat::default(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(finished.summary, format!("{prefix}..."));
+        let links = store
+            .request_handoffs(&caller.session_id, "fixture")
+            .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].result.as_deref(), Some(result.as_str()));
+    }
+
+    #[test]
+    fn consult_links_are_scoped_and_survive_interrupted_turns() {
+        let (store, caller) = fixture();
+        let sid = &caller.session_id;
+        let params = |request: &str, id: &str| StartTrajectoryParams {
+            turn_id: Some(id.into()),
+            session_id: sid.clone(),
+            request_id: request.into(),
+            source: crate::TurnSource::Consult(caller.turn_id.clone()),
+            member_handle: "reader".into(),
+            adapter_id: "codex".into(),
+            model: None,
+            effort: None,
+            worktree_branch: None,
+        };
+        store
+            .open_request(sid, "other", crate::RequestBudget::new(6))
+            .unwrap();
+        assert!(store.start_trajectory(params("other", "wrong")).is_err());
+        assert!(store.get_trajectory("wrong").is_err());
+        store.start_trajectory(params("fixture", "reader")).unwrap();
+        let links = || store.request_handoffs(sid, "fixture").unwrap();
+        let running = links();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].caller_turn_id, caller.turn_id);
+        assert_eq!(running[0].helper_turn_id, "reader");
+        assert_eq!(running[0].status, TurnStatus::Running);
+        assert!(running[0].result.is_none());
+        assert!(running[0].waits);
+        assert!(store.request_handoffs(sid, "other").unwrap().is_empty());
+        assert_eq!(store.reconcile_startup_state().unwrap().failed_turns, 2);
+        let failed = links();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].status, TurnStatus::Failed);
+        assert_eq!(
+            failed[0].result.as_deref(),
+            Some("Interrupted by server restart.")
+        );
+        assert_eq!(store.reconcile_startup_state().unwrap().failed_turns, 0);
+        assert_eq!(links(), failed);
     }
 
     #[test]

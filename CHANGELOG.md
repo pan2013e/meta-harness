@@ -8,6 +8,8 @@
 
 ### Maintenance
 
+- Keep a separate handoff record for each message when a busy peer handles several messages together.
+- Record the caller, helper and outcome of each consultation in its request, including interrupted turns. Keep full answers separate from the compact trajectory summary.
 - Group request reservations, hop checks and Continue in the switch router.
 - Keep pending peer handoff selection and recovery beside the peer message handler.
 

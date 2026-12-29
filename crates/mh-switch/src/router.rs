@@ -139,6 +139,7 @@ enum TurnContext {
         source: String,
     },
     Consult {
+        caller_turn_id: String,
         cancellation: watch::Sender<u64>,
         checkout: Option<Arc<IntegrationLease>>,
     },
@@ -2675,6 +2676,7 @@ impl SwitchEngine {
                 TurnContext::Consult {
                     cancellation,
                     checkout,
+                    ..
                 } => (Some(cancellation), checkout.as_ref()),
                 TurnContext::PlanTask(signal, _) => (Some(signal), None),
                 _ => (None, None),
@@ -3070,6 +3072,16 @@ impl SwitchEngine {
             };
 
             let traj = self.store.start_trajectory(StartTrajectoryParams {
+                request_id: chain_id.to_owned(),
+                source: match &context {
+                    TurnContext::Consult { caller_turn_id, .. } => {
+                        mh_store::TurnSource::Consult(caller_turn_id.clone())
+                    }
+                    TurnContext::PeerHandoff(_) => mh_store::TurnSource::PeerMessages(
+                        handoffs.iter().map(|message| message.id.clone()).collect(),
+                    ),
+                    _ => mh_store::TurnSource::Independent,
+                },
                 turn_id: Some(turn_id),
                 session_id: session_id.to_string(),
                 member_handle: member.handle.clone(),
@@ -3986,7 +3998,6 @@ impl SwitchEngine {
                         .iter()
                         .cloned()
                         .collect();
-                    let summary_short = truncate_str(&reply_text, 400);
                     let has_published_worker_git = published_head.is_some();
                     let head_sha = if has_published_worker_git {
                         published_head
@@ -3996,7 +4007,7 @@ impl SwitchEngine {
                     if let Err(error) = self.store.finish_trajectory(
                         &turn_id,
                         TurnStatus::Completed,
-                        &summary_short,
+                        &reply_text,
                         &touched,
                         &DiffStat::default(),
                         head_sha.as_deref(),
@@ -5435,6 +5446,16 @@ mod reclamation_tests {
             engine
                 .store
                 .start_trajectory(StartTrajectoryParams {
+                    request_id: engine
+                        .store
+                        .open_request(
+                            &session.id,
+                            "baseline-test",
+                            mh_store::RequestBudget::new(6),
+                        )
+                        .unwrap()
+                        .id,
+                    source: Default::default(),
                     turn_id: Some(turn_id.into()),
                     session_id: session.id.clone(),
                     member_handle: "mock".into(),
@@ -5820,6 +5841,12 @@ mod prompt_and_tool_scope_tests {
         let turn = engine
             .store
             .start_trajectory(StartTrajectoryParams {
+                request_id: engine
+                    .store
+                    .open_request(&session.id, "stream", mh_store::RequestBudget::new(6))
+                    .unwrap()
+                    .id,
+                source: Default::default(),
                 turn_id: None,
                 session_id: session.id.clone(),
                 member_handle: "reviewer".into(),
@@ -6390,6 +6417,12 @@ mod prompt_and_tool_scope_tests {
             engine
                 .store
                 .start_trajectory(StartTrajectoryParams {
+                    request_id: engine
+                        .store
+                        .open_request(&session.id, "c_1", mh_store::RequestBudget::new(6))
+                        .unwrap()
+                        .id,
+                    source: Default::default(),
                     turn_id: Some(turn_id.into()),
                     session_id: session.id.clone(),
                     member_handle: handle.into(),

@@ -40,10 +40,11 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await openWorkspace(page, workspace, hasTouch);
   await expect(page.getByRole("separator", { name: "New messages" })).toBeVisible();
 
-  const originalFileDiff = page.waitForResponse(response => {
+  const waitForReview = () => page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.pathname.endsWith("/diff/file") && url.searchParams.get("review_head") === failed.revision?.head;
   });
+  const originalFileDiff = waitForReview();
   await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   const pinned = await originalFileDiff;
   expect(pinned.ok()).toBe(true);
@@ -60,7 +61,11 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await page.route("**/diff/file?**", route => route.fulfill({ status: 409, json: { error: "The review changed. Refresh to see the current diff." } }), { times: 1 });
   await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   await expect(files.getByRole("alert")).toContainText("The review changed");
+  const refreshed = waitForReview();
   await files.getByRole("button", { name: "Refresh review" }).click();
+  const refreshedFile = await refreshed;
+  expect(refreshedFile.status()).toBe(200);
+  expect((await refreshedFile.json()).diff.modified_content).toBe("bad");
   await expect(files.locator(".modified .view-lines:not(.line-delete)").getByText("bad", { exact: true }).first()).toBeVisible();
   await showDiffActions(page);
   await page.getByRole("button", { name: "Close diff review" }).click();

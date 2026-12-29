@@ -54,6 +54,15 @@ export default class BrowserShards {
     }
     this.valid = true;
   }
+
+  onTestEnd(test, result) {
+    if (result.retry > 0 || result.status !== "passed") {
+      const reason = result.retry > 0 ? "unreliable (retry)" : result.status;
+      console.error(`Browser test ${reason}: ${test.titlePath().join(" › ")}`);
+      this.valid = false;
+    }
+  }
+
   onEnd() {
     if (!this.valid) return { status: "failed" };
   }

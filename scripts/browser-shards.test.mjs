@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { distribute } from "./browser-shards.mjs";
+import BrowserShards, { distribute } from "./browser-shards.mjs";
 
 const cases = Array.from({ length: 70 }, (_, i) => ({
   name: "[desktop-chromium] › sample.spec.ts › test " + i,
@@ -33,4 +33,16 @@ test("rejects ambiguous names, duplicate cases and invalid plans", () => {
   assert.throws(() => distribute(cases, 0, 1));
   assert.throws(() => distribute(cases, 1, 0));
   assert.throws(() => distribute([], 3, 2));
+});
+
+test("requires a first-attempt pass for every planned case", t => {
+  const record = t.mock.method(console, "error", () => {});
+  for (const [status, retry] of [["skipped", 0], ["passed", 1], ["interrupted", 0], ["passed", 0]]) {
+    const reporter = new BrowserShards();
+    reporter.valid = true;
+    reporter.onTestEnd({ titlePath: () => ["sample"] }, { status, retry });
+    if (retry === 0 && status === "passed") assert.equal(reporter.onEnd(), undefined);
+    else assert.equal(reporter.onEnd().status, "failed");
+  }
+  assert.equal(record.mock.callCount(), 3);
 });

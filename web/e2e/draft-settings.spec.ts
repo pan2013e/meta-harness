@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fixtureGit, clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
+import { fixtureGit, clickWorkspaceAction, openWorkspace, selectEditorText, sendChatMessage, test } from "./fixtures";
 
 test("keeps new chat preferences in the draft until first send", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -80,9 +80,7 @@ test("shares the selected mode across the welcome screen and settings and saves 
   await expect(save).toBeVisible();
   if (!hasTouch) {
     await page.locator(".monaco-editor .view-lines").click();
-    // Monaco uses the browser's platform. Desktop WebKit emulates a Mac even on Windows.
-    const mac = await page.evaluate(() => navigator.userAgent.includes("Macintosh"));
-    await page.keyboard.press(mac ? "Meta+a" : "Control+a");
+    await selectEditorText(page);
     await page.keyboard.insertText("Direct edit in shared mode");
     await save.click();
     await expect(page.getByText("File saved.", { exact: true })).toBeVisible();

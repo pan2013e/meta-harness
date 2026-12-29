@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { openMemorySettings, clickWorkspaceAction, showDiffActions, openWorkspace, sendChatMessage, test } from "./fixtures";
+import { openMemorySettings, clickWorkspaceAction, showDiffActions, openWorkspace, selectEditorText, sendChatMessage, test } from "./fixtures";
 
 async function expectProjectPreview(page: Page) {
   await page.getByRole("button", { name: "Preview", exact: true }).click();
@@ -233,7 +233,7 @@ test("opens workspace files from the tree and checkpoints an edit from Quick ope
     await quickOpen.getByRole("button", { name: "preview.html", exact: true }).click();
     await page.getByRole("button", { name: "View source" }).click();
     await page.locator(".monaco-editor .view-lines").click();
-    await page.keyboard.press("ControlOrMeta+a");
+    await selectEditorText(page);
     const replacement = "<!DOCTYPE html><h1>Edited from the keyboard</h1>";
     await page.keyboard.insertText(replacement);
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();

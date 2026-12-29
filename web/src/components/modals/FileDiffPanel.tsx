@@ -12,7 +12,8 @@ import { confirm } from "../common/confirm";
 import { discardFile, workspaceChanged } from "../common/workspaceChanges";
 import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 
-const MonacoDiffPreview = lazy(() => import("./preview/MonacoDiffPreview"));
+const loadDiffEditor = () => import("./preview/MonacoDiffPreview");
+const MonacoDiffPreview = lazy(loadDiffEditor);
 
 export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
   sessionId: string;
@@ -51,6 +52,12 @@ export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
   const reviewBase = revision?.base;
   const reviewHead = revision?.head;
   const dirty = !!draft;
+
+  // Load the editor in parallel with the revision and file requests. The lazy
+  // component still owns the error if the module is unavailable when rendered.
+  useEffect(() => {
+    if (selectedPath && !selected?.binary) void loadDiffEditor().catch(() => {});
+  }, [selectedPath, selected?.binary]);
 
   useEffect(() => {
     if (!selectedPath || dirty || status !== "ready") return;

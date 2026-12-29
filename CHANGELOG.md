@@ -17,6 +17,8 @@
 
 - Keep the original request budget and Stop state across runtime cleanup and restarts. Save a plan dispatch or scheduled follow-up and its hop together.
 - Keep queued peer handoffs with different access limits in separate turns, even when they share a request and recipient.
+- Check the current diff marker after loading the icon font. Switching layouts can replace the original marker.
+- Load the diff editor alongside a text file's revision checks instead of waiting for all Git requests to finish first.
 
 - Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.
 - Decline a disallowed read-only Codex request when the adapter offers that choice. Report refusals and observed sandbox startup failures separately from Stop. Recognize the structured switch tool title used by codex-acp 2.18.0.

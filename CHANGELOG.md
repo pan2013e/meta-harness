@@ -4,6 +4,7 @@
 
 ### Added
 
+- Group helper replies with the turn that asked for them. Keep requests for attention and fallback results visible, with one expandable activity line on phones.
 - Let consults and interactive read-only side chats inspect a bounded page of workspace text through the existing broker without starting a shell. Keep the Codex sandbox enabled.
 
 - Queue a single report when the last helper finishes. Preserve the caller's access limits, spend one hop and suppress the report after Stop.

@@ -78,8 +78,8 @@ The base container does not enforce network isolation for all descendants. Keep 
 - [x] Stored requests and handoffs, as [ADR 0007](adr/0007-one-agent-answers-each-request.md) describes
 - [x] A brief for helper turns that asks for a result, not a summary for the user
 - [x] One report after all helpers have ended
-- [ ] Helper turns folded, with approvals, questions, failures and conflicts always visible
-- [ ] On a phone, one status line for all working agents instead of a label for each
+- [x] Helper turns folded, with approvals, questions, failures and conflicts always visible
+- [x] On a phone, one status line for all working agents instead of a label for each
 
 **Finished when** tests cover several called agents, nested helpers, one agent working for two requests, a message that the orchestrator answers, passes on or splits, a failed helper, two helpers ending together, Stop, a used-up hop budget, an unavailable agent and a server restart. In each case the user gets exactly one report or sees the results directly.
 

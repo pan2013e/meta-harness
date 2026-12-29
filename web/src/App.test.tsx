@@ -14,7 +14,7 @@ import { InputContextMenu } from "./components/common/InputContextMenu";
 import { SideChatPane } from "./components/chat/SideChatPane";
 import { Composer } from "./components/chat/Composer";
 import { MentionEditor, serializeMentionDom } from "./components/chat/MentionEditor";
-import { MessageRow } from "./components/chat/MessageRow";
+import { MessageRow, PermissionInlineCard } from "./components/chat/MessageRow";
 import { TurnActivityTimeline } from "./components/chat/TurnActivityTimeline";
 import { DiffReviewModal } from "./components/modals/DiffReviewModal";
 import { FilePreviewModal } from "./components/modals/FilePreviewModal";
@@ -1122,6 +1122,26 @@ describe("Chat approvals and image inputs", () => {
     expect(screen.getByRole("img", { name: file.name })).toBeTruthy();
     fireEvent.click(send);
     await waitFor(() => expect(screen.queryByRole("img", { name: file.name })).toBeNull());
+  });
+
+  it("identifies both agents on a helper approval opened from a notification", () => {
+    const prompt: PendingPermissionView = {
+      request_id: "approval", session_id: testSession.id, turn_id: "helper", member_handle: "reader",
+      title: "Review the command", tool_kind: "terminal", detail: "git status", suggested_pattern: null,
+      options: [{ option_id: "no", label: "Deny", kind: "reject_once" }], created_at: 0,
+    };
+    useAppStore.setState({
+      activeSession: testSession, pendingPermissions: [prompt],
+      requestTurns: { helper: {
+        request_id: "request", handle: "reader", helper: true, status: "running",
+        reveal: false, report_for: null, callers: [{ turn_id: "caller", handle: "codex" }],
+      } },
+    });
+    const resolve = vi.spyOn(api, "resolvePermission");
+    render(<PermissionInlineCard sessionId={testSession.id} prompt={prompt} focusOnMount />);
+    expect(screen.getByText("Permission required · @reader, working for @codex")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
+    expect(resolve).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -3336,6 +3356,23 @@ describe("UI primitives", () => {
     expect(notice?.action?.label).toBe("Push main");
     await act(async () => { notice?.action?.run(); });
     expect(push).toHaveBeenCalledExactlyOnceWith("project", { expected_branch: "main", expected_head_sha: "abc123fe" });
+  });
+
+  it("keeps live helper roles scoped to the open session and its exact turns", () => {
+    const store = useAppStore.getState();
+    useAppStore.setState({ activeSession: testSession, requestTurns: {} });
+    const helper = { request_id: "one", handle: "reader", helper: true, reveal: false,
+      callers: [{ turn_id: "lead", handle: "writer" }], report_for: null, status: "running" as const };
+    const event = { type: "chat.request_turns" as const, session_id: testSession.id, turns: { t1: helper } };
+    store.handleWsEvent({ ...event, session_id: "elsewhere" });
+    expect(useAppStore.getState().requestTurns).toEqual({});
+    store.handleWsEvent(event);
+    const owner = { ...helper, request_id: "two", callers: [], helper: false };
+    store.handleWsEvent({ ...event, turns: { t2: owner } });
+    expect(useAppStore.getState().requestTurns).toEqual({ t1: helper, t2: owner });
+    store.handleWsEvent({ ...event, turns: { t1: { ...helper, status: "completed", reveal: true } } });
+    expect(useAppStore.getState().requestTurns.t1.reveal).toBe(true);
+    expect(useAppStore.getState().requestTurns.t2).toEqual(owner);
   });
 
   it("shares an in-flight review for the same commit and keeps a newer refresh authoritative", async () => {

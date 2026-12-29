@@ -1,4 +1,5 @@
 mod chat_push;
+mod chat_turns;
 mod job_push;
 mod turn_recovery;
 pub use chat_push::ChatPushNotice;
@@ -22,7 +23,7 @@ pub use reports::ReportTarget;
 mod requests;
 pub use handoffs::{Handoff, PendingHandoff, TurnAudience, TurnSource};
 pub use prompt_state::MemberPromptState;
-pub use requests::{Request, RequestBudget};
+pub use requests::{Request, RequestBudget, StoppedRequests};
 mod scheduled_jobs;
 pub mod session_versions;
 pub mod sessions;
@@ -396,7 +397,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(store.stop_requests(&session.id, &[]).unwrap().is_empty());
+        let stopped = store.stop_requests(&session.id, &[]).unwrap();
+        assert!(stopped.cards.is_empty());
+        assert!(stopped.request_ids.is_empty());
         assert_eq!(
             store.get_message(&forked.id).unwrap().metadata["status"],
             "awaiting_confirmation",

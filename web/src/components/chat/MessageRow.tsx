@@ -7,6 +7,7 @@ import { ModelLabel } from "../common/ModelLabel";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
+import { helperLabel } from "./requestProgress";
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -620,6 +621,7 @@ export function PermissionInlineCard({
   const isPending = useChatStore((state) =>
     state.pendingPermissions.some((p) => p.request_id === prompt.request_id)
   );
+  const helper = useChatStore(state => prompt.turn_id ? helperLabel(state.requestTurns[prompt.turn_id]) : undefined);
   const setError = useChatStore((state) => state.setError);
   const resolvePermission = useChatStore((state) => state.resolvePermission);
   const [resolving, setResolving] = useState(false);
@@ -653,7 +655,7 @@ export function PermissionInlineCard({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />
-            <span>Permission required · @{prompt.member_handle}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">Permission required · {helper ?? `@${prompt.member_handle}`}</span>
           </div>
           <span className="text-2xs px-2 py-0.5 rounded-detail bg-panel border border-line text-ink-muted">
             {prompt.tool_kind}

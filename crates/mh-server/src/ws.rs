@@ -223,7 +223,8 @@ fn should_forward(
         | WsEvent::ChatMessageCompleted { message }
         | WsEvent::SwitchConsultUpdated { message, .. }
         | WsEvent::SwitchActivityPill { message, .. } => Some(message.session_id.as_str()),
-        WsEvent::ChatMessageDelta { session_id, .. }
+        WsEvent::ChatRequestTurns { session_id, .. }
+        | WsEvent::ChatMessageDelta { session_id, .. }
         | WsEvent::SwitchDispatchDecided { session_id, .. }
         | WsEvent::SwitchHopLimitPaused { session_id, .. }
         | WsEvent::MemberStatusChanged { session_id, .. }

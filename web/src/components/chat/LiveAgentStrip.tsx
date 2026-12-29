@@ -1,4 +1,5 @@
-import { Loader2, ShieldAlert, Square } from "lucide-react";
+import { ChevronUp, Loader2, ShieldAlert, Square } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useChatStore } from "../../store/chatStore";
@@ -38,23 +39,50 @@ export function LiveAgentStrip({ agents, sessionId, orchestrator, legacySkills, 
   const expanded = useChatStore(state => state.expandedTurnSteps);
   const setExpanded = useChatStore(state => state.setTurnStepsExpanded);
   const selected = agents.find(agent => agent.turnId && expanded[agent.turnId]);
+  const [openList, setOpenList] = useState(false);
+  const strip = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const multiple = agents.length > 1;
+  useEffect(() => {
+    setOpenList(false);
+  }, [multiple, sessionId]);
+  useEffect(() => {
+    if (!openList) return;
+    const outside = (event: PointerEvent) => {
+      if (!strip.current?.contains(event.target as Node)) setOpenList(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [openList]);
   const actor = (handle: string) => handle === orchestrator ? "Orchestrator" : `@${handle}`;
   if (!agents.length) return null;
-  return <section aria-label="Live agent activity"
+  return <section ref={strip} aria-label="Live agent activity"
     onKeyDown={event => {
       if (event.key === "Escape" && selected?.turnId) {
         event.stopPropagation();
         setExpanded(selected.turnId, false);
+      } else if (event.key === "Escape" && openList) {
+        event.stopPropagation();
+        setOpenList(false);
+        trigger.current?.focus();
       }
     }}
     className="relative mx-auto w-full max-w-[48rem] shrink-0 px-4 text-xs sm:px-6">
+    {multiple && <Button ref={trigger} variant="plain" aria-expanded={openList}
+      className="inline-flex min-h-11 items-center gap-2 px-1 text-ink-soft sm:hidden"
+      onClick={() => setOpenList(!openList)}>
+      <Loader2 size={14} className="text-brand-ink motion-safe:animate-spin" aria-hidden="true" />
+      {agents.length} agents active
+      <ChevronUp size={14} aria-hidden="true" className={openList ? "rotate-180" : undefined} />
+    </Button>}
+    <div className={multiple ? `${openList ? "block" : "hidden"} absolute inset-x-4 bottom-full z-20 rounded-menu bg-panel p-1 shadow-lg ring-1 ring-line-strong sm:contents` : "contents"}>
     {selected?.turnId && <div className="absolute inset-x-4 bottom-full z-20 rounded-menu bg-panel px-3 py-2 shadow-lg ring-1 ring-line-strong sm:inset-x-6">
       <div className="font-medium text-ink-soft">@{selected.handle} · Steps</div>
       <TurnActivityTimeline key={selected.turnId} turnId={selected.turnId} sessionId={sessionId} streaming
         waitingForApproval={selected.status === "waiting_permission"} intermediateNotes={[]}
         actor={actor(selected.handle)} legacySkills={legacySkills.get(selected.turnId)} livePeek />
     </div>}
-    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 sm:gap-x-3">
+    <div className="flex max-h-[35dvh] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 overflow-y-auto overscroll-contain sm:max-h-none sm:gap-x-3 sm:overflow-visible">
       {agents.map(({ handle, turnId, status, label }) => {
         const open = !!turnId && selected?.turnId === turnId;
         return <div key={handle} className="flex min-w-0 max-w-full items-center rounded-full bg-panel/70 px-1">
@@ -75,6 +103,7 @@ export function LiveAgentStrip({ agents, sessionId, orchestrator, legacySkills, 
             onClick={() => void api.cancelSession(sessionId, handle).catch(reportInAppError)} />
         </div>;
       })}
+    </div>
     </div>
   </section>;
 }

@@ -1,6 +1,7 @@
 import { Fragment, memo } from "react";
 import { ArrowUpRight, ChevronRight, ListChecks } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
+import { useChatStore } from "../../store/chatStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, SketchboardPlanRun } from "../../types/api";
 import type { ProgressEntry, RequestProgress } from "./requestProgress";
@@ -32,6 +33,12 @@ export const RequestProgressRow = memo(function RequestProgressRow({ progress, t
   progress?: RequestProgress; trace: ChatMessage[]; onJump: Jump; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
 }) {
   const issueCount = progress?.outcomes.filter(entry => entry.issue).length ?? 0;
+  const turns = useChatStore(state => state.requestTurns);
+  const helpers = new Set(trace.flatMap(message =>
+    message.turn_id && turns[message.turn_id]?.helper ? [message.turn_id] : []));
+  const working = [...helpers].filter(id => turns[id].status === "running").length;
+  const count = working || helpers.size;
+  const helperLabel = count ? `${count} helper${count === 1 ? "" : "s"}${working ? " working" : ""}` : "";
   const handles = progress ? [...progress.agents.keys()] : [];
   const states = progress ? [...progress.agents.values()] : [];
   const active = states.filter(label => ["Starting", "Working", "Running tool", "Consulting"].includes(label)).length;
@@ -46,8 +53,8 @@ export const RequestProgressRow = memo(function RequestProgressRow({ progress, t
     : progress?.checkRunning ? "Check running"
     : active ? `${active} active`
     : checkPassed ? "Check passed"
-    : merged ? "Changes integrated"
-    : trace.length ? `${trace.length} routine ${trace.length === 1 ? "update" : "updates"}` : "";
+    : helperLabel || (merged ? "Changes integrated"
+    : trace.length ? `${trace.length} routine ${trace.length === 1 ? "update" : "updates"}` : "");
   return <section className={rowClass} aria-label="Request progress">
     <Button variant="plain" aria-expanded={expanded} onClick={() => onExpandedChange(!expanded)}
       className="flex min-h-7 max-w-full items-center gap-1.5 text-left text-xs text-ink-muted hover:text-ink pointer-coarse:min-h-11">

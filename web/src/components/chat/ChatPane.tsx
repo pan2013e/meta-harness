@@ -23,7 +23,7 @@ import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { LiveAgentStrip, activeAgents } from "./LiveAgentStrip";
 import { connectionNotices } from "./connectionNotices";
 import { useUnreadBoundary } from "./useUnreadBoundary";
-import { chatDisplayRows, requestProgress, unreadBoundary } from "./requestProgress";
+import { chatDisplayRows, helperLabel, requestProgress, unreadBoundary } from "./requestProgress";
 import { isUnlimitedHops } from "../../hopLimit";
 
 const RequestProgressRow = lazy(() => import("./RequestProgressRow").then(module => ({ default: module.RequestProgressRow })));
@@ -130,6 +130,7 @@ export function ChatPane() {
     probes,
     remoteAccess,
     memberStatuses,
+    requestTurns,
   } = useChatStore(useShallow((state) => ({
     projects: state.projects,
     sessions: state.sessions,
@@ -153,6 +154,7 @@ export function ChatPane() {
     probes: state.probes,
     remoteAccess: state.remoteAccess,
     memberStatuses: state.memberStatuses,
+    requestTurns: state.requestTurns,
   })));
   const messageJump = useChatStore((state) => state.messageJump);
   const quietChat = useAppStore((state) => state.quietChat);
@@ -261,13 +263,13 @@ export function ChatPane() {
   const bottomTurnIds = new Set(liveTurns.map(({ turnId }) => turnId));
 
   const progress = useMemo(() => requestProgress(messages, memberStatuses, activeSession?.last_check_status,
-    new Set(visibleMessages.map(message => message.id))),
-    [messages, memberStatuses, activeSession?.last_check_status, visibleMessages]);
+    new Set(visibleMessages.map(message => message.id)), requestTurns),
+    [messages, memberStatuses, activeSession?.last_check_status, visibleMessages, requestTurns]);
   const planAnchor = plan ? visibleMessages.find(message => message.chain_id === plan.id)?.id : undefined;
   const { rows, anchorByMessage } = useMemo(() => chatDisplayRows(visibleMessages, quietChat,
     message => outages.groups.has(message.id) || message.id === planAnchor
-      || (message.kind === "consult_thread" && !repliesByParent.get(message.id)?.length), progress, expandedProgress),
-    [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent, expandedProgress]);
+      || (message.kind === "consult_thread" && !repliesByParent.get(message.id)?.length), progress, expandedProgress, requestTurns),
+    [visibleMessages, quietChat, progress, outages, planAnchor, repliesByParent, expandedProgress, requestTurns]);
 
   const boundary = unreadBoundary(rows, visit);
   const heldCard = pressedCard ?? focusedQuestion;
@@ -404,6 +406,7 @@ export function ChatPane() {
 
   function renderMessage(msg: ChatMessage) {
     if (!activeSession) return null;
+    const helper = msg.turn_id && msg.kind !== "permission_card" && helperLabel(requestTurns[msg.turn_id]);
     const outage = outages.groups.get(msg.id);
     const showOutcome = !outage || outage.mergePending || (!outage.recovered && !outage.mergeResolved);
     const actionable = msg.kind === "user_question" || msg.kind === "agent_action"
@@ -421,6 +424,8 @@ export function ChatPane() {
       } : undefined}
       onBlurCapture={msg.kind === "user_question" ? () => setFocusedQuestion(null) : undefined}
       className={highlightedMessage === msg.id ? "relative isolate before:pointer-events-none before:absolute before:inset-y-0 before:inset-x-3 before:-z-10 before:mx-auto before:max-w-[48rem] before:rounded-card before:bg-brand-soft/45 before:ring-1 before:ring-brand/25" : undefined}>
+      {showOutcome && helper &&
+        <div className="mx-auto max-w-[48rem] px-4 pt-2 text-xs text-ink-muted [overflow-wrap:anywhere] sm:px-6">{helper}</div>}
       {showOutcome && <MessageRow
         message={msg}
         quiet={quietChat}

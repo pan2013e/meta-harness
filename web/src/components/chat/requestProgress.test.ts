@@ -15,6 +15,35 @@ const user = (seq: number, chain: string) => message(seq, chain, {
 });
 
 describe("request progress", () => {
+  it("folds nested helpers under the caller but keeps the other request and owner decisions visible", () => {
+    const owner = message(2,"a",{ metadata:{turn_complete:true} });
+    const helper = message(3,"a",{sender_id:"claude",metadata:{turn_complete:true}});
+    const independent = message(5,"b",{sender_id:"claude",metadata:{turn_complete:true}});
+    const nested = message(6,"a",{sender_id:"reader",metadata:{streaming:true}});
+    const question = message(7,"a",{turn_id:"turn-6",kind:"user_question"});
+    const approval = message(8,"a",{turn_id:"turn-3",kind:"permission_card"});
+    const failure = message(9,"a",{turn_id:"turn-3",metadata:{error:true}});
+    const conflict = message(10,"a",{turn_id:"turn-6",metadata:{conflict_unresolved:true}});
+    const entries = [user(1,"a"),owner,helper,user(4,"b"),independent,nested,question,approval,failure,conflict];
+    const base = {request_id:"a",handle:"codex",helper:false,status:"completed" as const,report_for:null,reveal:false,callers:[]};
+    const turns = {
+      "turn-2":base,
+      "turn-3":{...base,handle:"claude",helper:true,callers:[{turn_id:"turn-2",handle:"codex"}]},
+      "turn-5":{...base,request_id:"b",handle:"claude"},
+      "turn-6":{...base,handle:"reader",status:"running" as const,helper:true,callers:[{turn_id:"turn-3",handle:"claude"}]},
+    };
+    for(const quiet of [false,true]){
+      const render = (expanded = new Set<string>()) => chatDisplayRows(entries,quiet,()=>false,new Map(),expanded,turns);
+      const {rows,anchorByMessage}=render();
+      expect(rows.map(row=>row.message?.seq)).toEqual([1,2,4,5,7,8,9,10]);
+      expect(rows[1].trace.map(m=>m.seq)).toEqual([3,6]);
+      expect(anchorByMessage.get(nested.id)).toBe(owner.id);
+      expect(render(new Set([owner.id])).rows.map(row=>row.message?.seq)).toEqual(entries.map(m=>m.seq));
+    }
+    const fallback = {...turns,"turn-3":{...turns["turn-3"],reveal:true}};
+    expect(chatDisplayRows(entries,true,()=>false,new Map(),new Set(),fallback).rows.some(row=>row.message===helper)).toBe(true);
+    expect(chatDisplayRows(entries,false,()=>false).rows).toHaveLength(entries.length);
+  });
   it("keeps overlapping agents tied to their own chains and follows a resumed turn", () => {
     const first = user(1, "first");
     const second = user(2, "second");

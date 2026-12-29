@@ -66,6 +66,12 @@ impl Request {
     }
 }
 
+pub struct StoppedRequests {
+    pub cards: Vec<mh_core::ChatMessage>,
+    /// Requests whose pending reports have been replaced by direct results.
+    pub request_ids: Vec<String>,
+}
+
 impl Store {
     pub fn open_request(
         &self,
@@ -149,7 +155,7 @@ impl Store {
         &self,
         session: &str,
         ids: &[&str],
-    ) -> Result<Vec<mh_core::ChatMessage>, StoreError> {
+    ) -> Result<StoppedRequests, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         // Confirmations and reports can survive the runtime that published them.
@@ -186,7 +192,10 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(cards)
+        Ok(StoppedRequests {
+            cards,
+            request_ids: reports,
+        })
     }
 }
 

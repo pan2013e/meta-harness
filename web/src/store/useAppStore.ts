@@ -1419,6 +1419,10 @@ export const createAppStore = () => create<AppState>((set, get) => {
       }
       const activeSid = get().activeSession?.id;
       switch (ev.type) {
+        case "chat.request_turns": {
+          if (ev.session_id === activeSid) set(s => ({ requestTurns: { ...s.requestTurns, ...ev.turns } }));
+          break;
+        }
         case "chat.message_created": {
           if (ev.message.session_id !== activeSid) return;
           set((s) => {

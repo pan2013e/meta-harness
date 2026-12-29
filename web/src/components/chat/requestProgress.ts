@@ -1,4 +1,10 @@
-import type { ChatMessage, GitCheckStatus, MemberStatus } from "../../types/api";
+import type { ChatMessage, GitCheckStatus, MemberStatus, RequestTurns, RequestTurnView } from "../../types/api";
+
+export function helperLabel(turn?: RequestTurnView) {
+  if (!turn?.helper || !turn.callers.length) return undefined;
+  const callers = new Set(turn.callers.map(caller => `@${caller.handle}`));
+  return `@${turn.handle}, working for ${[...callers].join(", ")}`;
+}
 
 export const liveLabels: Partial<Record<MemberStatus, string>> = {
   spawning: "Starting",
@@ -51,7 +57,7 @@ function revisionLabel(revision: string | undefined) {
   return revision ? ` · ${revision.slice(0, 12)}` : "";
 }
 
-function outcome(message: ChatMessage): ProgressEntry | undefined {
+function outcome(message: ChatMessage, turns: RequestTurns): ProgressEntry | undefined {
   const { metadata: meta, sender_id: sender, id } = message;
   if (meta.kind === "post_merge_check_failed" || meta.kind === "post_merge_check_passed" ||
       meta.kind === "workflow_check_failed" || meta.kind === "workflow_check_passed") {
@@ -75,7 +81,10 @@ function outcome(message: ChatMessage): ProgressEntry | undefined {
     if (meta.cancelled === true) return { id, message, label: `@${sender} stopped` };
     if (meta.error_reason === "merge_unresolved") return { id, message, issue: true, label: `@${sender} could not merge changes` };
     if (meta.error === true) return { id, message, issue: true, label: meta.turn_recovery ? `@${sender} paused` : `@${sender} failed` };
-    if (message.content.trim()) return { id, message, label: `@${sender} reply` };
+    if (message.content.trim()) {
+      const report = message.turn_id && turns[message.turn_id]?.report_for;
+      return { id, message, label: `@${sender} ${report ? "report" : "reply"}` };
+    }
   }
 }
 
@@ -131,6 +140,7 @@ export function requestProgress(
   liveMembers: Record<string, LiveMember>,
   check?: GitCheckStatus | null,
   visible?: ReadonlySet<string>,
+  turns: RequestTurns = {},
 ): Map<string, RequestProgress> {
   const aliases = new Map<string, string>();
   const byId = new Map(messages.map(message => [message.id, message]));
@@ -181,7 +191,7 @@ export function requestProgress(
       }
     }
     assignmentsFor(message, answeredConsults, group);
-    const recorded = outcome(message);
+    const recorded = outcome(message, turns);
     if (recorded) group.outcomes.push(recorded);
 
     const verdict = message.metadata.review_verdict;
@@ -223,14 +233,19 @@ export function requestProgress(
   return result;
 }
 
-function routine(message: ChatMessage) {
+function needsAttention(message: ChatMessage) {
   const meta = message.metadata;
-  if (message.sender_kind === "user" || meta.warning || meta.error || meta.cancelled || meta.streaming
+  return message.sender_kind === "user" || meta.warning || meta.error || meta.cancelled
       || meta.error_reason || meta.resumed_turn_id || meta.turn_recovery || meta.review_verdict || meta.decision
       || meta.git_handoff_report || meta.git_published_pr || meta.conflict_unresolved || meta.blocked_paths
       || meta.existing_workspace_changes || meta.off_branch_recovery || meta.historical_source_session
       || meta.recovered_worktree_turn || meta.kind === "post_merge_check_failed" || meta.kind === "workflow_check_failed"
-      || meta.status === "failed" || meta.status === "paused" || meta.status === "awaiting_confirmation") return false;
+      || meta.status === "failed" || meta.status === "paused" || meta.status === "awaiting_confirmation";
+}
+
+function routine(message: ChatMessage) {
+  const meta = message.metadata;
+  if (needsAttention(message) || meta.streaming) return false;
   if (message.kind === "dispatch_card") return meta.status === "dispatched";
   if (message.kind === "consult_thread") return !meta.consult_status && meta.consult_role === "question";
   if (message.kind === "permission_card" || message.kind === "user_question" || message.kind === "agent_action") return false;
@@ -262,10 +277,12 @@ export function chatDisplayRows(
   keepVisible: (message: ChatMessage) => boolean,
   progress: Map<string, RequestProgress> = new Map(),
   expanded: ReadonlySet<string> = new Set(),
+  turns: RequestTurns = {},
 ) {
   const rows: ChatDisplayRow[] = [];
   const anchorByMessage = new Map<string, string>();
   const byChain = new Map<string, ChatDisplayRow>();
+  const byTurn = new Map<string, ChatDisplayRow>();
   const groups = new Map<string, RequestProgress>();
   for (const group of progress.values()) {
     for (const chain of group.chains) groups.set(chain, group);
@@ -273,16 +290,24 @@ export function chatDisplayRows(
   for (const message of messages) {
     const group = groups.get(message.chain_id);
     const key = group?.anchor.id ?? (message.chain_id || message.id);
-    const folded = quiet && routine(message) && !keepVisible(message);
-    const anchor = byChain.get(key);
+    const turn = message.turn_id ? turns[message.turn_id] : undefined;
+    const helper = turn?.helper && turn.request_id === message.chain_id &&
+      message.kind === "text" && message.metadata.via !== "mcp_chat_send_message" && !needsAttention(message);
+    const folded = !turn?.reveal && (helper || (quiet && routine(message))) && !keepVisible(message);
+    const parent = helper ? turn.callers.map(caller => byTurn.get(caller.turn_id)).find(Boolean) : undefined;
+    const anchor = parent ?? byChain.get(key);
     if (folded && anchor) {
       anchor.trace.push(message);
+      if (message.turn_id) byTurn.set(message.turn_id, anchor);
       if (!expanded.has(anchor.id)) {
         anchorByMessage.set(message.id, anchor.id);
         continue;
       }
     }
     const row: ChatDisplayRow = { id: message.id, message, trace: [] };
+    if (message.turn_id && !byTurn.has(message.turn_id) && !needsAttention(message)) {
+      byTurn.set(message.turn_id, row);
+    }
     if (!anchor && (folded || progress.has(message.id) || message.sender_kind === "user")) {
       byChain.set(key, row);
       row.progress = group;

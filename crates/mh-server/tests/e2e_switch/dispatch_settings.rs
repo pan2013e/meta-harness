@@ -306,7 +306,7 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     drop(before);
     let store = Store::open(&paths.db_path()).unwrap();
     store.reconcile_startup_state().unwrap();
-    let (_, after, server) = serve_test_store(paths, store).await;
+    let (resumed_url, after, server) = serve_test_store(paths, store).await;
     let links = || {
         after
             .store
@@ -339,6 +339,21 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     .unwrap();
     let completed = links();
     assert_eq!(completed.len(), 2);
+    let snapshot = successful_ssh_json(
+        reqwest::Client::new()
+            .get(format!("{resumed_url}/api/sessions/{sid}?view=chat"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    for handoff in &completed {
+        let helper = &snapshot["request_turns"][&handoff.helper_turn_id];
+        assert_eq!(helper["helper"], true);
+        assert_eq!(helper["callers"][0]["turn_id"], caller[0].turn_id);
+        assert_eq!(helper["callers"][0]["handle"], "claude");
+        assert!(helper.get("result").is_none());
+    }
     let turns = after.store.list_trajectories(sid, None, 10).unwrap();
     let reports: Vec<_> = turns
         .iter()

@@ -143,7 +143,9 @@ Writable agents in container-hosted local Git worktrees commit into a private Gi
 
 ### Following parallel work
 
-When multiple agents take part in a request, open its **Parallel work** row for assignments, observed agent states, and links to replies and recorded outcomes. Check and integration failures stay visible alongside the agents’ replies. A Sketchboard plan shows its actual task count, assignees, and dependencies in the chat.
+When you call an agent, it answers for the work it hands to others. If you name several agents, each answers for its part. Expand the agent count or helper count in the chat to see assignments, replies and recorded outcomes. On a phone, tap the active agent count above the composer to inspect individual agents or stop one.
+
+Helper replies start folded even when **Quiet** is off. Questions, approvals and failures stay visible. When reporting cannot continue because you stopped the request, the caller is unavailable or the hop budget is exhausted, the chat shows the results directly. Older chats keep their previous layout. A Sketchboard plan shows its actual task count, assignees and dependencies in the chat.
 
 Use **Quiet** in the chat header on desktop, or in **Workspace actions** on mobile. Quiet folds adjacent routine updates in place and keeps tool steps available to expand. Questions, approvals, decisions, failures, final replies, and Stop remain accessible. The setting starts off and is saved in this browser.
 

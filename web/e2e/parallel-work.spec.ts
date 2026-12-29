@@ -26,6 +26,7 @@ test("Quiet folds a single handoff by default and keeps an actionable question v
   await handoff.click();
   await expect(page.getByText("Inspect the fixture independently", { exact: true })).toBeVisible();
   await expect(progress.getByRole("button", { name: "@codex reply", exact: true })).toBeVisible();
+  await expect(page.locator('button[aria-label="Stop @codex"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Stop @codex", exact: true })).toHaveCount(0);
 
   await sendChatMessage(page, "@codex [MOCK:ASK_USER]", hasTouch);
@@ -63,6 +64,7 @@ for (const target of ["trigger", "option"] as const) {
     await page.mouse.down();
     await writeFile(gate, "");
     await expect(page.getByText("Peer finished", { exact: true })).toBeVisible();
+    await expect(page.locator('button[aria-label="Stop @claude"]')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Stop @claude" })).toHaveCount(0);
     await page.mouse.up();
     if (target === "trigger") {
@@ -94,6 +96,15 @@ test("peeks at each live agent while the composer and transcript stay in place",
   const live = page.getByRole("region", { name: "Live agent activity" });
   const codex = live.getByRole("button", { name: /^(Working|Running tool) @codex/ });
   const claude = live.getByRole("button", { name: /^(Working|Running tool) @claude/ });
+  if (hasTouch) {
+    const summary = live.getByRole("button", { name: "2 agents active" });
+    await expect(summary).toBeVisible();
+    await expect(summary).toHaveAttribute("aria-expanded", "false");
+    await expect(live.locator('button[aria-label^="Stop @"]')).toHaveCount(2);
+    await expect(live.getByRole("button")).toHaveCount(1);
+    await summary.click();
+    await expect(summary).toHaveAttribute("aria-expanded", "true");
+  }
   await expect(codex).toBeVisible();
   await expect(claude).toBeVisible();
   const stops = live.getByRole("button", { name: /^Stop @/ });

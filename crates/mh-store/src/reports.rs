@@ -270,6 +270,36 @@ mod tests {
     }
 
     #[test]
+    fn chat_turns_only_expose_the_requested_graph_and_reveal_fallbacks() {
+        let store = Store::open_in_memory().unwrap();
+        setup(&store);
+        let view = || store.chat_turns("s", &["req"]).unwrap();
+        assert!(store.chat_turns("other", &["req"]).unwrap().is_empty());
+        assert!(store.chat_turns("s", &["other"]).unwrap().is_empty());
+        let running = view();
+        assert_eq!(running.len(), 3);
+        assert!(!running["lead"].helper);
+        assert!(running["first"].helper);
+        assert_eq!(running["first"].callers[0].handle, "lead");
+        assert_eq!(running["first"].callers[0].turn_id, "lead");
+        assert_eq!(running["first"].status, TurnStatus::Running);
+        assert!(!running["first"].reveal);
+        finish(&store, "first", TurnStatus::Completed).unwrap();
+        finish(&store, "second", TurnStatus::Failed).unwrap();
+        finish(&store, "lead", TurnStatus::Completed).unwrap();
+        assert!(view()["second"].reveal);
+        assert!(!view()["first"].reveal);
+        let request = store
+            .open_request("s", "req", RequestBudget::new(6))
+            .unwrap();
+        store.claim_report("lead", &request, false).unwrap();
+        assert!(view()["first"].reveal);
+        let encoded = serde_json::to_string(&view()).unwrap();
+        assert!(!encoded.contains("Result of"));
+        assert!(!encoded.contains("report_access"));
+    }
+
+    #[test]
     fn the_last_helper_and_its_report_commit_together() {
         let store = Store::open_in_memory().unwrap();
         setup(&store);
@@ -337,7 +367,16 @@ mod tests {
             finish(&store, id, TurnStatus::Completed).unwrap();
         }
         assert_eq!(store.ready_reports().unwrap(), ["lead"]);
-        store.stop_requests("s", &[]).unwrap();
+        let stopped = store.stop_requests("s", &[]).unwrap();
+        assert_eq!(stopped.request_ids, ["req"]);
+        assert!(store.chat_turns("s", &["req"]).unwrap()["first"].reveal);
+        assert!(
+            store
+                .stop_requests("s", &[])
+                .unwrap()
+                .request_ids
+                .is_empty()
+        );
         assert!(store.ready_reports().unwrap().is_empty());
         assert_eq!(store.request_settled("s", "req").unwrap(), None);
     }

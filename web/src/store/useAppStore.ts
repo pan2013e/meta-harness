@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { takeRecoveryLink } from "./recoveryLink";
 import { api, WsHubClient, type InboxChat, type WorkspaceBootstrap } from "../api/client";
 import { showNotification } from "../notifications";
 import { mobilePushHandlesActivity } from "../mobilePush";
@@ -181,6 +182,8 @@ export interface AppState extends DraftSlice, SessionSlice, WorkspaceSlice {
   sessionBaseBehind: Record<string, number>;
   sessionBaseProgress: Record<string, import("../types/api").BaseUpdatePhase>;
   remoteAccess: boolean;
+  passkeyOnly: boolean;
+  registerReplacement: (() => Promise<void>) | null;
   previewPortRanges: PreviewPortRange[];
   authRequired: boolean;
   authenticated: boolean;
@@ -552,6 +555,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
     ...workspaceState.slice,
     ...session.slice,
     remoteAccess: false,
+    passkeyOnly: false,
+    registerReplacement: null,
     previewPortRanges: [],
     authRequired: false,
     authenticated: true,
@@ -904,6 +909,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       applyThemeToDom(get().theme, get().systemDarkTheme);
       applyCodeLigaturesToDom(get().codeLigatures);
       try {
+        const recovery = takeRecoveryLink() ?? get().registerReplacement;
         const urlParams = new URLSearchParams(window.location.search);
         const fragment = new URLSearchParams(window.location.hash.slice(1));
         const tokenParam = fragment.get("token") ?? urlParams.get("token");
@@ -920,7 +926,9 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
 
         const auth = await api.authStatus(true);
-        set({ remoteAccess: auth.remote === true, previewPortRanges: auth.preview_port_ranges ?? [] });
+        const passkeyOnly = auth.remote === true && auth.passkey_only === true;
+        set({ remoteAccess: auth.remote === true, previewPortRanges: auth.preview_port_ranges ?? [], passkeyOnly,
+          registerReplacement: passkeyOnly && !auth.authenticated ? recovery : null });
         if (auth.required && !auth.authenticated) {
           set({
             authRequired: true,
@@ -1031,7 +1039,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
           bootstrapping: false,
           startupFailed: !(auth?.required && !auth.authenticated),
           startupTasks: [],
-          ...(auth && { authRequired: auth.required, authenticated: auth.authenticated, remoteAccess: auth.remote === true }),
+          ...(auth && { authRequired: auth.required, authenticated: auth.authenticated, remoteAccess: auth.remote === true,
+            passkeyOnly: auth.remote === true && auth.passkey_only === true }),
         });
         reportInAppError(e);
       } finally {

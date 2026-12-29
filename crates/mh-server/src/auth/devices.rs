@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{AuthConfig, BrowserSession, cookie_values, now, request_authority};
 use crate::AppState;
 
-pub(super) fn digest(value: &str) -> String {
+pub(crate) fn digest(value: &str) -> String {
     hex::encode(ring::digest::digest(
         &ring::digest::SHA256,
         value.as_bytes(),

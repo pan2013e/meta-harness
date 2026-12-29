@@ -86,6 +86,8 @@ Adding nodes raises the value of the Hub. Someone who controls it can direct age
 
 If every passkey is lost, or the Hub's hostname changes, the owner stops the Hub and runs a recovery command on the Hub's host. The command and the Hub hold the same exclusive lock. The command revokes previous logins, suspends all nodes and prints a link that works once and expires after ten minutes. After the Hub restarts, the link can only register a new passkey at the specified HTTPS origin. It cannot sign the owner in or grant API access. The owner then signs in and restores each node. After a hostname change, each device also needs the new address, as described under Enrollment.
 
+After successful recovery, only the newly registered passkey is active at the recovered address. Keep the old credentials and labels there as inactive records. Leave other addresses unchanged. An expired link or failed registration does not change any passkey.
+
 Disabling passkey-only mode requires a separate explicit command while the Hub is stopped.
 
 Agents on the Hub cannot reach node credentials or the owner controls for nodes. They interact with remote members only through the switch.

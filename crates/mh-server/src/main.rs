@@ -87,6 +87,10 @@ enum Commands {
     ContainerPreflight,
     /// Start the workspace server (the default when no subcommand is given).
     Serve,
+    /// Issue a single-use, ten-minute passkey registration link on a stopped container Hub.
+    RecoverPasskeys { origin: String },
+    /// Re-enable pairing on a stopped container Hub and end all previous logins.
+    DisablePasskeyOnly,
     McpBridge {
         #[arg(long)]
         url: String,
@@ -276,6 +280,8 @@ async fn run(
         cli.command,
         Some(
             Commands::McpBridge { .. }
+                | Commands::RecoverPasskeys { .. }
+                | Commands::DisablePasskeyOnly
                 | Commands::VfsFsmonitor { .. }
                 | Commands::Install { .. }
                 | Commands::Uninstall { .. }
@@ -365,8 +371,43 @@ async fn run(
         mh_acp::signal_scope::enable_for_workers().context(
             "Remote worker signal isolation requires Linux Landlock ABI 6+ (Linux 6.12+), enabled and permitted by the container runtime"
         )?;
-        mh_server::harness_jobs::container_profiles(&mut cfg, &paths.data_dir)?;
         remote_root = Some(root);
+    }
+    let login_command = matches!(
+        &cli.command,
+        Some(Commands::RecoverPasskeys { .. } | Commands::DisablePasskeyOnly)
+    );
+    if login_command {
+        anyhow::ensure!(
+            remote_root.is_some(),
+            "Hub sign-in commands require the container deployment."
+        );
+        anyhow::ensure!(
+            paths.db_path().is_file(),
+            "Select an existing Hub data directory."
+        );
+    }
+    let _hub_login_lock = if remote_root.is_some() {
+        std::fs::create_dir_all(&paths.data_dir)?;
+        Some(mh_server::auth::lock_hub_login(&paths.data_dir)?)
+    } else {
+        None
+    };
+    if login_command {
+        let store = Store::open(&paths.db_path())?;
+        if let Some(Commands::RecoverPasskeys { origin }) = &cli.command {
+            let link = mh_server::auth::create_recovery_link(&store, origin)?;
+            println!(
+                "Restart the Hub and open this private link within ten minutes. It can register one passkey.\n{link}"
+            );
+        } else {
+            store.disable_passkey_only()?;
+            println!("Previous logins revoked. Restart the Hub to use pairing.");
+        }
+        return Ok(());
+    }
+    if remote_root.is_some() {
+        mh_server::harness_jobs::container_profiles(&mut cfg, &paths.data_dir)?;
     }
     let open_browser = remote_root.is_none()
         && !cli.no_open
@@ -728,6 +769,21 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn recovering_a_hub_and_disabling_passkey_only_are_separate_host_commands() {
+        assert!(Cli::try_parse_from(["meta-harness", "recover-passkeys"]).is_err());
+        assert!(matches!(
+            Cli::try_parse_from(["meta-harness","recover-passkeys","https://hub.example"]).unwrap().command,
+            Some(super::Commands::RecoverPasskeys{origin}) if origin == "https://hub.example"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["meta-harness", "disable-passkey-only"])
+                .unwrap()
+                .command,
+            Some(super::Commands::DisablePasskeyOnly)
+        ));
+    }
 
     #[test]
     fn a_locked_hub_does_not_print_a_pairing_token_at_startup() {

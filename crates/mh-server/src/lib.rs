@@ -225,6 +225,14 @@ pub fn build_router(state: AppState) -> Router {
             post(create_auth_session).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/api/auth/logout", post(auth::logout))
+        .route(
+            "/api/auth/recovery/start",
+            post(passkeys::recovery_start).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/auth/recovery/finish",
+            post(passkeys::recovery_finish).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .route("/api/auth/verify/start", post(passkeys::verify_start))
         .route(
             "/api/auth/verify",

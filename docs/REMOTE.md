@@ -386,6 +386,18 @@ If you are upgrading from a pre-0.18.2 Debian 12 image, recreate project virtual
 
 ## Pairing, passkeys and logout
 
+### Offline recovery for a passkey-only Hub
+
+Use a trusted terminal on the Docker host. Stop the Hub, then run the same container image as the usual non-root service user with the same private data volume and remote workspace mount. Only one Hub or sign-in command can hold the login lock. Use the Hub's browser-facing HTTPS origin, including any non-default port.
+
+Run `meta-harness recover-passkeys https://hub.example` inside that stopped service's one-off container. The command revokes remembered logins and prints a private link. Restart the Hub and open the link within ten minutes. Choose **Register replacement passkey**, then sign in separately. The link grants no API access. A second recovery command invalidates the first link.
+
+Successful registration disables the previous passkeys at the recovered address while retaining their records and labels. Other addresses keep their stored credentials and cannot sign in. An expired link or failed registration leaves the old keys unchanged.
+
+To explicitly return to token pairing instead, stop the service and run `meta-harness disable-passkey-only` with the same mounts and user. This revokes previous logins and outstanding recovery links. Restart the Hub. Protect the pairing token as an owner credential.
+
+### Pairing-enabled Hubs
+
 Use the token in the latest pairing URL in `docker compose logs app`. Open the browser-facing HTTPS URL, or the local HTTP URL if you are pairing on the Mac through the loopback forward, and enter the token. Keep the pairing URL private. In **Settings → Authentication**, choose **Add passkey** on your intended hostname and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
 
 On the public HTTPS hostname, Authentication lists the registered passkeys, their names and their last use when known. Remove a key by verifying with a passkey or entering the current pairing token. Removing the last key leaves token pairing available.

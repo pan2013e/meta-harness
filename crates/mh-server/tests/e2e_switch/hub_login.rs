@@ -1,6 +1,155 @@
 use super::*;
 
 #[tokio::test]
+async fn a_host_recovery_registers_one_new_key_but_never_grants_a_login() {
+    use reqwest::{StatusCode, header};
+    use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("auth.sqlite");
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let origin = "https://changed.example";
+    let old = "https://previous.example";
+    let code = {
+        let _offline = mh_server::auth::lock_hub_login(tmp.path()).unwrap();
+        let store = Store::open(&db).unwrap();
+        store.register_passkey(old, &[1], "old", None).unwrap();
+        store
+            .register_passkey(origin, &[2], "unreviewed", Some("Previous device"))
+            .unwrap();
+        store.require_passkeys(old, 0, &["01".to_string()]).unwrap();
+        let link = mh_server::auth::create_recovery_link(&store, origin).unwrap();
+        link.split_once("#recover=").unwrap().1.to_owned()
+    };
+    let _running = mh_server::auth::lock_hub_login(tmp.path()).unwrap();
+    let (base, engine, auth, server) =
+        start_server_with_store(true, Some(root), false, Store::open(&db).unwrap()).await;
+    let mut headers = header::HeaderMap::new();
+    headers.insert(header::HOST, "changed.example".parse().unwrap());
+    headers.insert(header::ORIGIN, origin.parse().unwrap());
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let post = |p: &str| client.post(format!("{base}/api/auth/{p}"));
+    let owner = || client.get(format!("{base}/api/projects"));
+    assert_eq!(
+        owner().bearer_auth(&code).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post("session")
+            .json(&json!({"token":code}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let start = || post("recovery/start").json(&json!({"code":code}));
+    let options: Value = start()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut device = SoftPasskey::new(true);
+    let registration = device
+        .do_registration(
+            origin.parse().unwrap(),
+            serde_json::from_value(options["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let final_step =
+        json!({"code":code,"id":options["id"],"credential":registration,"label":"Replacement"});
+    let result = post("recovery/finish")
+        .json(&final_step)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(
+        !result
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("; Path=/api/;"))
+    );
+    assert_eq!(
+        owner().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        start().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post("recovery/finish")
+            .json(&final_step)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(auth.passkey_only());
+    let status: Value = client
+        .get(endpoint("status"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["passkey_only"], true);
+    assert_eq!(status["authenticated"], false);
+    assert_eq!(engine.store.passkeys(old).unwrap(), ["old"]);
+    assert_eq!(engine.store.passkeys(origin).unwrap().len(), 1);
+    let challenge: Value = post("passkey/login/start")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let assertion = device
+        .do_authentication(
+            origin.parse().unwrap(),
+            serde_json::from_value(challenge["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let login = post("passkey/login/finish")
+        .json(&json!({"id":challenge["id"],"credential":assertion}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    owner()
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    server.abort();
+}
+
+#[tokio::test]
 async fn only_a_fresh_passkey_login_at_the_reviewed_origin_survives_activation() {
     use futures_util::StreamExt;
     use reqwest::{StatusCode, header};

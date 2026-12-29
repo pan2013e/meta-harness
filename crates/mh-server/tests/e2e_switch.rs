@@ -3850,11 +3850,30 @@ async fn start_server_for_mode(
     AuthConfig,
     tokio::task::JoinHandle<()>,
 ) {
+    start_server_with_store(
+        auth_required,
+        root,
+        desktop,
+        Store::open_in_memory().unwrap(),
+    )
+    .await
+}
+
+async fn start_server_with_store(
+    auth_required: bool,
+    root: Option<std::path::PathBuf>,
+    desktop: bool,
+    store: Store,
+) -> (
+    String,
+    Arc<SwitchEngine>,
+    AuthConfig,
+    tokio::task::JoinHandle<()>,
+) {
     // Production resolves the selected mount before constructing the auth and switch state.
     // Windows runners can return a short-name alias for their temporary directory.
     let root = root.map(|path| dunce::canonicalize(path).unwrap());
     let cfg = mock_app_config();
-    let store = Store::open_in_memory().unwrap();
     let supervisor = AcpSupervisor::new(300);
     let quota = Arc::new(QuotaTracker::new());
     let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mh-test-fixture"));

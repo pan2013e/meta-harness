@@ -25,13 +25,19 @@ use crate::{
 enum Ceremony {
     Register {
         registration: PasskeyRegistration,
-        owner: String,
+        owner: RegistrationOwner,
     },
     Verify {
         auth: PasskeyAuthentication,
         keys: Vec<(String, Passkey)>,
         purpose: Purpose,
     },
+}
+
+#[derive(PartialEq)]
+enum RegistrationOwner {
+    Login(String),
+    Recovery(String),
 }
 
 #[derive(PartialEq)]
@@ -61,7 +67,7 @@ fn unavailable() -> Error {
 fn invalid() -> Error {
     err_resp(
         StatusCode::UNAUTHORIZED,
-        "Passkey verification failed. Start again or use your pairing token.",
+        "Passkey verification failed. Start again.",
     )
 }
 
@@ -143,6 +149,18 @@ fn relying_party<'a>(
     headers: &HeaderMap,
     uri: &Uri,
 ) -> Result<(String, Webauthn, LoginGuard<'a>), Error> {
+    let (origin, rp, policy) = https_context(state, headers, uri)?;
+    if !policy.permits_origin(&origin) {
+        return Err(invalid());
+    }
+    Ok((origin, rp, policy))
+}
+
+fn https_context<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Result<(String, Webauthn, LoginGuard<'a>), Error> {
     let authority = authority_from(uri, headers).ok_or_else(invalid)?;
     let url = headers
         .get(header::ORIGIN)
@@ -161,9 +179,6 @@ fn relying_party<'a>(
         .map_err(|_| invalid())?;
     let origin = url.origin().ascii_serialization();
     let policy = state.auth.login_policy.lock().map_err(|_| unavailable())?;
-    if !policy.permits_origin(&origin) {
-        return Err(invalid());
-    }
     Ok((origin, rp, policy))
 }
 
@@ -195,7 +210,26 @@ pub(crate) async fn register_start(
             "Verify your identity before adding a passkey.",
         ));
     }
-    let existing = credentials(&state, &origin)?;
+    start_registration(
+        &state,
+        origin,
+        rp,
+        RegistrationOwner::Login(access.binding().to_owned()),
+        None,
+    )
+}
+
+fn start_registration(
+    state: &AppState,
+    origin: String,
+    rp: Webauthn,
+    owner: RegistrationOwner,
+    source: Option<LoginSource>,
+) -> ApiResult<Value> {
+    let existing = match &owner {
+        RegistrationOwner::Login(_) => credentials(state, &origin)?,
+        RegistrationOwner::Recovery(_) => Vec::new(),
+    };
     if existing.len() >= 32 {
         return Err(err_resp(StatusCode::CONFLICT, "Passkey limit reached."));
     }
@@ -213,9 +247,9 @@ pub(crate) async fn register_start(
         origin,
         Ceremony::Register {
             registration: ceremony,
-            owner: access.binding().to_owned(),
+            owner,
         },
-        None,
+        source,
     )?;
     Ok(Json(json!({ "id":id, "options":options })))
 }
@@ -241,13 +275,31 @@ pub(crate) async fn register_finish(
     if access.is_expired() {
         return Err(invalid());
     }
+    finish_registration(
+        &state,
+        &origin,
+        rp,
+        body,
+        RegistrationOwner::Login(access.binding().to_owned()),
+        _guard,
+    )
+}
+
+fn finish_registration(
+    state: &AppState,
+    origin: &str,
+    rp: Webauthn,
+    body: Finish<RegisterPublicKeyCredential>,
+    expected: RegistrationOwner,
+    mut policy: LoginGuard<'_>,
+) -> ApiResult<Value> {
     let Ceremony::Register {
         registration: ceremony,
         ..
     } = state.auth.ceremonies.take(
         &body.id,
-        &origin,
-        |c| matches!(c, Ceremony::Register { owner, .. } if owner == access.binding()),
+        origin,
+        |c| matches!(c, Ceremony::Register { owner, .. } if owner == &expected),
     )?
     else {
         return Err(invalid());
@@ -267,12 +319,83 @@ pub(crate) async fn register_finish(
         ));
     }
     let raw = serde_json::to_string(&key).map_err(|_| unavailable())?;
-    state
-        .switch
-        .store
-        .register_passkey(&origin, key.cred_id().as_ref(), &raw, label)
-        .map_err(|_| unavailable())?;
+    let id = key.cred_id().as_ref();
+    match expected {
+        RegistrationOwner::Login(_) => state
+            .switch
+            .store
+            .register_passkey(origin, id, &raw, label)
+            .map_err(|_| unavailable())?,
+        RegistrationOwner::Recovery(digest) => {
+            state
+                .auth
+                .replace_login_policy(&mut policy, || {
+                    state.switch.store.complete_hub_recovery(
+                        origin,
+                        &digest,
+                        crate::auth::now(),
+                        id,
+                        &raw,
+                        label,
+                    )
+                })
+                .map_err(|_| invalid())?;
+        }
+    }
     Ok(Json(json!({"registered":true})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RecoveryStart {
+    code: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RecoveryFinish {
+    code: String,
+    #[serde(flatten)]
+    finish: Finish<RegisterPublicKeyCredential>,
+}
+
+fn recovery_context<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    code: &str,
+) -> Result<(String, Webauthn, LoginGuard<'a>, RegistrationOwner), Error> {
+    let (origin, rp, policy) = https_context(state, headers, uri)?;
+    let digest = crate::auth::credential_digest(code);
+    if policy.passkey_origin.is_none()
+        || !state
+            .switch
+            .store
+            .hub_recovery_valid(&origin, &digest, crate::auth::now())
+            .map_err(|_| unavailable())?
+    {
+        return Err(invalid());
+    }
+    Ok((origin, rp, policy, RegistrationOwner::Recovery(digest)))
+}
+
+pub(crate) async fn recovery_start(
+    State(state): State<AppState>,
+    Extension(source): Extension<LoginSource>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<RecoveryStart>,
+) -> ApiResult<Value> {
+    let (origin, rp, _guard, owner) = recovery_context(&state, &headers, &uri, &body.code)?;
+    start_registration(&state, origin, rp, owner, Some(source))
+}
+
+pub(crate) async fn recovery_finish(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<RecoveryFinish>,
+) -> ApiResult<Value> {
+    let (origin, rp, guard, owner) = recovery_context(&state, &headers, &uri, &body.code)?;
+    finish_registration(&state, &origin, rp, body.finish, owner, guard)
 }
 
 pub(crate) async fn login_start(

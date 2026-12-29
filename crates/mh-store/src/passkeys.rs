@@ -12,7 +12,8 @@ pub struct PasskeySummary {
 impl Store {
     pub fn passkeys(&self, origin: &str) -> Result<Vec<String>, StoreError> {
         let conn = self.conn()?;
-        let mut query = conn.prepare("SELECT credential FROM passkeys WHERE origin = ?")?;
+        let mut query =
+            conn.prepare("SELECT credential FROM passkeys WHERE origin = ? AND inactive=0")?;
         Ok(query
             .query_map([origin], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
@@ -23,7 +24,7 @@ impl Store {
         let mut query = conn.prepare(
             "SELECT lower(hex(p.credential_id)), m.label, m.created_at, m.last_used_at
             FROM passkeys p LEFT JOIN passkey_metadata m USING (origin, credential_id)
-            WHERE p.origin = ? ORDER BY m.created_at DESC, p.credential_id",
+            WHERE p.origin = ? AND p.inactive=0 ORDER BY m.created_at DESC, p.credential_id",
         )?;
         Ok(query
             .query_map([origin], |row| {
@@ -39,7 +40,7 @@ impl Store {
 
     pub fn remove_passkey(&self, origin: &str, id: &[u8]) -> Result<bool, StoreError> {
         Ok(self.conn()?.execute(
-            "DELETE FROM passkeys WHERE origin = ? AND credential_id = ?",
+            "DELETE FROM passkeys WHERE origin = ? AND credential_id = ? AND inactive=0",
             rusqlite::params![origin, id],
         )? == 1)
     }
@@ -53,9 +54,21 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
+        Self::insert_passkey(&tx, origin, id, credential, label)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn insert_passkey(
+        tx: &rusqlite::Transaction<'_>,
+        origin: &str,
+        id: &[u8],
+        credential: &str,
+        label: Option<&str>,
+    ) -> Result<(), StoreError> {
         let inserted = tx.execute(
             "INSERT INTO passkeys (origin, credential_id, credential)
-             SELECT ?1, ?2, ?3 WHERE (SELECT count(*) FROM passkeys WHERE origin = ?1) < 32",
+             SELECT ?1, ?2, ?3 WHERE (SELECT count(*) FROM passkeys WHERE origin = ?1 AND inactive=0) < 32",
             rusqlite::params![origin, id, credential],
         )?;
         if inserted == 0 {
@@ -63,7 +76,6 @@ impl Store {
         }
         tx.execute("INSERT INTO passkey_metadata(origin, credential_id, label, created_at) VALUES(?1, ?2, ?3, unixepoch())",
             rusqlite::params![origin, id, label])?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -76,7 +88,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        let matched = tx.execute("UPDATE passkeys SET credential = ?4 WHERE origin = ?1 AND credential_id = ?2 AND credential = ?3",
+        let matched = tx.execute("UPDATE passkeys SET credential = ?4 WHERE origin = ?1 AND credential_id = ?2 AND credential = ?3 AND inactive=0",
             rusqlite::params![origin, id, previous, credential])? == 1;
         if matched {
             tx.execute("INSERT INTO passkey_metadata(origin, credential_id, last_used_at) VALUES(?1, ?2, unixepoch())

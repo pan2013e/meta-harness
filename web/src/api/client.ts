@@ -614,7 +614,7 @@ export const api = {
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
     apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
   authStatus: (workspace = false) =>
-    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; workspace?: WorkspaceBootstrap; preview_port_ranges?: PreviewPortRange[] }>(
+    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; passkey_only?: boolean; workspace?: WorkspaceBootstrap; preview_port_ranges?: PreviewPortRange[] }>(
       workspace ? "/api/auth/status?view=workspace" : "/api/auth/status"
     ),
   githubSettings: (signal?: AbortSignal) => apiFetch<GitHubSettings>("/api/settings/github", { cache: "no-store", signal }),
@@ -654,15 +654,17 @@ export const api = {
     const proof = token === undefined ? await passkeyProof(path + "/remove/start") : { token };
     return apiFetch(path, { method: "DELETE", body: JSON.stringify(proof) });
   },
-  registerPasskey: async (label?: string) => {
+  registerPasskey: async (label?: string, recovery?: { recoveryCode: string }) => {
+    const path = recovery ? "/api/auth/recovery" : "/api/auth/passkey/register";
+    const code = recovery?.recoveryCode;
     const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialCreationOptionsJSON } }>(
-      "/api/auth/passkey/register/start", { method: "POST" });
+      path + "/start", { method: "POST", body: recovery ? JSON.stringify({ code }) : undefined });
     const credential = await navigator.credentials.create({
       publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey),
     });
     if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey setup was cancelled.");
-    await apiFetch("/api/auth/passkey/register/finish", {
-      method: "POST", body: JSON.stringify({ id, label, credential: credential.toJSON() }),
+    await apiFetch(path + "/finish", {
+      method: "POST", body: JSON.stringify({ id, code, label, credential: credential.toJSON() }),
     });
   },
   loginWithPasskey: async (device?: DeviceOptions) => {

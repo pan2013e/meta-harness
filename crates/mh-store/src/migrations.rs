@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 63;
+pub const LATEST_SCHEMA_VERSION: i64 = 64;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1185,6 +1185,20 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 64 && latest_version >= 64 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE passkeys ADD COLUMN inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1));
+             CREATE TABLE hub_recovery (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                origin TEXT NOT NULL CHECK(origin GLOB 'https://?*'),
+                digest TEXT NOT NULL CHECK(length(digest)=64),
+                expires_at INTEGER NOT NULL
+             );
+             INSERT INTO schema_migrations(version) VALUES (64);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1222,6 +1236,35 @@ mod tests {
     #[test]
     fn report_migration_does_not_wake_an_old_request() {
         check_request_upgrade(61);
+    }
+
+    #[test]
+    fn recovery_upgrade_preserves_v63_chats_and_sign_in_policy() {
+        check_request_upgrade(63);
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("original.sqlite");
+        let copy = tmp.path().join("upgrade.sqlite");
+        {
+            let conn = Connection::open(&original).unwrap();
+            apply_migrations_through(&conn, 63).unwrap();
+            conn.execute_batch(
+                "INSERT INTO passkeys(origin,credential_id,credential) VALUES ('https://hub.example', X'01', 'phone');
+                 UPDATE hub_login_policy SET passkey_origin='https://hub.example',generation=2;",
+            ).unwrap();
+        }
+        std::fs::copy(&original, &copy).unwrap();
+        let store = Store::open(&copy).unwrap();
+        assert_eq!(store.backup_inventory().unwrap().count, 1);
+        assert_eq!(store.hub_login_policy().unwrap().generation, 2);
+        assert_eq!(
+            store.hub_login_policy().unwrap().passkey_origin.as_deref(),
+            Some("https://hub.example")
+        );
+        assert_eq!(store.passkeys("https://hub.example").unwrap(), ["phone"]);
+        assert_eq!(
+            schema_version(&Connection::open(original).unwrap()).unwrap(),
+            63
+        );
     }
 
     #[test]

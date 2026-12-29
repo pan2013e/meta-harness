@@ -23,11 +23,21 @@ impl AuthConfig {
             .login_policy
             .lock()
             .map_err(|e| StoreError::Conflict(e.to_string()))?;
+        self.replace_login_policy(&mut policy, || {
+            store.require_passkeys(origin, generation, reviewed)
+        })
+    }
+
+    pub(crate) fn replace_login_policy(
+        &self,
+        policy: &mut mh_store::HubLoginPolicy,
+        change: impl FnOnce() -> Result<mh_store::HubLoginPolicy, StoreError>,
+    ) -> Result<(), StoreError> {
         let mut sessions = self
             .sessions
             .lock()
             .map_err(|e| StoreError::Conflict(e.to_string()))?;
-        *policy = store.require_passkeys(origin, generation, reviewed)?;
+        *policy = change()?;
         self.pairing_revoked.cancel();
         for (_, session) in sessions.drain() {
             session.revoked.cancel();

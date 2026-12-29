@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Launch the Linux worker environment check from the compiled test fixture. This avoids executing a newly written script while preserving the real supervisor and environment assertions.
 - Check the current diff marker after loading the icon font. Switching layouts can replace the original marker.
 - Load the diff editor alongside a text file's revision checks instead of waiting for all Git requests to finish first.
 

@@ -4,6 +4,8 @@
 
 ### Maintenance
 
+- Keep browser pairing, passkey and remembered-device integration tests together for the Hub sign-in changes.
+
 - Reuse the Windows fixture dependency cache in the subsequent Rust checks. Keep the same compiler, test suite and warnings policy.
 
 - Keep Git publication preparation and journal creation together in the worktree broker.

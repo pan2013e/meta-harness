@@ -84,3 +84,5 @@ On Windows, run the same locally built offline fixture with `--project=desktop-f
 This single comparison cannot separate cache warming from contention or establish failure rates. It motivates a Windows-only CI trial with the original cases, assertions, deadlines and shard counts. Evaluate both reliability and the slowest job against the roadmap targets. Neither sample counts toward qualification.
 
 In the [first hosted trial](https://github.com/pan2013e/meta-harness/actions/runs/52542949677) both Windows shards passed in 13m32s and 11m57s. The Rust job took 12m29s. GitHub cancelled macOS preparation before assigning a runner. The next measurement splits the same Windows inventory into three shards in regular runs and nine in full runs. The other host plans are unchanged.
+
+The [three-shard run](https://github.com/pan2013e/meta-harness/actions/runs/52547048824) took 10m03s, 8m02s and 8m36s for the Windows browser jobs. Rust took 8m54s. The second shard failed when Firefox sent the current file fingerprint to Discard and received a workspace-busy response (HTTP 409). The timings are useful for sizing shards. This run does not qualify for the streak.

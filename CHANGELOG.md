@@ -4,6 +4,9 @@
 
 ### Maintenance
 
+- Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
+- Verify the completed schedule edit before checking persisted settings, so a queued edit cannot be mistaken for a completed one.
+- Wait for the matching session check before scanning Git in the inbox browser test, and verify that its revision matches the checked commit.
 - Split the Windows browser inventory across three shards in normal CI and nine in full runs. Preserve the tests assigned to every platform.
 - Trial one browser worker per Windows CI runner to reduce contention. Keep two workers locally and on other platforms.
 - Keep folder listing and its workspace boundary checks together in one route module.

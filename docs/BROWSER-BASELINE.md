@@ -101,3 +101,11 @@ The next sample covers regular PR checks on five different commits. All five Win
 | Median | 602 | 790 | |
 
 In run 52561537672 the preparation job uploaded 510,820,707 bytes of Rust cache before the Rust job started. The two cache keys differed only in the job name. Windows now asks for the preparation cache in both jobs, keeping the action's platform, compiler and dependency checks. Measure the effect in CI. These regular runs cannot establish a full-suite streak or a cross-platform median.
+
+In [run 52571879793](https://github.com/pan2013e/meta-harness/actions/runs/52571879793/job/162668865152) the Rust job restored the 487 MB preparation cache. The test profile built in 104 seconds. The slowest Windows job took 513 seconds. One run cannot establish the size of the improvement.
+
+## Ubuntu browser dependencies
+
+In [run 52568115952](https://github.com/pan2013e/meta-harness/actions/runs/52568115952) all 521 cases passed on Windows and on Ubuntu. GitHub never assigned a macOS runner for preparation. The slowest Windows job took 847 seconds. [Ubuntu shard three](https://github.com/pan2013e/meta-harness/actions/runs/52568115952/job/162655433327) took 1,615 seconds. It downloaded 140 MB of Ubuntu packages in 22 minutes and 7 seconds at 106 kB/s. Its 88 tests took 4.1 minutes. The other five Ubuntu shards installed dependencies in 38 to 42 seconds each.
+
+On hosted Ubuntu runners, preparation downloads the missing packages identified by Playwright. Each browser shard verifies the archives against its own updated Ubuntu index before the normal Playwright install and startup probe. The archive artifact belongs to that run only. Newer package candidates still come from apt. Compare preparation and dependency installation times together.

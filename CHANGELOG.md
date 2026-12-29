@@ -4,6 +4,8 @@
 
 ### Maintenance
 
+- Share Ubuntu browser dependency downloads within a hosted CI run. Check each package against the runner's trusted Ubuntu index and keep the regular Playwright install and startup probe.
+
 - Reuse the Windows fixture dependency cache in the subsequent Rust checks. Keep the same compiler, test suite and warnings policy.
 
 - Keep Git publication preparation and journal creation together in the worktree broker.

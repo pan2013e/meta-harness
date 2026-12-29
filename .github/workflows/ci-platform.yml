@@ -23,6 +23,8 @@ env:
 jobs:
   prepare:
     runs-on: ${{ inputs.os }}
+    outputs:
+      browser-debs: ${{ steps.dependencies.outputs.downloaded }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -56,6 +58,26 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      - name: Download Ubuntu browser dependencies once
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        id: dependencies
+        shell: bash
+        run: |
+          /usr/bin/python3 -B scripts/test_browser_apt.py
+          sudo apt-get update
+          /usr/bin/python3 -I scripts/browser_apt.py download
+          if compgen -G 'browser-debs/*.deb' > /dev/null; then
+            echo "downloaded=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.dependencies.outputs.downloaded == 'true'
+        with:
+          name: browser-debs
+          path: browser-debs/*.deb
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
       - name: Build the offline browser fixture
         run: cargo build --locked --bin mh-test-fixture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -237,6 +259,16 @@ jobs:
         with:
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted' && needs.prepare.outputs.browser-debs == 'true'
+        with:
+          name: browser-debs
+          path: browser-debs
+      - name: Verify packages against this runner's Ubuntu index
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted' && needs.prepare.outputs.browser-debs == 'true'
+        run: |
+          sudo apt-get update
+          sudo /usr/bin/python3 -I scripts/browser_apt.py restore
       - name: Install Playwright browsers and Linux dependencies
         if: runner.os == 'Linux'
         run: npm exec -- playwright install --with-deps chromium firefox webkit

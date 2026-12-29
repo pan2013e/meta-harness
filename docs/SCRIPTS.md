@@ -4,6 +4,8 @@ Run these commands from the repository root unless a row names a different host 
 
 ## Build, test, and capture
 
+On Linux, run `/usr/bin/python3 -B scripts/test_browser_apt.py` to test the [browser dependency cache](BROWSER-BASELINE.md#ubuntu-browser-dependencies) in temporary directories. The download and restore commands in `scripts/browser_apt.py` are for disposable GitHub-hosted CI runners only.
+
 | Task | Command | Result or prerequisite |
 | --- | --- | --- |
 | Check version consistency | `node scripts/version.mjs --check` | Checks the Rust, web, and Electron manifests and lockfiles. |

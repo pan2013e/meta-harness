@@ -4399,6 +4399,7 @@ impl SwitchEngine {
                 .await
             {
                 let _ = self.events_tx.send(WsEvent::GitBranchUpdated {
+                    commit: None,
                     session_id: session.id.clone(),
                     integration_branch: int_br.to_string(),
                     ahead_commits: report.ahead_commits,
@@ -4559,6 +4560,7 @@ impl SwitchEngine {
                         Err(_) => (1, diff_stat),
                     };
                     let _ = self.events_tx.send(WsEvent::GitBranchUpdated {
+                        commit: None,
                         session_id: session.id.clone(),
                         integration_branch: int_br.to_string(),
                         ahead_commits,

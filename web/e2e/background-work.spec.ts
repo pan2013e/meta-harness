@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, type APIRequestContext } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { fixtureGit, openWorkspace, sendChatMessage, test } from "./fixtures";
 
 test.use({ backgroundWorkQuiet: 3 });
@@ -9,6 +9,16 @@ async function integrationPath(request: APIRequestContext, session: string) {
   const response = await request.get(`/api/sessions/${session}?view=chat`);
   await expect(response).toBeOK();
   return (await response.json()).session.integration_wt_path as string;
+}
+
+async function expectBackgroundIntegration(page: Page) {
+  // The member becomes idle before the Git broker finishes. Check both
+  // signals within the original completion window, then read the checkout.
+  const completion = { timeout: 27_000 };
+  await Promise.all([
+    expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, completion),
+    expect(page.getByRole("button", { name: /Changes integrated/ })).toBeVisible(completion),
+  ]);
 }
 
 test("keeps late chat and MCP work in the same turn and defers integration", async ({
@@ -36,8 +46,8 @@ test("keeps late chat and MCP work in the same turn and defers integration", asy
   expect(replies[0].turn_id).toBe(replies[1].turn_id);
   expect(replies[1].metadata.turn_complete).not.toBe(true);
 
-  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 27_000 });
-  await expect.poll(() => existsSync(join(integration, "background.txt"))).toBe(true);
+  await expectBackgroundIntegration(page);
+  expect(existsSync(join(integration, "background.txt"))).toBe(true);
   expect(readFileSync(join(integration, "background.txt"), "utf8")).toBe("background result");
   expect(readFileSync(join(integration, "background-start.txt"), "utf8")).toBe("initial work");
   expect(fixtureGit(integration, "rev-parse", "HEAD")).not.toBe(head);
@@ -88,8 +98,8 @@ test("sends one continuation when a legacy task has no completion update", async
   await expect(page.getByText("The continuation confirmed the legacy task finished.", { exact: true }))
     .toBeVisible({ timeout: 52_000 });
   expect(fixtureGit(integration, "rev-parse", "HEAD")).toBe(head);
-  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 27_000 });
-  await expect.poll(() => existsSync(join(integration, "background-start.txt"))).toBe(true);
+  await expectBackgroundIntegration(page);
+  expect(existsSync(join(integration, "background-start.txt"))).toBe(true);
   const snapshot = await (await request.get(`/api/sessions/${workspace.sessionId}?view=chat`)).json();
   const result = snapshot.messages.filter((message: { content: string }) =>
     message.content === "The continuation confirmed the legacy task finished.");

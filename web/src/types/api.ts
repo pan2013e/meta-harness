@@ -614,6 +614,7 @@ export interface DispatchTaskSpec extends AccessScope {
 }
 
 export interface SessionDiffSummary {
+  commit?: string;
   integration_branch: string;
   ahead_commits: number;
   diff_stat: DiffStat;
@@ -738,6 +739,7 @@ export type WsEvent =
     }
   | {
       type: "git.branch_updated";
+      commit?: string;
       session_id: string;
       integration_branch: string;
       ahead_commits: number;

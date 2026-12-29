@@ -1304,7 +1304,6 @@ async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
 #[tokio::test]
 async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
     use mh_acp::FsIsolationPolicy;
-    use std::os::unix::fs::PermissionsExt;
 
     if !linux_scope_available() {
         return;
@@ -1317,19 +1316,14 @@ async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
     std::fs::create_dir_all(&checkout).unwrap();
     std::fs::create_dir_all(&profile).unwrap();
 
-    let wrapper = root.join("worker-scope-wrapper.sh");
-    let executable = env!("CARGO_BIN_EXE_meta-harness");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nexport PATH=\"${{PATH:-/usr/local/bin:/usr/bin:/bin}}\" HOME=\"${{HOME:-/tmp}}\" LANG=\"C.UTF-8\" MH_TEST_AMBIENT_SECRET=\"do-not-leak\"\nexec '{}' \"$@\"\n",
-            executable.replace('\'', "'\\''")
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let scope = WorkerScope::start(&wrapper).unwrap();
+    // Executing a script just written by this process can fail with ETXTBSY.
+    // The compiled fixture sets the ambient variables and execs the real supervisor.
+    let wrapper = Path::new(env!("CARGO_BIN_EXE_mh-test-fixture"));
+    assert_eq!(
+        wrapper.with_file_name("meta-harness"),
+        Path::new(env!("CARGO_BIN_EXE_meta-harness"))
+    );
+    let scope = WorkerScope::start(wrapper).unwrap();
     let policy = FsIsolationPolicy {
         read_only_workspace: false,
         workspace_root: checkout.clone(),

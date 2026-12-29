@@ -221,8 +221,7 @@ pub async fn prepare_worktree_checkpoint(
         }
     }
     sealed.commit_staged(message).await?;
-    let mut prepared = sealed.prepare_publication(checkout).await?;
-    prepared.checkpoint_cleanup = Some(cleanup);
+    let prepared = sealed.prepare_with_cleanup(checkout, Some(cleanup)).await?;
     Ok(Some(prepared))
 }
 
@@ -326,6 +325,28 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        let stage = &abandoned.sealed.stage.root;
+        let journal: PublicationJournal =
+            serde_json::from_slice(&required_metadata(&stage.join("publication.json")).unwrap())
+                .unwrap();
+        let keep = abandoned
+            .sealed
+            .stage
+            .identity
+            .common
+            .join("objects/pack")
+            .join(format!("pack-{}.keep", journal.pack_id.unwrap()));
+        assert_eq!(
+            std::fs::read_to_string(&keep).unwrap(),
+            format!("{}\n", keep_marker(stage).unwrap())
+        );
+        let owners = usize::from(abandoned.unaccepted_pin.0.is_some())
+            + usize::from(
+                abandoned
+                    .checkpoint_cleanup
+                    .as_ref()
+                    .is_some_and(|guard| guard.armed),
+            );
         drop(abandoned);
         assert!(
             !checkout_stage_root(&verified, &data)
@@ -333,6 +354,13 @@ mod tests {
                 .join("turn_checkpoint_abandoned")
                 .exists()
         );
+        assert!(!keep.try_exists().unwrap());
+        assert_eq!(
+            owners, 1,
+            "only one guard may release the checkpoint pack pin"
+        );
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "recover this");
+        assert!(has_worktree_fingerprint(&failed.root).unwrap());
         let prepared = prepare_worktree_checkpoint(
             &verified,
             &data,

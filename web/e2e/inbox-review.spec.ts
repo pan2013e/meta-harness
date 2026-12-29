@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import type { InboxRecap } from "../src/api/client";
-import type { SessionDiffReport } from "../src/types/api";
+import type { GitCheckStatus, SessionDiffReport } from "../src/types/api";
 import { clickWorkspaceAction, showDiffActions, openWorkspace, test } from "./fixtures";
 
 test("binds a review to the checked revision and prioritizes failed checks in the recap", async ({
@@ -12,28 +12,34 @@ test("binds a review to the checked revision and prioritizes failed checks in th
     data: { check_command_override: 'node -e "process.exit(require(\'node:fs\').readFileSync(\'review.txt\',\'utf8\').includes(\'bad\') ? 9 : 0)"' },
   })).toBeOK();
   const send = async (text: string) => {
-    await expect(await request.post(`/api/sessions/${id}/messages`, {
+    const sent = await request.post(`/api/sessions/${id}/messages`, {
       data: { content: `@codex [MOCK:WRITE path="review.txt" content="${text}"] [MOCK:REPLY text="Agent reports success"]` },
-    })).toBeOK();
+    });
+    await expect(sent).toBeOK();
+    const chain: string = (await sent.json()).message.chain_id;
+    expect(chain).toBeTruthy();
+    return chain;
   };
   const diff = async () => (await (await request.get(`/api/sessions/${id}/diff`)).json()).diff as SessionDiffReport | null;
-  const waitForCheck = async (state: "ready" | "failed") => {
-    // Assert against the revision that actually reached this state. A second
-    // Git scan can observe a different revision and repeats the same work.
+  const waitForCheck = async (chain: string, state: "ready" | "failed") => {
+    // A full diff scans Git. Wait for this message's check before asking for
+    // the review, and require both sources to identify the same commit.
     let checked: SessionDiffReport;
     await expect.poll(async () => {
+      const snapshot = await request.get(`/api/sessions/${id}?view=chat`);
+      const check: GitCheckStatus | null = (await snapshot.json()).session.last_check_status;
+      if (!check || check.chain_id !== chain || check.status !== (state === "ready" ? "passed" : "failed")) return;
       const report = await diff();
-      if (report) checked = report;
-      return report?.review?.state;
+      if (!report?.review?.revision || report.review.revision.head !== check.commit_sha) return;
+      checked = report;
+      return report.review.state;
     }, { timeout: 20_000 }).toBe(state);
     return checked!.review!;
   };
-  await send("good");
-  const old = (await waitForCheck("ready")).revision!;
+  const old = (await waitForCheck(await send("good"), "ready")).revision!;
   await expect(await request.put(`/api/inbox/${id}/review`, { data: old })).toBeOK();
   await expect.poll(async () => (await diff())?.review?.state).toBe("reviewed");
-  await send("bad");
-  const failed = await waitForCheck("failed");
+  const failed = await waitForCheck(await send("bad"), "failed");
   expect(failed.changed_since_review).toBe(true);
   expect(failed.revision?.head).not.toBe(old.head);
   expect((await request.put(`/api/inbox/${id}/review`, { data: old })).status()).toBe(409);
@@ -79,8 +85,7 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await showDiffActions(page);
   await page.getByRole("button", { name: "Close diff review" }).click();
 
-  await send("good again");
-  const updated = await waitForCheck("ready");
+  const updated = await waitForCheck(await send("good again"), "ready");
   expect(updated.changed_since_review).toBe(true);
   expect(updated.revision?.head).not.toBe(old.head);
   const inboxReview = async () => (await (await request.get("/api/inbox?details=true")).json()).chats.find((chat: { session_id: string }) => chat.session_id === id)?.review?.state;

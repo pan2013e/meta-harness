@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import BrowserShards, { distribute } from "./browser-shards.mjs";
+import BrowserShards, { distribute, planHost } from "./browser-shards.mjs";
 
 const cases = Array.from({ length: 70 }, (_, i) => ({
   name: "[desktop-chromium] › sample.spec.ts › test " + i,
@@ -40,6 +40,21 @@ test("a full run in three pairs of macOS shards covers every case once", () => {
   const waves = [0, 2, 4].map(start => full.slice(start, start + 2));
   assert.ok(waves.every(pair => pair.length === 2));
   assert.deepEqual(waves.flat(2).flatMap(shard => shard.names).sort(), cases.map(test => test.name).sort());
+});
+
+test("a third Windows shard preserves every OS assignment and nine full shards run each case once", () => {
+  const previous = distribute(cases, 3, 2);
+  const inventory = shards => shards.flatMap(shard => shard.names).sort();
+  for (const [host, parts] of [2, 3, 2].entries()) {
+    const current = planHost(cases, 3, host, parts);
+    assert.equal(current.length, parts);
+    assert.deepEqual(inventory(current), inventory(previous.slice(host * 2, host * 2 + 2)));
+    if (parts === 2) assert.deepEqual(current, previous.slice(host * 2, host * 2 + 2));
+    const full = planHost(cases, 1, 0, parts * 3);
+    assert.equal(full.length, parts * 3);
+    assert.deepEqual(inventory(full), cases.map(item => item.name).sort());
+  }
+  assert.throws(() => planHost(cases, 3, 3, 2));
 });
 
 test("requires a first-attempt pass for every planned case", t => {

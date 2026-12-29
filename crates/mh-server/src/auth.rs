@@ -1,9 +1,6 @@
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, Write},
     net::{IpAddr, SocketAddr},
-    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -26,8 +23,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 mod devices;
+mod pairing;
 mod throttle;
 pub(crate) use devices::{DeviceOptions, list_devices, revoke_device};
+use pairing::valid_pairing_token;
+pub use pairing::{AuthSessionRequest, create_auth_session, load_or_save_pairing_token};
 pub(crate) use throttle::LoginSource;
 
 const SESSION_LIFETIME_SECS: u64 = 24 * 60 * 60;
@@ -162,39 +162,6 @@ impl AuthConfig {
         })
     }
 
-    /// Create a short-lived browser pairing code that cannot authorize API requests.
-    pub fn issue_launch_code(&self) -> Option<String> {
-        if !self.required || self.deployment() != Deployment::NativeCli {
-            return None;
-        }
-        let token = generate_random_hex_token();
-        *self.launch_code.lock().ok()? = Some(BrowserLaunchCode {
-            token: token.clone(),
-            expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
-        });
-        Some(token)
-    }
-
-    fn redeem_launch_code(&self, submitted: &str) -> bool {
-        let Ok(mut pending) = self.launch_code.lock() else {
-            return false;
-        };
-        if pending
-            .as_ref()
-            .is_some_and(|code| code.expires <= std::time::Instant::now())
-        {
-            *pending = None;
-        }
-        if pending
-            .as_ref()
-            .is_some_and(|code| tokens_equal(submitted, &code.token))
-        {
-            pending.take();
-            return true;
-        }
-        false
-    }
-
     pub fn deployment(&self) -> Deployment {
         if self.workspace_root.is_some() {
             Deployment::Container
@@ -231,18 +198,6 @@ impl AuthConfig {
             return Some(SessionAccess(None));
         }
         self.cookie_access(req)
-    }
-
-    fn valid_bearer(&self, req: &Request) -> bool {
-        let mut values = req.headers().get_all(header::AUTHORIZATION).iter();
-        values
-            .next()
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split_once(' '))
-            .is_some_and(|(scheme, value)| {
-                scheme.eq_ignore_ascii_case("Bearer") && tokens_equal(value, &self.token)
-            })
-            && values.next().is_none()
     }
 
     fn cookie_access(&self, req: &Request) -> Option<SessionAccess> {
@@ -394,60 +349,6 @@ pub fn generate_random_hex_token() -> String {
     hex::encode(bytes)
 }
 
-fn valid_pairing_token(token: &str) -> bool {
-    (24..=256).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
-}
-
-fn read_pairing_token(path: &Path) -> io::Result<String> {
-    use std::io::Read;
-    let parent = dunce::canonicalize(path.parent().unwrap_or(Path::new(".")))?;
-    let path = parent.join(
-        path.file_name()
-            .ok_or_else(|| io::Error::other("Missing token file name"))?,
-    );
-    let file = mh_core::scoped_file::open_read(&path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if file.metadata()?.permissions().mode() & 0o077 != 0 {
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-    }
-    let mut stored = String::new();
-    file.take(259).read_to_string(&mut stored)?;
-    let token = stored.trim_end_matches(['\r', '\n']);
-    if stored.len() > 258 || !valid_pairing_token(token) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "the saved pairing token must contain 24 to 256 printable ASCII characters without spaces",
-        ));
-    }
-    Ok(token.to_owned())
-}
-
-/// Reuses the remote server's saved pairing token, or saves its generated token on first launch.
-pub fn load_or_save_pairing_token(data_dir: &Path, generated: String) -> io::Result<String> {
-    let path = data_dir.join("pairing-token");
-    match read_pairing_token(&path) {
-        Ok(token) => return Ok(token),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    fs::create_dir_all(data_dir)?;
-    // Write a private, complete token before publishing it to concurrent readers.
-    let mut staged = tempfile::NamedTempFile::new_in(data_dir)?;
-    staged.write_all(generated.as_bytes())?;
-    staged.as_file().sync_all()?;
-    match staged.persist_noclobber(&path) {
-        Ok(_) => Ok(generated),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-            read_pairing_token(&path)
-        }
-        Err(error) => Err(error.error),
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct AuthStatusResponse {
     pub required: bool,
@@ -462,13 +363,6 @@ pub struct AuthStatusResponse {
 #[derive(Deserialize)]
 pub struct AuthStatusQuery {
     view: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct AuthSessionRequest {
-    pub token: String,
-    #[serde(flatten)]
-    device: DeviceOptions,
 }
 
 pub async fn auth_status(
@@ -494,29 +388,6 @@ pub async fn auth_status(
             .filter(|_| authenticated)
             .map_or_else(Vec::new, crate::port_preview::Config::ranges),
     }))
-}
-
-pub async fn create_auth_session(
-    State(state): State<AppState>,
-    request_headers: header::HeaderMap,
-    uri: Uri,
-    Json(body): Json<AuthSessionRequest>,
-) -> Response {
-    if !state.auth.required {
-        return Json(json!({ "authenticated": true })).into_response();
-    }
-    let Some(authority) = authority_from(&uri, &request_headers) else {
-        return forbidden_origin();
-    };
-    if !tokens_equal(&body.token, &state.auth.token) && !state.auth.redeem_launch_code(&body.token)
-    {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid access token" })),
-        )
-            .into_response();
-    }
-    issue_session(&state.auth, &authority, &request_headers, body.device)
 }
 
 pub(crate) fn issue_session(
@@ -791,66 +662,6 @@ pub(crate) async fn browser_response_headers(req: Request, next: Next) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn native_launch_code_only_pairs_once_and_cannot_authorize_requests() {
-        let mut auth =
-            AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap();
-        auth.required = true;
-        let superseded = auth.issue_launch_code().unwrap();
-        let code = auth.issue_launch_code().unwrap();
-        let req = Request::builder()
-            .header(header::AUTHORIZATION, format!("Bearer {code}"))
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert!(!auth.authenticated(&req));
-        assert!(!auth.redeem_launch_code(&superseded));
-        assert!(auth.clone().redeem_launch_code(&code));
-        assert!(!auth.redeem_launch_code(&code));
-
-        let expired = auth.issue_launch_code().unwrap();
-        auth.launch_code.lock().unwrap().as_mut().unwrap().expires = std::time::Instant::now();
-        assert!(!auth.redeem_launch_code(&expired));
-    }
-
-    #[test]
-    fn remote_pairing_token_survives_restart_and_can_be_rotated() {
-        let temp = tempfile::tempdir().unwrap();
-        let data = temp.path().join("data");
-        let initial = generate_random_hex_token();
-        let next = generate_random_hex_token();
-        let saved = load_or_save_pairing_token(&data, initial.clone()).unwrap();
-        assert_eq!(saved, initial);
-        assert_eq!(
-            load_or_save_pairing_token(&data, next.clone()).unwrap(),
-            initial
-        );
-
-        let path = data.join("pairing-token");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = path.metadata().unwrap().permissions().mode();
-            assert_eq!(mode & 0o077, 0);
-        }
-        fs::remove_file(path).unwrap();
-        assert_eq!(
-            load_or_save_pairing_token(&data, next.clone()).unwrap(),
-            next
-        );
-    }
-
-    #[test]
-    fn malformed_pairing_token_is_preserved_and_rejected() {
-        let data = tempfile::tempdir().unwrap();
-        let path = data.path().join("pairing-token");
-        fs::write(&path, b"too-short").unwrap();
-
-        let error =
-            load_or_save_pairing_token(data.path(), generate_random_hex_token()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(fs::read(&path).unwrap(), b"too-short");
-    }
 
     #[test]
     fn lan_requires_tls_and_explicit_tokens_cannot_be_weak_or_empty() {

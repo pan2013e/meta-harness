@@ -1,6 +1,67 @@
 use super::*;
 
 #[tokio::test]
+async fn pairing_enabled_accepts_the_configured_token_for_api_login_and_verification() {
+    use reqwest::{StatusCode, header};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, _, auth, server) = start_server_with_root(true, Some(tmp.path().into())).await;
+    let mut headers = header::HeaderMap::new();
+    headers.insert(header::HOST, "workspace.example".parse().unwrap());
+    headers.insert(header::ORIGIN, "https://workspace.example".parse().unwrap());
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    assert!(auth.issue_launch_code().is_none());
+    for (token, status) in [
+        (auth.token.as_str(), StatusCode::OK),
+        ("incorrect", StatusCode::UNAUTHORIZED),
+    ] {
+        let projects = client
+            .get(format!("{base}/api/projects"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(projects.status(), status);
+        let login = client
+            .post(format!("{base}/api/auth/session"))
+            .json(&json!({"token": token}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), status);
+        // Login throttling may set a device marker even on a failed attempt.
+        let sessions = login
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .filter(|value| value.contains("; Path=/api/;"))
+            .collect::<Vec<_>>();
+        assert_eq!(sessions.len(), usize::from(status.is_success()));
+        if status.is_success() {
+            let cookie = sessions[0].split(';').next().unwrap();
+            for (proof, expected) in [
+                (token, StatusCode::OK),
+                ("incorrect", StatusCode::UNAUTHORIZED),
+            ] {
+                let verification = client
+                    .post(format!("{base}/api/auth/verify"))
+                    .header(header::COOKIE, cookie)
+                    .json(&json!({"token":proof}))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(verification.status(), expected);
+            }
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
     use reqwest::{StatusCode, header};
     use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};

@@ -4,6 +4,8 @@
 
 ### Maintenance
 
+- Group pairing and native launch codes in the authentication module and cover the three uses of a pairing token on a temporary Hub.
+
 - Keep browser pairing, passkey and remembered-device integration tests together for the Hub sign-in changes.
 
 - Reuse the Windows fixture dependency cache in the subsequent Rust checks. Keep the same compiler, test suite and warnings policy.

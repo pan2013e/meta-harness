@@ -321,6 +321,7 @@ Before migrating a file-backed database from a known older schema, the store use
 | `adapter_quota_prefs`, `adapter_model_prefs`, `global_personas`, `notification_preferences`, `edited_harness_configs` | Adapter-level preferences, reusable persona templates, notification toggles, and paths of active-profile harness configuration files edited in Meta-Harness for settings backups. |
 | `skill_states` | Enable/disable flags, install source/origin metadata, and embedded hash tracking for global and repo-local skills. |
 | `passkeys`, `passkey_metadata` | Origin-scoped WebAuthn passkey credentials, optional labels, and creation/last-used timestamps for remote container sign-in. |
+| `hub_login_policy` | One sign-in generation and the optional HTTPS origin reviewed for passkey-only mode. Upgrades preserve existing passkeys and remembered logins. |
 | `remembered_devices` | Hashed tokens and device metadata for 30-day remembered remote HTTPS browser sessions. |
 
 ---

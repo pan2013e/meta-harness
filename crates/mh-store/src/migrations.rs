@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 62;
+pub const LATEST_SCHEMA_VERSION: i64 = 63;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1172,6 +1172,19 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 63 && latest_version >= 63 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE hub_login_policy (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                generation INTEGER NOT NULL CHECK (generation >= 0),
+                passkey_origin TEXT CHECK (passkey_origin IS NULL OR passkey_origin GLOB 'https://?*')
+             );
+             INSERT INTO hub_login_policy(singleton,generation) VALUES (1,0);
+             INSERT INTO schema_migrations(version) VALUES (63);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1209,6 +1222,35 @@ mod tests {
     #[test]
     fn report_migration_does_not_wake_an_old_request() {
         check_request_upgrade(61);
+    }
+
+    #[test]
+    fn hub_login_upgrade_preserves_v62_chats_keys_and_remembered_logins() {
+        check_request_upgrade(62);
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("original.sqlite");
+        let copy = tmp.path().join("upgrade.sqlite");
+        {
+            let conn = Connection::open(&original).unwrap();
+            apply_migrations_through(&conn, 62).unwrap();
+            conn.execute_batch(
+                "INSERT INTO passkeys(origin,credential_id,credential) VALUES ('https://hub.example', X'01', 'device');
+                 INSERT INTO remembered_devices(token_hash,pairing_scope,device_id,authority,browser,os,created_at,last_seen_at,expires_at)
+                 VALUES ('hash','scope','phone','hub.example','Browser','OS',1,1,500);",
+            ).unwrap();
+        }
+        std::fs::copy(&original, &copy).unwrap();
+        let store = Store::open(&copy).unwrap();
+        assert_eq!(store.backup_inventory().unwrap().count, 1);
+        let policy = store.hub_login_policy().unwrap();
+        assert_eq!(policy.passkey_origin, None);
+        assert_eq!(policy.generation, 0);
+        assert_eq!(store.passkeys("https://hub.example").unwrap(), ["device"]);
+        assert_eq!(store.restore_device_logins("scope", 100).unwrap().len(), 1);
+        assert_eq!(
+            schema_version(&Connection::open(original).unwrap()).unwrap(),
+            62
+        );
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub use inbox::InboxMark;
 mod devices;
 pub mod error;
 mod handoffs;
+mod hub_login;
+pub use hub_login::HubLoginPolicy;
 pub mod memory;
 pub mod messages;
 pub mod migrations;

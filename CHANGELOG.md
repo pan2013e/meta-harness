@@ -11,6 +11,8 @@
 
 ### Maintenance
 
+- Store the reviewed Hub address and sign-in generation. Check the passkey list and revoke remembered logins in a single transaction when locking the Hub. Existing installations keep their login settings.
+
 - Record assignments that could not start and settle the caller after a declined dispatch. Link clipped helper results to the turn that wrote the final report.
 
 - Save pending recipients with their messages and claim each one when its helper starts. Preserve unconfirmed cards and mark interrupted work on restart.

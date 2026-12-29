@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.
 - Share an in-flight Git review when a workspace edit reports the same commit in the branch event and the save response. Other revisions and manual refreshes still read the current checkout.
 - Use the checked revision in the inbox browser test without repeating three Git scans.
 - Check the background turn and Git integration together before reading the checkout. The Stop button can disappear while Git is still working.

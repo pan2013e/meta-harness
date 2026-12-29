@@ -60,6 +60,14 @@ pub async fn list_fs(
 }
 
 async fn scan_folders(workspace_root: Option<PathBuf>, path: String) -> ApiResult<Value> {
+    // Drive and directory probes can block on a disconnected volume even
+    // after the browser has closed the picker and abandoned its request.
+    tokio::task::spawn_blocking(move || read_folders(workspace_root, path))
+        .await
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
+fn read_folders(workspace_root: Option<PathBuf>, path: String) -> ApiResult<Value> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let raw = path.trim().to_string();
     if raw.is_empty()
@@ -201,6 +209,38 @@ async fn scan_folders(workspace_root: Option<PathBuf>, path: String) -> ApiResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_request_yields_while_filesystem_work_is_queued() {
+        // Queue the listing behind a controlled blocking job. No network drive,
+        // sleep or assumption about the speed of the host filesystem is needed.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = normalize_path(temp.path()).unwrap();
+        runtime.block_on(async {
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (release, wait) = tokio::sync::oneshot::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                let _ = wait.blocking_recv();
+            });
+            ready.await.unwrap();
+            let scan = scan_folders(Some(root.clone()), "~".into());
+            tokio::pin!(scan);
+            tokio::select! {
+                biased;
+                _ = &mut scan => panic!("Folder access ran on the request thread"),
+                () = std::future::ready(()) => {}
+            }
+            release.send(()).unwrap();
+            busy.await.unwrap();
+            let Json(list) = scan.await.unwrap();
+            assert_eq!(list["current"], json!(root));
+        });
+    }
 
     #[tokio::test]
     async fn shared_directory_lists_only_visible_children_and_blocks_outside_paths() {

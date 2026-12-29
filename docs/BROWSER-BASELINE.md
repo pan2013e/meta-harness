@@ -69,3 +69,20 @@ The regression tests in `parallel-work.spec.ts` fill the transcript, hold a peer
 The [first full matrix](https://github.com/pan2013e/meta-harness/actions/runs/52474530296) and [next full matrix](https://github.com/pan2013e/meta-harness/actions/runs/52477180243) used Playwright 1.66.1. On shard zero the browser restore and installation steps went from 44 to 27 seconds on Ubuntu and from 26 to 13 seconds on Windows. Linux still installs system packages. Fixture builds took 107 then 39 seconds on Ubuntu and 217 then 73 seconds on Windows. Each OS built the fixture once and shared it across six shards.
 
 Neither run qualifies for the streak. The first exposed overlapping refreshes after reverting a rename on Windows. Two responses showed zero changed files, but a third request superseded both and the view still showed the old name. The next run exposed a moving approval button in a scheduled job card. Keep the duration data separate from the reliability count.
+
+## Windows concurrency trial
+
+The [Quick open trace](https://github.com/pan2013e/meta-harness/actions/runs/52535844475/job/162543058217) shows a 16.8-second click on the session tab before Firefox reached the editor. Other Firefox cases in the same interval slowed down too. In [another run](https://github.com/pan2013e/meta-harness/actions/runs/52536599817/job/162548267138) Android Chromium showed only one active agent when two were expected.
+
+On Windows, run the same locally built offline fixture with `--project=desktop-firefox --project=android-chromium` and `--grep "opens workspace files from the tree|saves and reopens a one-off job|a peer reply cannot move a job approval|can reverse a fast-forwarded change|peeks at each live agent|opens skill actions directly"`. Use two workers first and one second.
+
+| Workers | Passed | Median case | Longest case | Wall time |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 12/12 | 11.85 s | 20.5 s | 92 s |
+| 1 | 12/12 | 7.55 s | 13.0 s | 109 s |
+
+This single comparison cannot separate cache warming from contention or establish failure rates. It motivates a Windows-only CI trial with the original cases, assertions, deadlines and shard counts. Evaluate both reliability and the slowest job against the roadmap targets. Neither sample counts toward qualification.
+
+In the [first hosted trial](https://github.com/pan2013e/meta-harness/actions/runs/52542949677) both Windows shards passed in 13m32s and 11m57s. The Rust job took 12m29s. GitHub cancelled macOS preparation before assigning a runner. The next measurement splits the same Windows inventory into three shards in regular runs and nine in full runs. The other host plans are unchanged.
+
+The [three-shard run](https://github.com/pan2013e/meta-harness/actions/runs/52547048824) took 10m03s, 8m02s and 8m36s for the Windows browser jobs. Rust took 8m54s. The second shard failed when Firefox sent the current file fingerprint to Discard and received a workspace-busy response (HTTP 409). The timings are useful for sizing shards. This run does not qualify for the streak.

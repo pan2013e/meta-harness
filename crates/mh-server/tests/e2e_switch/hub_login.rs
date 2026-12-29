@@ -98,7 +98,7 @@ async fn a_host_recovery_registers_one_new_key_but_never_grants_a_login() {
     );
     assert!(auth.passkey_only());
     let status: Value = client
-        .get(endpoint("status"))
+        .get(format!("{base}/api/auth/status"))
         .send()
         .await
         .unwrap()

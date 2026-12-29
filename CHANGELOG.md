@@ -13,6 +13,8 @@
 
 ### Maintenance
 
+- Check the sign-in status response at the temporary Hub's own address during recovery.
+
 - Enforce the stored passkey-only policy across sign-in, verification, authenticated requests and preview grants. End old browser and bearer access and invalidate outstanding passkey requests on activation.
 
 - Prepare the Hub sign-in checks against the reviewed-origin storage and current browser fixes.

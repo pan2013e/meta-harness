@@ -130,6 +130,7 @@ export function ChatPane() {
     probes,
     remoteAccess,
     memberStatuses,
+    requestTurns,
   } = useChatStore(useShallow((state) => ({
     projects: state.projects,
     sessions: state.sessions,
@@ -153,6 +154,7 @@ export function ChatPane() {
     probes: state.probes,
     remoteAccess: state.remoteAccess,
     memberStatuses: state.memberStatuses,
+    requestTurns: state.requestTurns,
   })));
   const messageJump = useChatStore((state) => state.messageJump);
   const quietChat = useAppStore((state) => state.quietChat);
@@ -261,8 +263,8 @@ export function ChatPane() {
   const bottomTurnIds = new Set(liveTurns.map(({ turnId }) => turnId));
 
   const progress = useMemo(() => requestProgress(messages, memberStatuses, activeSession?.last_check_status,
-    new Set(visibleMessages.map(message => message.id))),
-    [messages, memberStatuses, activeSession?.last_check_status, visibleMessages]);
+    new Set(visibleMessages.map(message => message.id)), requestTurns),
+    [messages, memberStatuses, activeSession?.last_check_status, visibleMessages, requestTurns]);
   const planAnchor = plan ? visibleMessages.find(message => message.chain_id === plan.id)?.id : undefined;
   const { rows, anchorByMessage } = useMemo(() => chatDisplayRows(visibleMessages, quietChat,
     message => outages.groups.has(message.id) || message.id === planAnchor

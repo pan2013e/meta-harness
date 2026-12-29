@@ -2,6 +2,23 @@ use super::*;
 use mh_store::ReportTarget;
 
 impl SwitchEngine {
+    pub(super) fn publish_request_turns(&self, session_id: &str, request: &str) {
+        self.publish_chat_turns(session_id, &[request]);
+    }
+
+    pub(super) fn publish_chat_turns(&self, session_id: &str, requests: &[&str]) {
+        match self.store.chat_turns(session_id, requests) {
+            Ok(turns) if !turns.is_empty() => {
+                let _ = self.events_tx.send(WsEvent::ChatRequestTurns {
+                    session_id: session_id.into(),
+                    turns,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => warn!(%error, %session_id, "Could not read request turns for chat"),
+        }
+    }
+
     pub(super) fn execute_member_turn_with_context<'a>(
         self: &'a Arc<Self>,
         session_id: &'a str,
@@ -45,6 +62,7 @@ impl SwitchEngine {
             }
             // The member and checkout guards must be gone before a caller
             // can take another turn, including when it dispatched to itself.
+            self.publish_request_turns(session_id, chain_id);
             self.schedule_reports();
             result
         })
@@ -119,6 +137,7 @@ impl SwitchEngine {
             let Some(next) = self.store.claim_report(caller, &chain.request, available)? else {
                 // An unavailable helper can leave its caller ready to report.
                 if self.store.report_state(caller)?.as_deref() == Some("direct") {
+                    self.publish_request_turns(&target.session_id, &target.request_id);
                     self.schedule_reports();
                 }
                 return Ok(());
@@ -157,6 +176,7 @@ impl SwitchEngine {
         if !started && result.is_err() {
             self.store.report_launch_failed(caller)?;
         }
+        self.publish_request_turns(&target.session_id, &target.request_id);
         self.schedule_reports();
         result.map(|_| ())
     }

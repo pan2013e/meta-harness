@@ -5,6 +5,7 @@ export const contract = {
   "names": {
     "session.activity_updated": true,
     "git.check_updated": true,
+    "chat.request_turns": true,
     "chat.message_created": true,
     "chat.message_delta": true,
     "chat.message_completed": true,
@@ -36,6 +37,21 @@ export const contract = {
     "whiteboard.list_changed": true
   },
   "events": [
+    {
+      "type": "chat.request_turns",
+      "session_id": "chat",
+      "turns": {
+        "child": {
+          "request_id": "request",
+          "handle": "codex",
+          "status": "running",
+          "helper": true,
+          "callers": [{ "turn_id": "parent", "handle": "claude" }],
+          "report_for": null,
+          "reveal": false
+        }
+      }
+    },
     {
       "type": "member.status_changed",
       "session_id": "chat",

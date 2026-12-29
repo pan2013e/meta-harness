@@ -4,7 +4,7 @@ import { api, WsHubClient, type ChatSnapshot } from "../api/client";
 import { notifyInApp, reportInAppError } from "../inAppNotifications";
 import type {
   ChatMessage, DiscoveredConfigOption, MemberStatus, MessageOptions, PendingPermissionView,
-  PermissionRule, Session, SessionContextReport, SessionDiffReport, SessionDiffSummary,
+  PermissionRule, RequestTurns, Session, SessionContextReport, SessionDiffReport, SessionDiffSummary,
   SessionMember, TurnTrajectory, WsEvent,
 } from "../types/api";
 import { canChooseWorkspace, composerDraftKey, discardResolvedQuestionDrafts, EMPTY_COMPOSER_DRAFT, saveComposerModelOverrides, type PendingDraftSession } from "./draftSlice";
@@ -38,6 +38,7 @@ export interface SessionSlice {
   hopPaused: HopPausedBanner | null;
 
   messages: ChatMessage[];
+  requestTurns: RequestTurns;
   hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
   loadOlderMessages: () => Promise<void>;
@@ -93,6 +94,7 @@ const emptySessionState = {
   sessionContext: null,
   hopPaused: null,
   messages: [],
+  requestTurns: {},
   hasOlderMessages: false,
   loadingOlderMessages: false,
   trajectories: [],
@@ -106,7 +108,7 @@ const emptySessionState = {
   turnCounters: {},
 };
 
-type CachedChat = Pick<AppState, "messages" | "members" | "memberOptions" | "hasOlderMessages" |
+type CachedChat = Pick<AppState, "messages" | "requestTurns" | "members" | "memberOptions" | "hasOlderMessages" |
   "sessionContext" | "sessionDiffSummary" | "trajectories"> & { activeSession: Session; detailsAt: number };
 
 interface SessionDependencies {
@@ -161,7 +163,9 @@ export function createSessionSlice(
     }
     if (state.messages.length && !messages.length) return;
     const { activeSession, members, memberOptions, sessionContext, sessionDiffSummary, trajectories } = state;
+    const requests = new Set(messages.map(message => message.chain_id));
     rememberChat({
+      requestTurns: Object.fromEntries(Object.entries(state.requestTurns).filter(([,turn]) => requests.has(turn.request_id))),
       activeSession, messages: messages.reverse(), members, memberOptions, sessionContext, sessionDiffSummary,
       trajectories, detailsAt, hasOlderMessages: state.hasOlderMessages || messages.length < state.messages.length,
     });
@@ -263,6 +267,7 @@ export function createSessionSlice(
     hopPaused: null,
 
     messages: [],
+    requestTurns: {},
     hasOlderMessages: false,
     loadingOlderMessages: false,
     trajectories: [],
@@ -306,7 +311,8 @@ export function createSessionSlice(
       try {
         const detail = preload ?? await api.getSession(sessionId, signal);
         if (request !== sessionRequest) return;
-        const messages = detail.messages ?? (await api.listMessages(sessionId)).messages;
+        const page = detail.messages ? undefined : await api.listMessages(sessionId);
+        const messages = detail.messages ?? page!.messages;
         if (request !== sessionRequest) return;
         const existing = new Map(get().messages.map((message) => [message.id, message]));
         const firstSeq = messages[0]?.seq;
@@ -336,6 +342,7 @@ export function createSessionSlice(
           pendingPermissions: detail.pending_permissions,
           hopPaused: detail.hop_paused ?? null,
           memberStatuses: statusMap,
+          requestTurns: { ...(earlier.length ? get().requestTurns : {}), ...page?.request_turns, ...detail.request_turns },
           ...(detail.sketchboard_plan && {
             sketchboardPlanRuns: {
               ...get().sketchboardPlanRuns,
@@ -621,7 +628,7 @@ export function createSessionSlice(
           }));
         }
         if (canSelect) {
-          rememberChat({ activeSession: created, messages: [message], members: draftMembers, memberOptions: {},
+          rememberChat({ activeSession: created, messages: [message], requestTurns: {}, members: draftMembers, memberOptions: {},
             hasOlderMessages: false, sessionContext: null, sessionDiffSummary: null, trajectories: [], detailsAt: 0 });
           await get().selectSession(sid);
           return;
@@ -643,6 +650,7 @@ export function createSessionSlice(
           const ids = new Set(state.messages.map((message) => message.id));
           return {
             messages: [...page.messages.filter((message) => !ids.has(message.id)), ...state.messages],
+            requestTurns: { ...page.request_turns, ...state.requestTurns },
             hasOlderMessages: page.messages.length >= 150,
           };
         });

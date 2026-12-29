@@ -3132,6 +3132,7 @@ impl SwitchEngine {
             })?;
             *started = true;
             let turn_id = traj.turn_id.clone();
+            self.publish_request_turns(session_id, chain_id);
 
             self.set_member_status(
                 session_id,

@@ -1,4 +1,4 @@
-import type { ChatMessage, GitCheckStatus, MemberStatus } from "../../types/api";
+import type { ChatMessage, GitCheckStatus, MemberStatus, RequestTurns } from "../../types/api";
 
 export const liveLabels: Partial<Record<MemberStatus, string>> = {
   spawning: "Starting",
@@ -51,7 +51,7 @@ function revisionLabel(revision: string | undefined) {
   return revision ? ` · ${revision.slice(0, 12)}` : "";
 }
 
-function outcome(message: ChatMessage): ProgressEntry | undefined {
+function outcome(message: ChatMessage, turns: RequestTurns): ProgressEntry | undefined {
   const { metadata: meta, sender_id: sender, id } = message;
   if (meta.kind === "post_merge_check_failed" || meta.kind === "post_merge_check_passed" ||
       meta.kind === "workflow_check_failed" || meta.kind === "workflow_check_passed") {
@@ -75,7 +75,10 @@ function outcome(message: ChatMessage): ProgressEntry | undefined {
     if (meta.cancelled === true) return { id, message, label: `@${sender} stopped` };
     if (meta.error_reason === "merge_unresolved") return { id, message, issue: true, label: `@${sender} could not merge changes` };
     if (meta.error === true) return { id, message, issue: true, label: meta.turn_recovery ? `@${sender} paused` : `@${sender} failed` };
-    if (message.content.trim()) return { id, message, label: `@${sender} reply` };
+    if (message.content.trim()) {
+      const report = message.turn_id && turns[message.turn_id]?.report_for;
+      return { id, message, label: `@${sender} ${report ? "report" : "reply"}` };
+    }
   }
 }
 
@@ -131,6 +134,7 @@ export function requestProgress(
   liveMembers: Record<string, LiveMember>,
   check?: GitCheckStatus | null,
   visible?: ReadonlySet<string>,
+  turns: RequestTurns = {},
 ): Map<string, RequestProgress> {
   const aliases = new Map<string, string>();
   const byId = new Map(messages.map(message => [message.id, message]));
@@ -181,7 +185,7 @@ export function requestProgress(
       }
     }
     assignmentsFor(message, answeredConsults, group);
-    const recorded = outcome(message);
+    const recorded = outcome(message, turns);
     if (recorded) group.outcomes.push(recorded);
 
     const verdict = message.metadata.review_verdict;

@@ -15,6 +15,22 @@ const user = (seq: number, chain: string) => message(seq, chain, {
 });
 
 describe("request progress", () => {
+  it("links the caller's initial reply and final report to different messages", () => {
+    const prompt = user(1, "request");
+    const reply = message(2, "request", { metadata: { turn_complete: true } });
+    const report = message(3, "request", { metadata: { turn_complete: true } });
+    const progress = requestProgress([prompt, reply, report], {}, null, undefined, {
+      "turn-3": {
+        request_id: "request", handle: "codex", status: "completed", report_for: "turn-2",
+        callers: [], helper: false, reveal: false,
+      },
+    });
+    expect(progress.get(prompt.id)?.outcomes.map(entry => [entry.label, entry.message.id])).toEqual([
+      ["@codex reply", reply.id],
+      ["@codex report", report.id],
+    ]);
+  });
+
   it("keeps overlapping agents tied to their own chains and follows a resumed turn", () => {
     const first = user(1, "first");
     const second = user(2, "second");

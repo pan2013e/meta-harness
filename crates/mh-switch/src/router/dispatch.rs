@@ -413,8 +413,14 @@ impl SwitchEngine {
 
     pub(super) fn stop_requests(&self, session_id: &str, ids: &[&str]) -> bool {
         match self.store.stop_requests(session_id, ids) {
-            Ok(messages) => {
-                for message in messages {
+            Ok(stopped) => {
+                let requests = stopped
+                    .request_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                self.publish_chat_turns(session_id, &requests);
+                for message in stopped.cards {
                     if let Ok(payload) = serde_json::from_value::<mh_store::PendingDispatchPayload>(
                         message.metadata.clone(),
                     ) {

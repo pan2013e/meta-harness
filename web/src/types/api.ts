@@ -50,6 +50,18 @@ export type MessageKind =
   | "system_notice";
 
 export type TurnStatus = "running" | "completed" | "cancelled" | "failed";
+
+export interface RequestTurnView {
+  request_id: string;
+  handle: string;
+  status: TurnStatus;
+  helper: boolean;
+  reveal: boolean;
+  callers: { turn_id: string; handle: string }[];
+  report_for: string | null;
+}
+
+export type RequestTurns = Record<string, RequestTurnView>;
 export type TrajectoryEventKind =
   | "thought"
   | "plan"
@@ -679,6 +691,7 @@ export interface SessionActivity {
 }
 
 export type WsEvent =
+  | { type: "chat.request_turns"; session_id: string; turns: RequestTurns }
   | ({ type: "session.activity_updated" } & SessionActivity)
   | { type: "chat.message_created"; message: ChatMessage }
   | {

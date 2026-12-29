@@ -11,6 +11,10 @@
 
 ### Maintenance
 
+- Check that folding helper turns preserves separate links for the caller's first reply and its report.
+
+- Distinguish the caller's report from its initial reply in request progress. Use the stored relationship on first load, in older pages and in live updates.
+
 - Record assignments that could not start and settle the caller after a declined dispatch. Link clipped helper results to the turn that wrote the final report.
 
 - Save pending recipients with their messages and claim each one when its helper starts. Preserve unconfirmed cards and mark interrupted work on restart.

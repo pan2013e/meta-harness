@@ -2,6 +2,37 @@ use crate::{Store, StoreError};
 use mh_core::TurnStatus;
 use rusqlite::Transaction;
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingHandoff {
+    pub message_id: String,
+    pub target: String,
+    pub failure: Option<String>,
+}
+
+pub(crate) fn queue_recipients(
+    tx: &Transaction<'_>,
+    id: &str,
+    msg: &crate::NewMessageParams,
+) -> Result<(), StoreError> {
+    let Some(turn) = msg.turn_id.as_ref() else {
+        return Ok(());
+    };
+    if msg.kind != mh_core::MessageKind::DispatchCard
+        && !(msg.kind == mh_core::MessageKind::Text
+            && msg.metadata["via"] == "mcp_chat_send_message")
+    {
+        return Ok(());
+    }
+    for target in &msg.recipients {
+        tx.execute(
+            "INSERT INTO pending_handoffs(caller_turn_id,message_id,target)
+             SELECT turn_id,?4,?5 FROM request_turns WHERE session_id=?1 AND request_id=?2 AND turn_id=?3",
+            rusqlite::params![msg.session_id,msg.chain_id,turn,id,target],
+        )?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default)]
 pub enum TurnSource {
     #[default]
@@ -30,6 +61,42 @@ pub struct Handoff {
 }
 
 impl Store {
+    pub fn fail_pending_handoffs(
+        &self,
+        session: &str,
+        message: &str,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE pending_handoffs SET failure=?3
+             WHERE message_id=?2 AND failure IS NULL
+               AND EXISTS (SELECT 1 FROM messages WHERE id=?2 AND session_id=?1)",
+            [session, message, reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_handoffs(
+        &self,
+        session: &str,
+        caller: &str,
+    ) -> Result<Vec<PendingHandoff>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT p.message_id,p.target,p.failure FROM pending_handoffs p
+             JOIN request_turns t ON t.turn_id=p.caller_turn_id
+             WHERE t.session_id=?1 AND p.caller_turn_id=?2 ORDER BY p.id",
+        )?;
+        let rows = stmt.query_map([session, caller], |row| {
+            Ok(PendingHandoff {
+                message_id: row.get(0)?,
+                target: row.get(1)?,
+                failure: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn turn_audience(&self, session: &str, turn: &str) -> Result<TurnAudience, StoreError> {
         let conn = self.conn()?;
         let audience: String = conn.query_row(
@@ -132,6 +199,19 @@ pub(crate) fn record_turn(
                    AND EXISTS (SELECT 1 FROM json_each(m.recipients_json) WHERE value=helper.member_handle)"
             )?;
             for message in messages {
+                let claimed = tx.execute(
+                    "DELETE FROM pending_handoffs WHERE id=(
+                         SELECT id FROM pending_handoffs WHERE message_id=?1 AND failure IS NULL
+                           AND target=(SELECT member_handle FROM turn_trajectories WHERE turn_id=?2)
+                         ORDER BY id LIMIT 1
+                     )",
+                    [message, turn],
+                )?;
+                if claimed != 1 {
+                    return Err(StoreError::Conflict(
+                        "The handoff is no longer pending.".into(),
+                    ));
+                }
                 if insert.execute([session, request, turn, message])? != 1 {
                     return Err(StoreError::Conflict(
                         "The handoff does not belong to this turn.".into(),

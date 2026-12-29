@@ -69,6 +69,15 @@ pub(crate) fn reconcile_interrupted_messages(
              END",
         [],
     )?;
+    tx.execute(
+        "UPDATE pending_handoffs SET failure='Interrupted by server restart.'
+         WHERE failure IS NULL AND NOT EXISTS(
+             SELECT 1 FROM messages m WHERE m.id=pending_handoffs.message_id
+             AND m.kind='dispatch_card' AND CASE WHEN json_valid(m.metadata_json) THEN
+             json_extract(m.metadata_json,'$.status')='awaiting_confirmation' END
+         )",
+        [],
+    )?;
     Ok((interrupted, failed_dispatches))
 }
 
@@ -109,6 +118,11 @@ impl Store {
                 Ok::<_, StoreError>((message, payload))
             })
             .transpose()?;
+        if new_status == "cancelled"
+            && let Some((card, _)) = &decision
+        {
+            tx.execute("UPDATE pending_handoffs SET failure='Dispatch declined.' WHERE message_id=?1 AND failure IS NULL", [&card.id])?;
+        }
         tx.commit()?;
         Ok(decision)
     }
@@ -233,6 +247,7 @@ impl Store {
         let created_at = now_millis();
         let seq =
             insert_message_record(&tx, &id, &msg, &recipients_json, &metadata_json, created_at)?;
+        crate::handoffs::queue_recipients(&tx, &id, &msg)?;
         for (index, image) in images.iter().enumerate() {
             tx.execute("INSERT INTO message_images (message_id, image_index, mime_type, bytes) VALUES (?1, ?2, ?3, ?4)",
                 params![id, index, image.mime_type, image.bytes])?;

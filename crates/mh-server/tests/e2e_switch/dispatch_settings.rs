@@ -292,6 +292,14 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     let caller = before.store.list_trajectories(sid, None, 10).unwrap();
     assert_eq!(caller.len(), 1);
     assert_eq!(card.turn_id.as_deref(), Some(caller[0].turn_id.as_str()));
+    assert_eq!(
+        before
+            .store
+            .pending_handoffs(sid, &caller[0].turn_id)
+            .unwrap()
+            .len(),
+        2
+    );
     before.supervisor.shutdown_all().await;
     server.abort();
     let _ = server.await;
@@ -331,6 +339,13 @@ async fn confirmed_dispatch_keeps_the_calling_turn_for_parallel_and_sequential_t
     .unwrap();
     let completed = links();
     assert_eq!(completed.len(), 2);
+    assert!(
+        after
+            .store
+            .pending_handoffs(sid, &caller[0].turn_id)
+            .unwrap()
+            .is_empty()
+    );
     assert_ne!(completed[0].helper_turn_id, completed[1].helper_turn_id);
     for edge in completed {
         assert_eq!(

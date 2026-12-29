@@ -158,6 +158,11 @@ impl Store {
                 "UPDATE requests SET stopped=1 WHERE session_id=?1 AND id=?2",
                 [session, id],
             )?;
+            tx.execute(
+                "UPDATE pending_handoffs SET failure='Stopped.' WHERE failure IS NULL AND caller_turn_id IN
+                 (SELECT turn_id FROM request_turns WHERE session_id=?1 AND request_id=?2)",
+                [session, id],
+            )?;
         }
         tx.commit()?;
         Ok(cards)

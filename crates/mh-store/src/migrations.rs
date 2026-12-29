@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 60;
+pub const LATEST_SCHEMA_VERSION: i64 = 61;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1128,6 +1128,31 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 61 && latest_version >= 61 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE pending_handoffs (
+                id INTEGER PRIMARY KEY,
+                caller_turn_id TEXT NOT NULL REFERENCES request_turns(turn_id) ON DELETE CASCADE,
+                message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                target TEXT NOT NULL,
+                failure TEXT
+             );
+             CREATE INDEX pending_by_caller ON pending_handoffs(caller_turn_id, id);
+             CREATE INDEX pending_by_target ON pending_handoffs(message_id, target);
+             INSERT INTO pending_handoffs(caller_turn_id,message_id,target)
+             SELECT m.turn_id,m.id,recipient.value
+             FROM messages m JOIN request_turns t ON t.turn_id=m.turn_id
+                AND t.session_id=m.session_id AND t.request_id=m.chain_id
+             JOIN json_each(CASE WHEN json_valid(m.recipients_json) THEN m.recipients_json ELSE '[]' END) recipient
+             WHERE m.kind='dispatch_card' AND CASE WHEN json_valid(m.metadata_json) THEN
+                json_extract(m.metadata_json,'$.status')='awaiting_confirmation'
+                AND json_extract(m.metadata_json,'$.forked_history') IS NOT 1 END
+             ORDER BY m.seq,recipient.key;
+             INSERT INTO schema_migrations(version) VALUES (61);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1155,6 +1180,61 @@ mod tests {
     #[test]
     fn audience_migration_keeps_a_v59_consult_linked_to_its_caller() {
         check_request_upgrade(59);
+    }
+
+    #[test]
+    fn pending_migration_does_not_requeue_a_completed_v60_consult() {
+        check_request_upgrade(60);
+    }
+
+    #[test]
+    fn pending_upgrade_retains_a_v60_card_only_until_its_owner_decides() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("before.sqlite");
+        let path = temp.path().join("upgrade.sqlite");
+        {
+            let conn = Connection::open(&old).unwrap();
+            apply_migrations_through(&conn, 60).unwrap();
+            conn.execute_batch(r#"
+                INSERT INTO sessions(id,title,created_at,updated_at) VALUES ('s','Existing',1,2);
+                INSERT INTO requests(session_id,id,max_hops,hops_used,recovery_handoff_used)
+                    VALUES ('s','request',6,1,0);
+                INSERT INTO turn_trajectories(turn_id,session_id,member_handle,adapter_id,status,started_at)
+                    VALUES ('caller','s','lead','claude','completed',1);
+                INSERT INTO request_turns(turn_id,session_id,request_id) VALUES ('caller','s','request');
+                INSERT INTO messages(id,session_id,chain_id,sender_kind,sender_id,kind,content,
+                                     turn_id,recipients_json,metadata_json,created_at)
+                    VALUES ('card','s','request','orchestrator','lead','dispatch_card','Review',
+                        'caller','["reader","writer"]',
+                        '{"status":"awaiting_confirmation","dispatch_id":"d","dispatches":[]}',1);
+            "#).unwrap();
+        }
+        std::fs::copy(old, &path).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.backup_inventory().unwrap().count, 1);
+        store.reconcile_startup_state().unwrap();
+        let queued = store.pending_handoffs("s", "caller").unwrap();
+        assert_eq!(
+            queued.iter().map(|r| r.target.as_str()).collect::<Vec<_>>(),
+            ["reader", "writer"]
+        );
+        assert!(queued.iter().all(|r| r.failure.is_none()));
+        assert!(
+            store
+                .take_awaiting_dispatch("s", "d", "cancelled")
+                .unwrap()
+                .is_some()
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        store.reconcile_startup_state().unwrap();
+        let stopped = store.pending_handoffs("s", "caller").unwrap();
+        assert_eq!(stopped.len(), 2);
+        assert!(
+            stopped
+                .iter()
+                .all(|r| r.failure.as_deref() == Some("Dispatch declined."))
+        );
     }
 
     fn check_request_upgrade(version: i64) {
@@ -1186,6 +1266,13 @@ mod tests {
                      INSERT INTO handoffs(session_id,request_id,caller_turn_id,helper_turn_id,waits,result)
                      VALUES ('s','old','caller','t',1,'Saved reply');"
                 ).unwrap();
+            }
+            if version >= 60 {
+                conn.execute(
+                    "UPDATE request_turns SET audience='agents' WHERE turn_id='t'",
+                    [],
+                )
+                .unwrap();
             }
         }
         std::fs::copy(&original, &path).unwrap();
@@ -1225,6 +1312,7 @@ mod tests {
             let links = store.request_handoffs("s", "old").unwrap();
             if version >= 58 {
                 assert_eq!(links.len(), 1);
+                assert!(store.pending_handoffs("s", "caller").unwrap().is_empty());
                 assert_eq!(links[0].result.as_deref(), Some("Saved reply"));
                 assert!(links[0].waits && links[0].source_message_id.is_none());
                 assert_eq!(

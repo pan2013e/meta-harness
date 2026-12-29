@@ -15,6 +15,8 @@
 
 ### Changed
 
+- Limit the macOS browser matrix to two simultaneous shards while retaining all six shards in full runs.
+
 - Build the offline fixture once per system, then run browser shards alongside Rust checks. Balance shards by measured durations and verify each selection against Playwright's test list.
 
 ### Fixed

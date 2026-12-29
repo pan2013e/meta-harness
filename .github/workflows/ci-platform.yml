@@ -196,6 +196,9 @@ jobs:
     runs-on: ${{ inputs.os }}
     strategy:
       fail-fast: false
+      # Limit simultaneous requests for hosted Apple Silicon runners. The full
+      # matrix still schedules all six shards, two at a time on macOS.
+      max-parallel: ${{ inputs.os == 'macos-latest' && 2 || 6 }}
       matrix:
         shard: ${{ fromJSON(inputs.full && '[0,1,2,3,4,5]' || '[0,1]') }}
     steps:

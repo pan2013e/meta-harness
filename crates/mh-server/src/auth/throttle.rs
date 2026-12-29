@@ -205,7 +205,8 @@ impl LoginThrottle {
             req.extensions_mut().insert(LoginSource(address));
             match self.reserve(
                 vec![Key::Address(address), Key::Device(device)],
-                !req.uri().path().ends_with("/start"),
+                !req.uri().path().ends_with("/start")
+                    || req.uri().path() == "/api/auth/recovery/start",
                 Instant::now(),
             ) {
                 Ok(a) => a,

@@ -25,7 +25,10 @@ use crate::AppState;
 mod devices;
 mod mode;
 mod pairing;
+mod recovery;
+pub use recovery::{create_recovery_link, lock_hub_login};
 mod throttle;
+pub(crate) use devices::digest as credential_digest;
 pub(crate) use devices::{DeviceOptions, list_devices, revoke_device};
 use pairing::valid_pairing_token;
 pub use pairing::{AuthSessionRequest, create_auth_session, load_or_save_pairing_token};
@@ -348,7 +351,7 @@ pub(crate) fn cookie_values<'a>(
         .filter_map(move |(n, v)| (n == name).then_some(v))
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -370,6 +373,7 @@ pub struct AuthStatusResponse {
     pub required: bool,
     pub authenticated: bool,
     pub remote: bool,
+    pub passkey_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -395,6 +399,7 @@ pub async fn auth_status(
     Ok(Json(AuthStatusResponse {
         required: state.auth.required,
         remote: state.auth.workspace_root.is_some(),
+        passkey_only: state.auth.passkey_only(),
         authenticated,
         workspace,
         preview_port_ranges: state
@@ -532,6 +537,8 @@ pub async fn require_user_auth(
             path,
             "/api/auth/status"
                 | "/api/auth/session"
+                | "/api/auth/recovery/start"
+                | "/api/auth/recovery/finish"
                 | "/api/auth/passkey/login/start"
                 | "/api/auth/passkey/login/finish"
         )

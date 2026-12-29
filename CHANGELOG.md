@@ -4,12 +4,16 @@
 
 ### Added
 
+- Recover a stopped container Hub with a one-use link for passkey registration. Keep previous credentials inactive at the recovered address. Re-enabling pairing requires a separate offline command.
+
 - Group helper replies with the turn that asked for them. Keep requests for attention and fallback results visible, with one expandable activity line on phones.
 - Let consults and interactive read-only side chats inspect a bounded page of workspace text through the existing broker without starting a shell. Keep the Codex sandbox enabled.
 
 - Queue a single report when the last helper finishes. Preserve the caller's access limits, spend one hop and suppress the report after Stop.
 
 ### Maintenance
+
+- Check the sign-in status response at the temporary Hub's own address during recovery.
 
 - Enforce the stored passkey-only policy across sign-in, verification, authenticated requests and preview grants. End old browser and bearer access and invalidate outstanding passkey requests on activation.
 

@@ -202,13 +202,16 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
   const oldMode = hasTouch ? "Side by side" : "Inline";
   const nextMode = hasTouch ? "Inline" : "Side by side";
   await page.getByRole("button", { name: oldMode, exact: true }).click();
+  await expect(page.getByRole("button", { name: nextMode, exact: true })).toBeVisible();
   const marker = page.getByRole("region", { name: "File changes" }).locator(".insert-sign.codicon").first();
   await expect(marker).toBeVisible();
-  expect(await marker.evaluate(async (element) => {
-    const style = getComputedStyle(element, "::before");
+  // Monaco replaces the gutter when changing layout. A computed style kept
+  // across the font load can belong to a marker that has left the document.
+  expect(await page.evaluate(async () => {
     const fonts = await document.fonts.load("16px codicon");
-    return style.fontFamily.includes("codicon") && fonts.some((font) => font.status === "loaded");
+    return fonts.some((font) => font.status === "loaded");
   })).toBe(true);
+  await expect(marker).toHaveCSS("font-family", /codicon/, { pseudo: "before" });
   await showDiffActions(page);
   if (hasTouch) {
     const menu = page.locator(".editor-actions:popover-open");

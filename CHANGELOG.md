@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.
 - Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.
 - Share an in-flight Git review when a workspace edit reports the same commit in the branch event and the save response. Other revisions and manual refreshes still read the current checkout.
 - Use the checked revision in the inbox browser test without repeating three Git scans.

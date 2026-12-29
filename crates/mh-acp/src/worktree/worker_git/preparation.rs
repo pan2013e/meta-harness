@@ -5,6 +5,14 @@ impl SealedWorkerGit {
         self,
         verified: &VerifiedCheckout,
     ) -> Result<PreparedWorkerGitPublication, AcpError> {
+        self.prepare_with_cleanup(verified, None).await
+    }
+
+    pub(super) async fn prepare_with_cleanup(
+        self,
+        verified: &VerifiedCheckout,
+        checkpoint_cleanup: Option<checkpoint::CheckpointCleanup>,
+    ) -> Result<PreparedWorkerGitPublication, AcpError> {
         check_public_base(&self.stage.identity, verified)?;
         let identity = &self.stage.identity;
         worker_head(identity, &self.git_dir)?;
@@ -25,7 +33,7 @@ impl SealedWorkerGit {
                 pack: None,
                 validation: None,
                 unaccepted_pin: UnacceptedPackPin(None),
-                checkpoint_cleanup: None,
+                checkpoint_cleanup,
             });
         }
         if !self.contains_commit(&identity.base).await? {
@@ -96,7 +104,12 @@ impl SealedWorkerGit {
             .await?,
         )?;
         self.record_publication(&candidate, pack_id.clone()).await?;
-        let unaccepted_pin = UnacceptedPackPin(pack_id.as_ref().map(|_| self.stage.root.clone()));
+        // A checkpoint guard releases its own pin before removing the stage.
+        // A second release on the blocking pool can race that directory removal.
+        // Choose one owner before index-pack, including on early return.
+        let unaccepted_pin = UnacceptedPackPin(
+            (checkpoint_cleanup.is_none() && pack_id.is_some()).then(|| self.stage.root.clone()),
+        );
         if let Some(pack_id) = pack_id {
             let marker = format!("--keep={}", keep_marker(&self.stage.root)?);
             let output = index_pack(
@@ -115,7 +128,7 @@ impl SealedWorkerGit {
             pack: Some(pack),
             validation: Some(validated),
             unaccepted_pin,
-            checkpoint_cleanup: None,
+            checkpoint_cleanup,
         })
     }
 

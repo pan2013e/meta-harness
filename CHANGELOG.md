@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.
+
 - Enable Preview after the editable file toolbar finishes loading. Keep job approval, permission and dispatch cards steady while a user presses a button.
 
 - Refresh Source Control once after reverting a rename while still updating both affected file tabs.

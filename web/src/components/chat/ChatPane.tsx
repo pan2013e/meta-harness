@@ -395,6 +395,13 @@ export function ChatPane() {
     };
   }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
 
+  function holdTranscript() {
+    // An earlier resize may have tried to scroll past the old end. An explicit
+    // offset supersedes that pending adjustment when a new reply makes room.
+    const transcript = parentRef.current;
+    if (transcript) virtualizer.scrollToOffset(transcript.scrollTop, { align: "start" });
+  }
+
   function renderMessage(msg: ChatMessage) {
     if (!activeSession) return null;
     const outage = outages.groups.get(msg.id);
@@ -405,11 +412,11 @@ export function ChatPane() {
       onPointerDownCapture={actionable ? event => {
         // WebKit doesn't focus a button until our Select opens on click.
         if (!event.isPrimary || event.button !== 0) return;
-        virtualizer.cancelScroll();
+        holdTranscript();
         setPressedCard(msg.id);
       } : undefined}
       onFocusCapture={msg.kind === "user_question" ? () => {
-        virtualizer.cancelScroll();
+        holdTranscript();
         setFocusedQuestion(msg.id);
       } : undefined}
       onBlurCapture={msg.kind === "user_question" ? () => setFocusedQuestion(null) : undefined}

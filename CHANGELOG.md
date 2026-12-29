@@ -8,6 +8,8 @@
 
 ### Maintenance
 
+- Keep pending peer handoff selection and recovery beside the peer message handler.
+
 - Keep the switch tool catalog and per-turn visibility checks in dedicated modules. The available tools and permissions are unchanged.
 - Keep Git publication preparation and journal creation together in the worktree broker.
 - Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.
@@ -19,6 +21,7 @@
 
 ### Fixed
 
+- Keep queued peer handoffs with different access limits in separate turns, even when they share a request and recipient.
 - Serialize publication of a background Git check result with workspace saves, commits and discards. Keep the active-turn and file fingerprint checks in place.
 - Give abandoned workspace checkpoints one owner for Git pack cleanup. A background release could race the removal of the temporary stage on Windows.
 - Run folder and drive enumeration on the blocking thread pool so a slow volume does not hold up other requests.

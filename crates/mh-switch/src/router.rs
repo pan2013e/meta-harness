@@ -252,7 +252,7 @@ pub struct ChainState {
     pub cancelled: bool,
     recovery_handoff_used: bool,
     paused_targets: Vec<QueuedDispatch>,
-    peer_handoffs: HashMap<String, Vec<Arc<ChatMessage>>>,
+    peer_handoffs: HashMap<String, Vec<peer_message::PendingHandoff>>,
     peer_turn_overrides: HashMap<String, TurnModelSelection>,
     paused_dispatches: Vec<PendingDispatch>,
     paused_conflicts: Vec<(ConflictResolution, ConflictResolver)>,
@@ -311,33 +311,6 @@ impl ChainState {
     fn reserve(&self) -> ChainTask {
         self.in_flight_tasks.fetch_add(1, Ordering::AcqRel);
         ChainTask(Arc::clone(&self.in_flight_tasks))
-    }
-
-    fn pending_peer_handoffs(
-        &self,
-        target: &str,
-        trigger_seq: i64,
-    ) -> Option<Vec<Arc<ChatMessage>>> {
-        if !self
-            .peer_handoffs
-            .get(target)?
-            .iter()
-            .any(|message| message.seq == trigger_seq)
-        {
-            return None;
-        }
-        let mut messages = self.peer_handoffs.get(target)?.clone();
-        messages.sort_unstable_by_key(|message| message.seq);
-        Some(messages)
-    }
-
-    fn record_peer_handoff_recovery(&mut self, target: &str, batch: &[Arc<ChatMessage>]) {
-        if let Some(messages) = self.peer_handoffs.get_mut(target) {
-            messages.retain(|message| !batch.iter().any(|saved| saved.seq == message.seq));
-            if messages.is_empty() {
-                self.peer_handoffs.remove(target);
-            }
-        }
     }
 
     pub fn paused_handoff(&self) -> Option<(String, i64)> {
@@ -2372,11 +2345,7 @@ impl SwitchEngine {
         commit()?;
         for dispatch in pending_specs {
             if let Some(message) = dispatch.peer_message {
-                chain
-                    .peer_handoffs
-                    .entry(dispatch.spec.target)
-                    .or_default()
-                    .push(message);
+                chain.queue_peer_handoff(dispatch.spec, message);
             }
         }
         chain.hops_used += 1;
@@ -5680,9 +5649,62 @@ mod prompt_and_tool_scope_tests {
     }
 
     #[test]
+    fn peer_handoff_batch_keeps_access_limits_and_requests_separate() {
+        let mut chain = ChainState::new("chain", 6);
+        let read_only = mh_core::AccessScopeSpec {
+            read_only: true,
+            ..Default::default()
+        };
+        let scoped = mh_core::AccessScopeSpec {
+            writable_paths: vec!["src/**".into()],
+            ..Default::default()
+        };
+        let excluded = mh_core::AccessScopeSpec {
+            read_only_paths: vec!["src/lib.rs".into()],
+            ..scoped.clone()
+        };
+        let queue = |chain: &mut ChainState, seq, access| {
+            let mut item = message(seq, "peer", format!("Task {seq}"));
+            item.chain_id.clone_from(&chain.chain_id);
+            chain.queue_peer_handoff(
+                DispatchTaskSpec {
+                    target: "codex".into(),
+                    task_brief: String::new(),
+                    model: None,
+                    effort: None,
+                    access,
+                    mode: "parallel".into(),
+                },
+                Arc::new(item),
+            );
+        };
+        queue(&mut chain, 3, read_only.clone());
+        queue(&mut chain, 2, scoped.clone());
+        queue(&mut chain, 1, read_only.clone());
+        queue(&mut chain, 4, excluded);
+        queue(&mut chain, 5, scoped);
+        let mut later = ChainState::new("later", 6);
+        queue(&mut later, 6, read_only);
+        let ids = |batch: &[Arc<ChatMessage>]| batch.iter().map(|msg| msg.seq).collect::<Vec<_>>();
+        let batch = chain.pending_peer_handoffs("codex", 1).unwrap();
+        assert_eq!(ids(&batch), [1, 3]);
+        chain.record_peer_handoff_recovery("codex", &batch);
+        assert!(chain.pending_peer_handoffs("codex", 3).is_none());
+        assert_eq!(
+            ids(&chain.pending_peer_handoffs("codex", 2).unwrap()),
+            [2, 5]
+        );
+        assert_eq!(ids(&chain.pending_peer_handoffs("codex", 4).unwrap()), [4]);
+        assert_eq!(ids(&later.pending_peer_handoffs("codex", 6).unwrap()), [6]);
+    }
+
+    #[test]
     fn peer_handoff_batch_stays_pending_until_recovery_is_saved() {
         let mut chain = ChainState::new("chain", 6);
-        let handoff = |seq| Arc::new(message(seq, "peer", format!("Task {seq}")));
+        let handoff = |seq| peer_message::PendingHandoff {
+            message: Arc::new(message(seq, "peer", format!("Task {seq}"))),
+            access: Default::default(),
+        };
         chain
             .peer_handoffs
             .insert("codex".into(), vec![handoff(2), handoff(1)]);

@@ -4,6 +4,8 @@
 
 ### Maintenance
 
+- Reuse the Windows fixture dependency cache in the subsequent Rust checks. Keep the same compiler, test suite and warnings policy.
+
 - Keep Git publication preparation and journal creation together in the worktree broker.
 - Check the integrated commit as well as the checkout in the late background tool test. Git can write the file before the branch advances.
 - Check the Git merge notice against the integration checkout before reading the project memory entry in the browser test.

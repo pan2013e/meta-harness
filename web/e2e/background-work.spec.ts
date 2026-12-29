@@ -128,8 +128,14 @@ test("opens a same-turn wait from a generic late tool call without a provider hi
   expect(replies[0].turn_id).toBe(replies[1].turn_id);
   expect(replies[1].metadata.turn_complete).not.toBe(true);
   await expect(activity.getByText(/Waiting for background work/)).toHaveCount(0);
-  await expect.poll(() => existsSync(join(integration, "background.txt"))).toBe(true);
+  // Git can write the checkout before advancing its branch. Keep both
+  // conditions in the same existing observation window.
+  await expect.poll(() => ({
+    file: existsSync(join(integration, "background.txt")),
+    headChanged: fixtureGit(integration, "rev-parse", "HEAD") !== head,
+  })).toEqual({ file: true, headChanged: true });
   expect(fixtureGit(integration, "rev-parse", "HEAD")).not.toBe(head);
+  expect(fixtureGit(integration, "show", "HEAD:background.txt")).toBe("background result");
 });
 
 

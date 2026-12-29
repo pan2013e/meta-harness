@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Check the current diff marker after loading the icon font. Switching layouts can replace the original marker.
 - Load the diff editor alongside a text file's revision checks instead of waiting for all Git requests to finish first.
 
 - Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.

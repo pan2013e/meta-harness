@@ -90,7 +90,31 @@ impl Store {
     ) -> Result<PlanRun, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut run = active_plan(&tx, session)?
+        let run = Self::edit_plan(&tx, session, id, update)?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    pub fn dispatch_plan_task(
+        &self,
+        request: &crate::Request,
+        update: impl FnOnce(&mut PlanRun) -> Result<(), StoreError>,
+    ) -> Result<(PlanRun, crate::Request), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let next = request.spend_hop(&tx)?;
+        let run = Self::edit_plan(&tx, &request.session_id, &request.id, update)?;
+        tx.commit()?;
+        Ok((run, next))
+    }
+
+    fn edit_plan(
+        tx: &Connection,
+        session: &str,
+        id: &str,
+        update: impl FnOnce(&mut PlanRun) -> Result<(), StoreError>,
+    ) -> Result<PlanRun, StoreError> {
+        let mut run = active_plan(tx, session)?
             .filter(|run| run.id == id)
             .ok_or_else(|| StoreError::Conflict("The plan is no longer active.".into()))?;
         update(&mut run)?;
@@ -98,7 +122,6 @@ impl Store {
             "UPDATE sketchboard_plan_runs SET active = ?2, state_json = ?3 WHERE id = ?1",
             params![run.id, run.status.is_open(), serde_json::to_string(&run)?],
         )?;
-        tx.commit()?;
         Ok(run)
     }
 

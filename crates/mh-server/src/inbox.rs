@@ -35,7 +35,7 @@ struct MessageTarget {
 }
 
 fn handoff_id(chain: &mh_switch::router::ChainState) -> String {
-    format!("{}:{}", chain.chain_id, chain.hops_used)
+    format!("{}:{}", chain.request.id, chain.request.budget.hops_used)
 }
 
 #[derive(Serialize)]
@@ -655,7 +655,7 @@ pub(crate) async fn mark(
             .find(|chain| chain.has_paused_work() && handoff_id(chain) == request_id)
     {
         hop = Some(serde_json::json!({
-            "chain_id": chain.chain_id, "hops_used": chain.hops_used, "max_hops": chain.max_hops,
+            "chain_id": chain.request.id, "hops_used": chain.request.budget.hops_used, "max_hops": chain.request.budget.max_hops,
             "handoff": chain.paused_handoff(), "pending_targets": chain.paused_request_targets(),
         }));
     }

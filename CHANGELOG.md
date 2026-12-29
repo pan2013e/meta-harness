@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- Keep the original request budget and Stop state across runtime cleanup and restarts. Save a plan dispatch or scheduled follow-up and its hop together.
 - Keep queued peer handoffs with different access limits in separate turns, even when they share a request and recipient.
 
 - Drop pending scroll adjustments when a question or approval is pressed. A later reply can otherwise move the button before the click lands.

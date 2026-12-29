@@ -476,6 +476,127 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
 }
 
 #[tokio::test]
+async fn stop_after_restart_fences_a_recovered_dispatch_even_after_another_restart() {
+    let (base, before, server, _temp, paths) = start_test_server_with_paths().await;
+    let created = successful_ssh_json(
+        reqwest::Client::new()
+            .post(format!("{base}/api/sessions"))
+            .json(
+                &json!({"title":"Stop recovery", "orchestrator_member":"codex",
+            "confirm_before_dispatch":true}),
+            )
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let dispatch = before
+        .submit_orchestrator_dispatch(
+            sid,
+            "codex",
+            "Await Stop".into(),
+            vec![task_for("claude", "Wait")],
+        )
+        .await
+        .unwrap();
+    let card = before
+        .store
+        .list_messages(sid, None, 20)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.metadata["dispatch_id"] == dispatch)
+        .unwrap();
+    server.abort();
+    let _ = server.await;
+    drop(before);
+    let store = Store::open(&paths.db_path()).unwrap();
+    store.reconcile_startup_state().unwrap();
+    let (_, after, server) = serve_test_store(paths.clone(), store).await;
+    after.cancel_all_in_session(sid).await;
+    assert_eq!(
+        after.store.get_message(&card.id).unwrap().metadata["status"],
+        "cancelled"
+    );
+    server.abort();
+    let _ = server.await;
+    drop(after);
+    let store = Store::open(&paths.db_path()).unwrap();
+    store.reconcile_startup_state().unwrap();
+    let (_, reopened, server) = serve_test_store(paths, store).await;
+    assert_eq!(reopened.chain_settled(sid, &card.chain_id).await, None);
+    assert!(matches!(
+        reopened.confirm_dispatch(sid, &dispatch).await,
+        Err(SwitchError::NotFound(_))
+    ));
+    assert!(
+        reopened
+            .store
+            .list_trajectories(sid, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn recovered_dispatch_keeps_the_original_request_budget() {
+    let (base, before, server, _temp, paths) = start_test_server_with_paths().await;
+    before
+        .config
+        .write()
+        .await
+        .switch
+        .max_agent_hops_per_user_turn = 0;
+    let created = successful_ssh_json(
+        reqwest::Client::new()
+            .post(format!("{base}/api/sessions"))
+            .json(
+                &json!({"title":"Budget recovery", "orchestrator_member":"codex",
+            "confirm_before_dispatch":true}),
+            )
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let dispatch = before
+        .submit_orchestrator_dispatch(
+            sid,
+            "codex",
+            "Wait for a hop".into(),
+            vec![task_for("claude", "Do not launch before Continue")],
+        )
+        .await
+        .unwrap();
+    server.abort();
+    let _ = server.await;
+    drop(before);
+
+    let store = Store::open(&paths.db_path()).unwrap();
+    store.reconcile_startup_state().unwrap();
+    let (_, after, server) = serve_test_store(paths, store).await;
+    let result = after.confirm_dispatch(sid, &dispatch).await;
+    assert!(
+        matches!(
+            result,
+            Err(SwitchError::HopLimitReached { hops_used: 0, .. })
+        ),
+        "{result:?}"
+    );
+    assert!(
+        after
+            .store
+            .list_trajectories(sid, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    after.cancel_all_in_session(sid).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn restart_keeps_dispatch_confirmation_actionable_and_resumes_only_on_request() {
     use mh_core::{SenderKind, TurnStatus};
     use mh_store::{NewMessageParams, StartTrajectoryParams};

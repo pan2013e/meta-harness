@@ -24,13 +24,15 @@ impl ChainState {
     ) -> Option<Vec<Arc<ChatMessage>>> {
         let pending = self.peer_handoffs.get(target)?;
         let trigger = pending.iter().find(|item| {
-            item.message.seq == trigger_seq && item.message.chain_id == self.chain_id
+            item.message.seq == trigger_seq && item.message.chain_id == self.request.id
         })?;
         // A queued trigger starts one turn with one access scope. Other scopes
         // keep their own triggers, including when the first turn fails to start.
         let mut messages: Vec<_> = pending
             .iter()
-            .filter(|item| item.message.chain_id == self.chain_id && item.access == trigger.access)
+            .filter(|item| {
+                item.message.chain_id == self.request.id && item.access == trigger.access
+            })
             .map(|item| Arc::clone(&item.message))
             .collect();
         messages.sort_unstable_by_key(|message| message.seq);

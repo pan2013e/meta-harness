@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 56;
+pub const LATEST_SCHEMA_VERSION: i64 = 57;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -1062,6 +1062,22 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 57 && latest_version >= 57 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE requests (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                max_hops INTEGER NOT NULL CHECK (max_hops BETWEEN 0 AND 4294967295),
+                hops_used INTEGER NOT NULL CHECK (hops_used BETWEEN 0 AND 4294967295),
+                recovery_handoff_used INTEGER NOT NULL CHECK (recovery_handoff_used IN (0,1)),
+                stopped INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0,1)),
+                PRIMARY KEY(session_id, id)
+             );
+             INSERT INTO schema_migrations(version) VALUES (57);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1070,6 +1086,49 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn request_migration_backs_up_a_v56_copy_and_preserves_old_chats() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("original.sqlite");
+        let path = temp.path().join("copy.sqlite");
+        {
+            let conn = Connection::open(&original).unwrap();
+            apply_migrations_through(&conn, 56).unwrap();
+            conn.execute_batch(
+                "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Existing',1,2);
+                 INSERT INTO messages (id,session_id,chain_id,sender_kind,sender_id,kind,content,created_at)
+                 VALUES ('m','s','old','user','user','text','Existing request',1);"
+            ).unwrap();
+        }
+        std::fs::copy(&original, &path).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.backup_inventory().unwrap().count, 1);
+        let backup = std::fs::read_dir(temp.path().join("backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "sqlite"))
+            .unwrap();
+        for old in [original, backup] {
+            let conn = Connection::open(old).unwrap();
+            assert_eq!(schema_version(&conn).unwrap(), 56);
+            let content: String = conn
+                .query_row("SELECT content FROM messages WHERE id='m'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(content, "Existing request");
+        }
+        let message = store.get_message("m").unwrap();
+        assert_eq!(message.chain_id, "old");
+        assert_eq!(message.content, "Existing request");
+        let count: i64 = store
+            .conn()
+            .unwrap()
+            .query_row("SELECT count(*) FROM requests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
 
     #[test]
     fn retired_composer_workflows_keep_saved_state_and_release_the_active_slot() {

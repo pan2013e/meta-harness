@@ -137,7 +137,10 @@ impl SwitchEngine {
         if let Some(background) = background.filter(|settings| settings.automatic_memory)
             && let Some(orch) = session.orchestrator_member.clone()
         {
-            let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+            let Ok(queued) = self
+                .chain_task(&runtime, &session.id, chain_id, session.max_hops.max(1))
+                .await
+            else {
                 return;
             };
             let prompt = build_memory_curation_prompt(MemoryCurationPromptInput {

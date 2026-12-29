@@ -1,23 +1,45 @@
 use super::*;
 
-impl SessionRuntime {
+impl SwitchEngine {
+    pub(super) fn request_queue<'a>(
+        &self,
+        queues: &'a mut HashMap<String, ChainState>,
+        session_id: &str,
+        id: &str,
+        initial: RequestBudget,
+    ) -> Result<&'a mut ChainState, SwitchError> {
+        use std::collections::hash_map::Entry;
+        let chain = match queues.entry(id.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let request = self.store.open_request(session_id, id, initial)?;
+                entry.insert(ChainState::for_request(request))
+            }
+        };
+        if chain.request.stopped {
+            return Err(SwitchError::Cancelled);
+        }
+        Ok(chain)
+    }
+
     pub(super) async fn chain_task(
         &self,
+        runtime: &SessionRuntime,
+        session_id: &str,
         chain_id: &str,
         max_hops: u32,
     ) -> Result<ChainTask, SwitchError> {
-        let mut chains = self.chains.lock().await;
-        let chain = chains
-            .entry(chain_id.to_owned())
-            .or_insert_with(|| ChainState::new(chain_id, max_hops));
-        if chain.cancelled {
-            return Err(SwitchError::Cancelled);
-        }
-        Ok(chain.reserve())
+        let mut queues = runtime.chains.lock().await;
+        Ok(self
+            .request_queue(
+                &mut queues,
+                session_id,
+                chain_id,
+                RequestBudget::new(max_hops),
+            )?
+            .reserve())
     }
-}
 
-impl SwitchEngine {
     pub(super) async fn try_consume_hop(
         &self,
         session_id: &str,
@@ -26,9 +48,14 @@ impl SwitchEngine {
         cards: &[PendingDispatch],
         conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
     ) -> Result<(), SwitchError> {
-        self.try_consume_hop_after(session_id, chain_id, pending_specs, cards, conflict, || {
-            Ok(())
-        })
+        self.try_consume_hop_after(
+            session_id,
+            chain_id,
+            pending_specs,
+            cards,
+            conflict,
+            |request| self.store.spend_request_hop(request),
+        )
         .await
     }
 
@@ -39,19 +66,19 @@ impl SwitchEngine {
         pending_specs: Vec<QueuedDispatch>,
         cards: &[PendingDispatch],
         conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
-        commit: impl FnOnce() -> Result<(), mh_store::StoreError>,
+        commit: impl FnOnce(&mh_store::Request) -> Result<mh_store::Request, mh_store::StoreError>,
     ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await?;
         let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
         let mut chains = rt.chains.lock().await;
-        let chain = chains
-            .entry(chain_id.to_string())
-            .or_insert_with(|| ChainState::new(chain_id, max_hops));
-
-        if chain.cancelled {
-            return Err(SwitchError::Cancelled);
-        }
-        if chain.hops_used >= chain.max_hops {
+        let chain = self.request_queue(
+            &mut chains,
+            session_id,
+            chain_id,
+            RequestBudget::new(max_hops),
+        )?;
+        let budget = chain.request.budget;
+        if budget.hops_used >= budget.max_hops {
             if !chain.paused() {
                 chain.paused_at = Some(chrono::Utc::now().timestamp_millis());
             }
@@ -71,24 +98,23 @@ impl SwitchEngine {
             let _ = self.events_tx.send(WsEvent::SwitchHopLimitPaused {
                 session_id: session_id.to_string(),
                 chain_id: chain_id.to_string(),
-                hops_used: chain.hops_used,
-                max_hops: chain.max_hops,
+                hops_used: budget.hops_used,
+                max_hops: budget.max_hops,
                 pending_targets: target_names,
                 handoff: chain.paused_handoff(),
             });
             return Err(SwitchError::HopLimitReached {
                 chain_id: chain_id.to_string(),
-                hops_used: chain.hops_used,
+                hops_used: budget.hops_used,
             });
         }
 
-        commit()?;
+        chain.request = commit(&chain.request)?;
         for dispatch in pending_specs {
             if let Some(message) = dispatch.peer_message {
                 chain.queue_peer_handoff(dispatch.spec, message);
             }
         }
-        chain.hops_used += 1;
         Ok(())
     }
 
@@ -107,10 +133,10 @@ impl SwitchEngine {
             let chain = chains
                 .get_mut(chain_id)
                 .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
-            if chain.cancelled {
+            if chain.request.stopped {
                 return Err(SwitchError::Cancelled);
             }
-            chain.max_hops = chain.max_hops.saturating_add(extra_hops.max(1));
+            chain.request = self.store.extend_request(&chain.request, extra_hops)?;
             (
                 std::mem::take(&mut chain.paused_targets),
                 std::mem::take(&mut chain.paused_dispatches),

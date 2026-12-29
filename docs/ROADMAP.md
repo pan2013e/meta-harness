@@ -17,7 +17,8 @@ This is the plan for moving Meta-Harness from one backend that does everything t
 
 | Stage | Step | Result | Needs |
 | --- | --- | --- | --- |
-| **Now** | 1. Fix consults | Agents can ask each other again | None |
+| **Now** | 0. Faster, steadier browser tests | A failed check means a real problem | None |
+| | 1. Fix consults | Agents can ask each other again | None |
 | | 2. One agent answers each request | Less noise in chat, and one report | None |
 | **Prepare** | 3. Hub sign-in | A Hub can be locked to passkeys | None |
 | | 4. Desktop client | The desktop app can open a remote Hub | None |
@@ -31,9 +32,28 @@ This is the plan for moving Meta-Harness from one backend that does everything t
 | **Extend** | 12. Separate containers | The Hub and agents run in different containers | 10, 11 |
 | | 13. Memory and diffs for remote agents | Each repository keeps its own memory | 11 |
 
-Steps 1 to 5 do not depend on each other. Step 9 comes early on purpose. It tests the contract over a real network before the remaining features are moved to it.
+Steps 0 to 5 do not depend on each other. Step 0 comes first because every later step waits for these tests before it can merge. Step 9 comes early on purpose. It tests the contract over a real network before the remaining features are moved to it.
 
 ## Steps
+
+### 0. Faster, steadier browser tests
+
+The last 60 CI runs up to 2026-12-28 show two problems:
+
+- **Unreliable:** the browser tests failed in 22 jobs, more than any other check. In 7 of them, the same commit passed on the same system in another run. The other 15 may be real bugs or more unreliable tests. The failures are spread over many test files and all three systems.
+- **Slow:** the browser tests take about 6 minutes per system. They start only after all Rust checks in the same job, so one failed browser test means running the whole job again. The median successful job takes 13 minutes on Ubuntu, 16 on macOS and 18 on Windows.
+
+One failure to start with is `parallel-work.spec.ts` on Chromium. The test clicked a dropdown in a question card and its options never appeared. `Select` closes its menu when the button scrolls out of view, so new chat messages could have closed it. This is not confirmed. If it is the cause, users can see it too, and the fix belongs in the app.
+
+- [ ] Record a baseline: time for each part, the slowest tests, and how often each test fails when the same commit runs many times
+- [ ] Find the cause of each unreliable test, and fix the app when the app is at fault
+- [ ] Run the browser tests in their own CI jobs, so they start early and can be run again alone
+- [ ] Reuse browser downloads and the built test server where that saves time, and divide the tests by measured duration
+- [ ] Report a test that passes only on a second try as unreliable, not as passed
+
+Tests are not skipped, weakened or given longer timeouts to make them pass. Every browser and system covered today stays covered.
+
+**Finished when** the full browser suite passes 10 times in a row on each system without a second try, and the median time of the slowest CI job is 12 minutes or less. If the baseline shows that 12 minutes is not realistic, propose a new target with the measurements.
 
 ### 1. Fix consults
 

@@ -911,6 +911,8 @@ pub enum WsEvent {
     #[serde(rename = "git.branch_updated")]
     GitBranchUpdated {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
         integration_branch: String,
         ahead_commits: u32,
         diff_stat: DiffStat,

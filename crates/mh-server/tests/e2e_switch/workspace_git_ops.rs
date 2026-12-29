@@ -62,6 +62,18 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
         .unwrap();
 
     // 2. Commit uncommitted workspace changes via POST /diff/commit.
+    let check_event = |mut events: tokio::sync::broadcast::Receiver<mh_core::WsEvent>,
+                       response: &Value| {
+        let expected = response["commit"].as_str().unwrap();
+        let commit = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+            mh_core::WsEvent::GitBranchUpdated {
+                session_id, commit, ..
+            } if session_id == id => commit,
+            _ => None,
+        });
+        assert_eq!(commit.as_deref(), Some(expected));
+    };
+    let events = engine.events_tx.subscribe();
     let message =
         "Add draft notes. Keep the second sentence and everything after sixty-four characters";
     let committed: Value = http
@@ -77,6 +89,7 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
         .unwrap();
     assert_eq!(committed["committed"], json!(true));
     assert!(committed["commit"].as_str().is_some());
+    check_event(events, &committed);
     let log = std::process::Command::new("git")
         .args(["log", "-1", "--format=%B"])
         .arg(committed["commit"].as_str().unwrap())
@@ -99,13 +112,19 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
         .await
         .unwrap();
     let readme_etag = readme["etag"].as_str().unwrap();
-    http.put(format!("{base}/api/sessions/{id}/files/README.md"))
+    let events = engine.events_tx.subscribe();
+    let saved: Value = http
+        .put(format!("{base}/api/sessions/{id}/files/README.md"))
         .json(&json!({"content":"Updated content\n","expected_etag":readme_etag}))
         .send()
         .await
         .unwrap()
         .error_for_status()
+        .unwrap()
+        .json()
+        .await
         .unwrap();
+    check_event(events, &saved);
 
     let diff_before: Value = http
         .get(format!("{base}/api/sessions/{id}/diff"))
@@ -134,6 +153,7 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
     let reviewed = fingerprint(&diff_before, "README.md");
     let stale = revert(json!({"path":"README.md","fingerprint":"0"})).await;
     assert_eq!(stale.unwrap().status(), 409);
+    let events = engine.events_tx.subscribe();
     let rev_readme: Value = http
         .post(format!("{base}/api/sessions/{id}/diff/revert"))
         .json(&json!({"path":"README.md","fingerprint":reviewed}))
@@ -146,6 +166,7 @@ async fn workspace_file_commit_and_revert_endpoints_support_full_edit_loop() {
         .await
         .unwrap();
     assert_eq!(rev_readme["reverted"], json!(true));
+    check_event(events, &rev_readme);
 
     let readme_after: Value = http
         .get(format!(

@@ -105,7 +105,7 @@ export function FileDiffPanel({ sessionId, files, revision, actions, notice }: {
         setLoaded({ diff: { ...draft.diff, modified_content: draft.text }, etag: result.etag });
         update(draft.diff.path);
       }
-      workspaceChanged(sessionId, draft.diff.path);
+      workspaceChanged(sessionId, { path: draft.diff.path, commit: result.commit });
     } catch (cause) {
       setSaveError(cause instanceof Error ? cause.message : "Could not save this file.");
     } finally { setSaving(false); }

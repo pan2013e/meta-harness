@@ -527,6 +527,7 @@ async fn undo_version(
     .await
     {
         let _ = engine.events_tx.send(WsEvent::GitBranchUpdated {
+            commit: None,
             session_id: id,
             integration_branch: branch.to_owned(),
             ahead_commits: diff.ahead_commits,

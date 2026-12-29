@@ -1558,9 +1558,9 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
         case "git.branch_updated": {
           if (ev.session_id === activeSid) {
-            session.invalidateDiffRequest();
-            set({ sessionDiffSummary: { integration_branch: ev.integration_branch, ahead_commits: ev.ahead_commits, diff_stat: ev.diff_stat } });
-            if (get().diffModalOpen || get().workspaceTabs.some((tab) => tab.kind === "diff" && tab.sessionId === ev.session_id)) void get().refreshSessionDiff();
+            session.invalidateDiffRequest(ev.commit);
+            set({ sessionDiffSummary: { commit: ev.commit, integration_branch: ev.integration_branch, ahead_commits: ev.ahead_commits, diff_stat: ev.diff_stat } });
+            if (get().diffModalOpen || get().workspaceTabs.some((tab) => tab.kind === "diff" && tab.sessionId === ev.session_id)) void get().refreshSessionDiff(false, ev.commit);
           }
           break;
         }

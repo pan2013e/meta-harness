@@ -17,14 +17,23 @@ test("binds a review to the checked revision and prioritizes failed checks in th
     })).toBeOK();
   };
   const diff = async () => (await (await request.get(`/api/sessions/${id}/diff`)).json()).diff as SessionDiffReport | null;
+  const waitForCheck = async (state: "ready" | "failed") => {
+    // Assert against the revision that actually reached this state. A second
+    // Git scan can observe a different revision and repeats the same work.
+    let checked: SessionDiffReport;
+    await expect.poll(async () => {
+      const report = await diff();
+      if (report) checked = report;
+      return report?.review?.state;
+    }, { timeout: 20_000 }).toBe(state);
+    return checked!.review!;
+  };
   await send("good");
-  await expect.poll(async () => (await diff())?.review?.state, { timeout: 20_000 }).toBe("ready");
-  const old = (await diff())!.review!.revision!;
+  const old = (await waitForCheck("ready")).revision!;
   await expect(await request.put(`/api/inbox/${id}/review`, { data: old })).toBeOK();
   await expect.poll(async () => (await diff())?.review?.state).toBe("reviewed");
   await send("bad");
-  await expect.poll(async () => (await diff())?.review?.state, { timeout: 20_000 }).toBe("failed");
-  const failed = (await diff())!.review!;
+  const failed = await waitForCheck("failed");
   expect(failed.changed_since_review).toBe(true);
   expect(failed.revision?.head).not.toBe(old.head);
   expect((await request.put(`/api/inbox/${id}/review`, { data: old })).status()).toBe(409);
@@ -71,8 +80,7 @@ test("binds a review to the checked revision and prioritizes failed checks in th
   await page.getByRole("button", { name: "Close diff review" }).click();
 
   await send("good again");
-  await expect.poll(async () => (await diff())?.review?.state, { timeout: 20_000 }).toBe("ready");
-  const updated = (await diff())!.review!;
+  const updated = await waitForCheck("ready");
   expect(updated.changed_since_review).toBe(true);
   expect(updated.revision?.head).not.toBe(old.head);
   const inboxReview = async () => (await (await request.get("/api/inbox?details=true")).json()).chats.find((chat: { session_id: string }) => chat.session_id === id)?.review?.state;

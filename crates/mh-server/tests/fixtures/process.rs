@@ -18,6 +18,8 @@ struct Fixture {
 enum Commands {
     BrowserServer,
     #[cfg(target_os = "linux")]
+    WorkerScope,
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     PtyChild {
         #[arg(long)]
@@ -105,6 +107,26 @@ async fn main() -> FixtureResult {
     }
     match Fixture::parse().command {
         Commands::BrowserServer => browser::serve().await,
+        #[cfg(target_os = "linux")]
+        Commands::WorkerScope => {
+            use std::os::unix::process::CommandExt;
+
+            // Preserve the scope control socket and PID. Only this test process
+            // supplies the ambient values, never the parent test runner.
+            let mut command =
+                std::process::Command::new(std::env::current_exe()?.with_file_name("meta-harness"));
+            for (name, fallback) in [("PATH", "/usr/local/bin:/usr/bin:/bin"), ("HOME", "/tmp")] {
+                if std::env::var_os(name).is_none_or(|value| value.is_empty()) {
+                    command.env(name, fallback);
+                }
+            }
+            Err(command
+                .arg("worker-scope")
+                .env("LANG", "C.UTF-8")
+                .env("MH_TEST_AMBIENT_SECRET", "do-not-leak")
+                .exec()
+                .into())
+        }
         #[cfg(target_os = "linux")]
         Commands::PtyChild {
             guard_signals,

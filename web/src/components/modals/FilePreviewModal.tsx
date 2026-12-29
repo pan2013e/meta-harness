@@ -87,7 +87,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
       setConflictingEtag(undefined);
       setAutoSaved(silent);
       const isolated = session?.isolation_mode === "worktree_per_member";
-      workspaceChanged(sessionId);
+      workspaceChanged(sessionId, { commit: result.commit });
       if (!silent) {
         notifyInApp(isolated && result.commit ? "Saved and committed to the integration branch." : "File saved.", "success");
       }

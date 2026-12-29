@@ -151,6 +151,7 @@ async fn save_edit(
         .await
         {
             let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                commit: commit.clone(),
                 session_id: id.clone(),
                 integration_branch: branch.to_owned(),
                 ahead_commits: report.ahead_commits,
@@ -272,6 +273,7 @@ async fn revert_file_op(
         .await
         {
             let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                commit: commit_sha.clone(),
                 session_id: id.clone(),
                 integration_branch: branch.to_owned(),
                 ahead_commits: report.ahead_commits,
@@ -383,6 +385,7 @@ async fn commit_changes_op(
         .await
         {
             let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                commit: commit_sha.clone(),
                 session_id: id.clone(),
                 integration_branch: branch.to_owned(),
                 ahead_commits: report.ahead_commits,

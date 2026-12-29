@@ -2994,6 +2994,7 @@ pub async fn mutate_workspace_tree(
             .await
         {
             let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                commit: None,
                 session_id: id.clone(),
                 integration_branch: branch.to_owned(),
                 ahead_commits: report.ahead_commits,
@@ -3740,6 +3741,7 @@ async fn promote_session_changes(
             None
         };
         let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+            commit: None,
             session_id,
             integration_branch: int_br.to_string(),
             ahead_commits: report.as_ref().map_or(0, |report| report.ahead_commits),

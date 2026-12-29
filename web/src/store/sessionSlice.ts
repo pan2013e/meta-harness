@@ -49,7 +49,7 @@ export interface SessionSlice {
   forkSession: (sessionId: string, throughSeq?: number) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean) => Promise<void>;
   deleteSessionById: (sessionId: string) => Promise<void>;
-  refreshSessionDiff: (summaryOnly?: boolean) => Promise<void>;
+  refreshSessionDiff: (summaryOnly?: boolean, commit?: string | null) => Promise<void>;
   refreshSessionContext: () => Promise<void>;
 
   sendMessage: (
@@ -127,6 +127,12 @@ export function createSessionSlice(
   let sessionFetch: AbortController | undefined;
   let contextRequest = 0;
   let diffRequest = 0;
+  let pendingReview: {
+    sid: string;
+    selected: number;
+    commit: string;
+    read: ReturnType<typeof api.getSessionDiff>;
+  } | undefined;
   let diffSummaryRequest = 0;
   let trajectoryRequest = 0;
   let sessionLoad: { id: string; events: WsEvent[] } | null = null;
@@ -471,7 +477,7 @@ export function createSessionSlice(
       }
     },
 
-    refreshSessionDiff: async (summaryOnly = false) => {
+    refreshSessionDiff: async (summaryOnly = false, commit) => {
       const sid = get().activeSession?.id;
       if (!sid) return;
       const selected = sessionRequest;
@@ -486,9 +492,16 @@ export function createSessionSlice(
         return;
       }
       const request = ++diffRequest;
+      let read: ReturnType<typeof api.getSessionDiff> | undefined;
       set({ sessionDiffStatus: "loading" });
       try {
-        const { diff } = await api.getSessionDiff(sid);
+        // An edit announces the same commit over WebSocket and HTTP. Share
+        // only the read in flight for that commit and this session selection.
+        read = commit && pendingReview?.commit === commit &&
+          pendingReview.sid === sid && pendingReview.selected === selected
+          ? pendingReview.read : api.getSessionDiff(sid);
+        pendingReview = commit ? { sid, selected, commit, read } : undefined;
+        const { diff } = await read;
         if (request === diffRequest && selected === sessionRequest) {
           const summary = diff && { integration_branch: diff.integration_branch, ahead_commits: diff.ahead_commits, diff_stat: diff.diff_stat };
           set({ sessionDiff: diff, sessionDiffStatus: "ready",
@@ -498,6 +511,8 @@ export function createSessionSlice(
         if (request === diffRequest && selected === sessionRequest) {
           set({ sessionDiffStatus: "error" });
         }
+      } finally {
+        if (pendingReview?.read === read) pendingReview = undefined;
       }
     },
 
@@ -679,9 +694,13 @@ export function createSessionSlice(
       recentChats.clear();
       pendingForks.clear();
       contextRequest++;
+      pendingReview = undefined;
       diffRequest++;
     },
-    invalidateDiffRequest: () => { diffRequest++; },
+    invalidateDiffRequest: (commit?: string) => {
+      if (!commit || pendingReview?.commit !== commit) pendingReview = undefined;
+      diffRequest++;
+    },
     invalidateContextRequest: () => { contextRequest++; },
   };
 }

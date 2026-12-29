@@ -39,7 +39,7 @@ export function FileTreePane({ target, onNavigate, filterRef, writable }: {
     const refresh = () => {
       const { sessionDiffSummary: summary, sessionDiff, refreshSessionDiff } = useAppStore.getState();
       // Also refresh when the last change goes away, so its status marker clears.
-      if (summary && (summary.diff_stat.files_changed || sessionDiff?.files?.length)) void refreshSessionDiff();
+      if (summary && (summary.diff_stat.files_changed || sessionDiff?.files?.length)) void refreshSessionDiff(false, summary.commit);
       else reload();
     };
     refresh();

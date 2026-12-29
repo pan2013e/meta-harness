@@ -82,7 +82,7 @@ struct TurnStreamAccumulator {
     trajectory_buf: Vec<TrajectoryUpdate>,
     current_segment: String,
     subagent_calls: HashSet<String>,
-    codex_switch_calls: HashMap<String, String>,
+    codex_permissions: codex_permissions::TurnPermissions,
     subagent_sessions: HashMap<String, String>,
     network_deadline: watch::Sender<Option<tokio::time::Instant>>,
     activity: Arc<TurnActivity>,
@@ -147,21 +147,7 @@ fn initialize_params(
     Ok(value)
 }
 
-fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
-    let input = update.get("rawInput")?;
-    let tool = input["tool"].as_str()?;
-    let title_tool = update["title"]
-        .as_str()?
-        .strip_prefix("mcp.meta-harness-switch.")?;
-    if update["kind"] != "execute"
-        || input["server"] != "meta-harness-switch"
-        || !input["arguments"].is_object()
-        || title_tool != tool
-    {
-        return None;
-    }
-    Some((update["toolCallId"].as_str()?, tool))
-}
+mod codex_permissions;
 
 #[cfg(test)]
 mod permission_tests {
@@ -191,22 +177,6 @@ mod permission_tests {
                 assert!(capabilities.get("_meta").is_none(), "{command}");
             }
         }
-    }
-
-    #[test]
-    fn correlates_structured_codex_switch_calls_without_matching_shell_requests() {
-        let mut update = json!({
-            "kind":"execute", "toolCallId":"exec-1", "title":"mcp.meta-harness-switch.peer_consult",
-            "rawInput":{"server":"meta-harness-switch","tool":"peer_consult","arguments":{"target":"antigravity"}}
-        });
-        assert_eq!(codex_switch_call(&update), Some(("exec-1", "peer_consult")));
-        update["rawInput"]["server"] = json!("different-server");
-        assert_eq!(codex_switch_call(&update), None);
-        update["rawInput"] = json!({"command":"git status"});
-        assert_eq!(codex_switch_call(&update), None);
-        update["rawInput"] =
-            json!({"server":"meta-harness-switch","tool":"chat_send_message","arguments":{}});
-        assert_eq!(codex_switch_call(&update), None);
     }
 }
 
@@ -859,7 +829,7 @@ impl AcpClient {
                 trajectory_buf: Vec::new(),
                 current_segment: String::new(),
                 subagent_calls: HashSet::new(),
-                codex_switch_calls: HashMap::new(),
+                codex_permissions: Default::default(),
                 subagent_sessions: HashMap::new(),
                 network_deadline,
                 activity: Arc::clone(&activity),
@@ -910,7 +880,7 @@ impl AcpClient {
 
         // Flush any remaining buffered deltas before returning
         let _flush = self.stream_flush.lock().await;
-        let (final_text_tail, final_thought_tail, output, trajectory) = {
+        let (final_text_tail, final_thought_tail, output, trajectory, refusal) = {
             let mut guard = self.active_stream.lock().await;
             if let Some(mut acc) = drained_stream.or_else(|| guard.take()) {
                 (
@@ -920,6 +890,7 @@ impl AcpClient {
                         final_text: acc.current_segment.trim().to_string(),
                     },
                     acc.trajectory_buf,
+                    acc.codex_permissions,
                 )
             } else {
                 (
@@ -927,6 +898,7 @@ impl AcpClient {
                     String::new(),
                     PromptTextOutput::default(),
                     Vec::new(),
+                    Default::default(),
                 )
             }
         };
@@ -946,7 +918,12 @@ impl AcpClient {
             Ok(val) => {
                 let res: PromptResult = serde_json::from_value(val).unwrap_or_default();
                 if res.stop_reason == "cancelled" {
-                    return Err(AcpError::Cancelled);
+                    if !self.is_codex
+                        || self.broker.active_read_only_turn().await.as_deref() != Some(turn_id)
+                    {
+                        return Err(AcpError::Cancelled);
+                    }
+                    return Err(refusal.cancellation());
                 }
                 if network_recovery.borrow().is_some() {
                     return Err(AcpError::Network(
@@ -1059,6 +1036,9 @@ impl AcpClient {
     }
 
     pub async fn cancel(&self) -> Result<(), AcpError> {
+        if let Some(stream) = self.active_stream.lock().await.as_mut() {
+            stream.codex_permissions.stopped = true;
+        }
         if let Some(sid) = self.acp_session_id.read().await.clone() {
             let _ = self
                 .notify("session/cancel", json!({ "sessionId": sid }))
@@ -1320,7 +1300,7 @@ impl AcpClient {
                         {
                             Ok(response)
                         } else {
-                            self.broker.handle_request_permission(p).await
+                            self.request_permission(p).await
                         }
                     }
                     Err(e) => Err(AcpError::Json(e)),
@@ -1334,27 +1314,6 @@ impl AcpClient {
         };
 
         self.send_response(id, res).await;
-    }
-
-    // Codex's ACP adapter sometimes sends only the call ID in a permission request.
-    // Trust only a matching notification from this native session and this active turn.
-    async fn take_codex_switch_call(&self, params: &RequestPermissionParams) -> Option<String> {
-        if !self.is_codex
-            || params.tool_call["kind"] != "execute"
-            || ["name", "title", "rawInput"]
-                .iter()
-                .any(|key| !params.tool_call[*key].is_null())
-            || self.acp_session_id.read().await.as_deref() != Some(params.session_id.as_str())
-        {
-            return None;
-        }
-        let call_id = params.tool_call["toolCallId"].as_str()?;
-        self.active_stream
-            .lock()
-            .await
-            .as_mut()?
-            .codex_switch_calls
-            .remove(call_id)
     }
 
     async fn handle_inbound_notification(&self, msg: Value) {
@@ -1540,13 +1499,8 @@ impl AcpClient {
             }
             "tool_call" | "tool_call_update" => {
                 if let Some(acc) = self.active_stream.lock().await.as_mut() {
-                    if self.is_codex
-                        && kind == "tool_call"
-                        && params.get("sessionId").and_then(Value::as_str).is_some()
-                        && let Some((id, tool)) = codex_switch_call(update)
-                    {
-                        acc.codex_switch_calls
-                            .insert(id.to_owned(), tool.to_owned());
+                    if self.is_codex && session_match == Some(true) {
+                        acc.codex_permissions.observe(kind, update);
                     }
                     if kind == "tool_call" && acc.network_deadline.borrow().is_some() {
                         acc.network_deadline.send_replace(None);

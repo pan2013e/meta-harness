@@ -4,6 +4,7 @@
 
 ### Maintenance
 
+- Trial one browser worker per Windows CI runner to reduce contention. Keep two workers locally and on other platforms.
 - Keep folder listing and its workspace boundary checks together in one route module.
 
 ### Fixed

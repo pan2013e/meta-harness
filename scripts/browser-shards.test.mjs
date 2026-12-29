@@ -35,6 +35,13 @@ test("rejects ambiguous names, duplicate cases and invalid plans", () => {
   assert.throws(() => distribute([], 3, 2));
 });
 
+test("a full run in three pairs of macOS shards covers every case once", () => {
+  const full = distribute(cases, 1, 6);
+  const waves = [0, 2, 4].map(start => full.slice(start, start + 2));
+  assert.ok(waves.every(pair => pair.length === 2));
+  assert.deepEqual(waves.flat(2).flatMap(shard => shard.names).sort(), cases.map(test => test.name).sort());
+});
+
 test("requires a first-attempt pass for every planned case", t => {
   const record = t.mock.method(console, "error", () => {});
   for (const [status, retry] of [["skipped", 0], ["passed", 1], ["interrupted", 0], ["passed", 0]]) {

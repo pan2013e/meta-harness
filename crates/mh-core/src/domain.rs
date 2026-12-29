@@ -836,6 +836,11 @@ pub enum WsEvent {
         #[serde(flatten)]
         check: GitCheckStatus,
     },
+    #[serde(rename = "chat.request_turns")]
+    ChatRequestTurns {
+        session_id: String,
+        turns: crate::RequestTurns,
+    },
     #[serde(rename = "chat.message_created")]
     ChatMessageCreated { message: ChatMessage },
     #[serde(rename = "chat.message_delta")]

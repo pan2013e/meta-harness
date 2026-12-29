@@ -148,6 +148,25 @@ pub async fn execute_mcp_tool(
             let msgs = engine
                 .store
                 .list_messages(&reference_session.id, before_seq, limit)?;
+            if let Some(turn) = &active_turn
+                && reference_session.id == session_id
+            {
+                let results = msgs
+                    .iter()
+                    .filter(|message| message.metadata["turn_complete"] == true)
+                    .filter_map(|message| {
+                        Some((message.turn_id.as_deref()?, message.content.as_str()))
+                    })
+                    .collect::<Vec<_>>();
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        engine
+                            .store
+                            .record_read_results(session_id, &turn.turn_id, &results)?;
+                        Ok(())
+                    })
+                    .await?;
+            }
             Ok(json!({ "messages": msgs }))
         }
         "user_ask_question" => {
@@ -343,6 +362,21 @@ pub async fn execute_mcp_tool(
             let res = engine
                 .store
                 .read_trajectory_paginated(turn_id, detail, page, 16_384)?;
+            if let Some(turn) = &active_turn
+                && reference_session.id == session_id
+                && res.trajectory.status != mh_core::TurnStatus::Running
+            {
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        engine.store.record_read_results(
+                            session_id,
+                            &turn.turn_id,
+                            &[(turn_id, &res.trajectory.summary)],
+                        )?;
+                        Ok(())
+                    })
+                    .await?;
+            }
 
             Ok(json!({
                 "trajectory": res.trajectory,

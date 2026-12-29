@@ -6,7 +6,13 @@
 
 - Let consults and interactive read-only side chats inspect a bounded page of workspace text through the existing broker without starting a shell. Keep the Codex sandbox enabled.
 
+- Queue a single report when the last helper finishes. Preserve the caller's access limits, spend one hop and suppress the report after Stop.
+
 ### Maintenance
+
+- Distinguish the caller's report from its initial reply in request progress. Use the stored relationship on first load, in older pages and in live updates.
+
+- Record assignments that could not start and settle the caller after a declined dispatch. Link clipped helper results to the turn that wrote the final report.
 
 - Save pending recipients with their messages and claim each one when its helper starts. Preserve unconfirmed cards and mark interrupted work on restart.
 - Name the requesting agents in helper briefs and keep helper replies out of other agents' automatic updates. Keep direct calls and single-agent routing addressed to the user.

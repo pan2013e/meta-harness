@@ -10,6 +10,8 @@ pub mod native_import;
 pub mod outbound_proxy;
 pub mod paths;
 pub mod process;
+mod request;
+pub use request::{RequestCaller, RequestTurnView, RequestTurns};
 pub mod scoped_file;
 pub mod skills;
 pub mod tokens;

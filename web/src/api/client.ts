@@ -107,6 +107,7 @@ export interface ChatSnapshot {
   permission_rules: PermissionRule[];
   statuses: Record<string, [MemberStatus, string | null]>;
   live_turn_chains?: Record<string, string>;
+  request_turns?: import("../types/api").RequestTurns;
   sketchboard_plan?: import("../types/api").SketchboardPlanRun | null;
   pending_permissions: PendingPermissionView[];
   hop_paused?: { chain_id: string; hops_used: number; max_hops: number; handoff?: [string, number] | null; pending_targets: string[] } | null;
@@ -1030,7 +1031,7 @@ export const api = {
     ),
 
   listMessages: (sessionId: string, beforeSeq?: number) =>
-    apiFetch<{ messages: ChatMessage[] }>(
+    apiFetch<{ messages: ChatMessage[]; request_turns?: import("../types/api").RequestTurns }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages${
         beforeSeq ? `?before_seq=${beforeSeq}` : ""
       }`

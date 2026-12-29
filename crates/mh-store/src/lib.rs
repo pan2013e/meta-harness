@@ -1,4 +1,5 @@
 mod chat_push;
+mod chat_turns;
 mod job_push;
 mod turn_recovery;
 pub use chat_push::ChatPushNotice;
@@ -17,10 +18,12 @@ pub mod native_import;
 mod passkeys;
 pub mod projects;
 mod prompt_state;
+mod reports;
+pub use reports::ReportTarget;
 mod requests;
 pub use handoffs::{Handoff, PendingHandoff, TurnAudience, TurnSource};
 pub use prompt_state::MemberPromptState;
-pub use requests::{Request, RequestBudget};
+pub use requests::{Request, RequestBudget, StoppedRequests};
 mod scheduled_jobs;
 pub mod session_versions;
 pub mod sessions;
@@ -157,6 +160,8 @@ impl Store {
         let failed_turns = trajectories::fail_running_trajectories(&tx)?;
         let (interrupted_messages, failed_dispatches) =
             messages::reconcile_interrupted_messages(&tx)?;
+        tx.execute("UPDATE request_reports SET state='direct' WHERE state='running' AND report_turn_id IS NULL", [])?;
+        reports::settle(&tx, None)?;
         tx.commit()?;
         self.trajectory_activity().clear();
         Ok(StartupReconciliation {
@@ -392,7 +397,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(store.stop_requests(&session.id, &[]).unwrap().is_empty());
+        let stopped = store.stop_requests(&session.id, &[]).unwrap();
+        assert!(stopped.cards.is_empty());
+        assert!(stopped.request_ids.is_empty());
         assert_eq!(
             store.get_message(&forked.id).unwrap().metadata["status"],
             "awaiting_confirmation",

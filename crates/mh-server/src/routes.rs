@@ -1261,7 +1261,9 @@ pub async fn get_session(
         "discovered_options": discovered_options,
     });
     if query.view.as_deref() == Some("chat") {
-        detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
+        let page = chat_page(&state, &session_id, None, 150).await?;
+        detail["request_turns"] = json!(page.request_turns);
+        detail["messages"] = json!(page.messages);
         detail["live_turn_chains"] = json!(state.switch.get_live_turn_chains(&session_id).await);
         detail["sketchboard_plan"] =
             json!(state.switch.store.latest_plan(&session_id).ok().flatten());
@@ -2169,9 +2171,15 @@ pub async fn list_messages(
     AxumPath(session_id): AxumPath<String>,
     Query(q): Query<MessagesQuery>,
 ) -> ApiResult<Value> {
-    Ok(Json(
-        json!({"messages": chat_page(&state, &session_id, q.before_seq, q.limit.unwrap_or(150)).await?}),
-    ))
+    Ok(Json(json!(
+        chat_page(&state, &session_id, q.before_seq, q.limit.unwrap_or(150)).await?
+    )))
+}
+
+#[derive(Serialize)]
+struct ChatPage {
+    messages: Vec<mh_core::ChatMessage>,
+    request_turns: mh_core::RequestTurns,
 }
 
 async fn chat_page(
@@ -2179,7 +2187,7 @@ async fn chat_page(
     session_id: &str,
     before: Option<i64>,
     limit: u32,
-) -> Result<Vec<mh_core::ChatMessage>, (StatusCode, Json<Value>)> {
+) -> Result<ChatPage, (StatusCode, Json<Value>)> {
     let mut messages = state
         .switch
         .store
@@ -2189,7 +2197,16 @@ async fn chat_page(
         .switch
         .mark_inactive_questions(session_id, &mut messages)
         .await;
-    Ok(messages)
+    let requests: Vec<_> = messages.iter().map(|m| m.chain_id.as_str()).collect();
+    let request_turns = state
+        .switch
+        .store
+        .chat_turns(session_id, &requests)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ChatPage {
+        messages,
+        request_turns,
+    })
 }
 
 pub async fn answer_question(

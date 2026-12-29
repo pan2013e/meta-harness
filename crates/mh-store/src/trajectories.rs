@@ -217,11 +217,20 @@ impl Store {
         turn_id: &str,
         model: Option<&str>,
         effort: Option<&str>,
+        access: &[mh_core::AccessScopeSpec],
+        orchestrator: bool,
     ) -> Result<(), StoreError> {
-        self.conn()?.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE turn_trajectories SET model = ?2, effort = ?3 WHERE turn_id = ?1",
             params![turn_id, model, effort],
         )?;
+        tx.execute(
+            "UPDATE request_turns SET report_access=?2, report_orchestrator=?3 WHERE turn_id=?1",
+            params![turn_id, serde_json::to_string(access)?, orchestrator],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -264,6 +273,13 @@ impl Store {
             "UPDATE handoffs SET result=?2 WHERE helper_turn_id=?1 AND result IS NULL",
             params![turn_id, result],
         )?;
+        crate::reports::finish_report(&tx, turn_id, result)?;
+        let session: String = tx.query_row(
+            "SELECT session_id FROM turn_trajectories WHERE turn_id=?1",
+            [turn_id],
+            |row| row.get(0),
+        )?;
+        crate::reports::settle(&tx, Some(&session))?;
         tx.commit()?;
         self.trajectory_activity().remove(turn_id);
         drop(conn);
@@ -727,7 +743,7 @@ mod tests {
         assert_eq!(pending().len(), 4);
         let refused = post("pending");
         store
-            .fail_pending_handoffs(sid, &refused.id, "Target unavailable")
+            .fail_pending_handoffs(sid, &refused.id, None, "Target unavailable")
             .unwrap();
         assert!(
             pending()[4..]

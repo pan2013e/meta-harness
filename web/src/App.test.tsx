@@ -3338,6 +3338,23 @@ describe("UI primitives", () => {
     expect(push).toHaveBeenCalledExactlyOnceWith("project", { expected_branch: "main", expected_head_sha: "abc123fe" });
   });
 
+  it("keeps live helper roles scoped to the open session and its exact turns", () => {
+    const store = useAppStore.getState();
+    useAppStore.setState({ activeSession: testSession, requestTurns: {} });
+    const helper = { request_id: "one", handle: "reader", helper: true, reveal: false,
+      callers: [{ turn_id: "lead", handle: "writer" }], report_for: null, status: "running" as const };
+    const event = { type: "chat.request_turns" as const, session_id: testSession.id, turns: { t1: helper } };
+    store.handleWsEvent({ ...event, session_id: "elsewhere" });
+    expect(useAppStore.getState().requestTurns).toEqual({});
+    store.handleWsEvent(event);
+    const owner = { ...helper, request_id: "two", callers: [], helper: false };
+    store.handleWsEvent({ ...event, turns: { t2: owner } });
+    expect(useAppStore.getState().requestTurns).toEqual({ t1: helper, t2: owner });
+    store.handleWsEvent({ ...event, turns: { t1: { ...helper, status: "completed", reveal: true } } });
+    expect(useAppStore.getState().requestTurns.t1.reveal).toBe(true);
+    expect(useAppStore.getState().requestTurns.t2).toEqual(owner);
+  });
+
   it("shares an in-flight review for the same commit and keeps a newer refresh authoritative", async () => {
     const store = useAppStore.getState();
     useAppStore.setState({ activeSession: { ...testSession, isolation_mode: "worktree_per_member" }, diffModalOpen: true });

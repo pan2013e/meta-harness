@@ -30,6 +30,12 @@ pub(crate) fn queue_recipients(
             rusqlite::params![msg.session_id,msg.chain_id,turn,id,target],
         )?;
     }
+    tx.execute(
+        "INSERT INTO request_reports(caller_turn_id,state)
+         SELECT DISTINCT caller_turn_id,'waiting' FROM pending_handoffs WHERE message_id=?1
+         ON CONFLICT(caller_turn_id) DO NOTHING",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -39,6 +45,7 @@ pub enum TurnSource {
     Independent,
     Unaddressed,
     PlanTask,
+    Report(String),
     Consult(String),
     Handoffs(Vec<String>),
 }
@@ -55,6 +62,7 @@ pub struct Handoff {
     pub source_message_id: Option<String>,
     pub caller_turn_id: String,
     pub helper_turn_id: String,
+    pub result_turn_id: String,
     pub waits: bool,
     pub status: TurnStatus,
     pub result: Option<String>,
@@ -65,14 +73,22 @@ impl Store {
         &self,
         session: &str,
         message: &str,
+        target: Option<&str>,
         reason: &str,
     ) -> Result<(), StoreError> {
-        self.conn()?.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE pending_handoffs SET failure=?3
              WHERE message_id=?2 AND failure IS NULL
+               AND (?4 IS NULL OR id=(
+                   SELECT id FROM pending_handoffs WHERE message_id=?2 AND target=?4
+                     AND failure IS NULL ORDER BY id LIMIT 1))
                AND EXISTS (SELECT 1 FROM messages WHERE id=?2 AND session_id=?1)",
-            [session, message, reason],
+            rusqlite::params![session, message, reason, target],
         )?;
+        crate::reports::settle(&tx, Some(session))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -111,7 +127,8 @@ impl Store {
                 let mut query = conn.prepare(
                     "SELECT t.member_handle FROM handoffs h
                      JOIN turn_trajectories t ON t.turn_id=h.caller_turn_id
-                     WHERE h.session_id=?1 AND h.helper_turn_id=?2
+                     WHERE h.session_id=?1 AND h.helper_turn_id=COALESCE(
+                         (SELECT report_for FROM request_turns WHERE turn_id=?2),?2)
                      GROUP BY t.member_handle ORDER BY MIN(h.id)",
                 )?;
                 let rows = query.query_map([session, turn], |row| row.get(0))?;
@@ -128,7 +145,15 @@ impl Store {
     ) -> Result<Vec<Handoff>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
-            "SELECT h.caller_turn_id, h.helper_turn_id, h.waits, t.status, h.result, h.source_message_id
+            "SELECT h.caller_turn_id, h.helper_turn_id, h.waits, t.status, h.result, h.source_message_id,
+                COALESCE((
+                    SELECT rt.turn_id FROM request_turns rt
+                    JOIN request_reports r ON r.report_turn_id=rt.turn_id
+                    JOIN turn_trajectories a ON a.turn_id=rt.turn_id
+                    WHERE rt.session_id=h.session_id AND rt.request_id=h.request_id
+                      AND rt.report_for=h.helper_turn_id AND a.status<>'running' AND r.state<>'stopped'
+                    ORDER BY rt.rowid DESC LIMIT 1
+                ),h.helper_turn_id)
              FROM handoffs h JOIN turn_trajectories t ON t.turn_id=h.helper_turn_id
              WHERE h.session_id=?1 AND h.request_id=?2 ORDER BY h.id",
         )?;
@@ -140,6 +165,7 @@ impl Store {
                 status: TurnStatus::parse(&row.get::<_, String>(3)?),
                 result: row.get(4)?,
                 source_message_id: row.get(5)?,
+                result_turn_id: row.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -154,7 +180,7 @@ pub(crate) fn record_turn(
     source: &TurnSource,
 ) -> Result<(), StoreError> {
     let audience = match source {
-        TurnSource::Independent | TurnSource::Unaddressed => "user",
+        TurnSource::Independent | TurnSource::Unaddressed | TurnSource::Report(_) => "user",
         TurnSource::PlanTask => "plan",
         TurnSource::Consult(_) | TurnSource::Handoffs(_) => "agents",
     };
@@ -176,6 +202,25 @@ pub(crate) fn record_turn(
     }
     match source {
         TurnSource::Independent | TurnSource::Unaddressed | TurnSource::PlanTask => {}
+        TurnSource::Report(caller) => {
+            if tx.execute(
+                "UPDATE request_reports SET report_turn_id=?4
+                 WHERE caller_turn_id=?3 AND state='running' AND report_turn_id IS NULL
+                   AND EXISTS (SELECT 1 FROM request_turns t
+                     JOIN turn_trajectories parent ON parent.turn_id=t.turn_id
+                     JOIN turn_trajectories report ON report.turn_id=?4
+                     WHERE t.session_id=?1 AND t.request_id=?2 AND t.turn_id=?3
+                       AND parent.member_handle=report.member_handle AND parent.adapter_id=report.adapter_id)",
+                [session,request,caller,turn],
+            )? != 1 {
+                return Err(StoreError::Conflict("The report is no longer available to this turn.".into()));
+            }
+            tx.execute(
+                "UPDATE request_turns SET (audience,report_for)=(
+                    SELECT audience,COALESCE(report_for,turn_id) FROM request_turns WHERE turn_id=?1)
+                 WHERE turn_id=?2",[caller,turn]
+            )?;
+        }
         TurnSource::Consult(caller) => {
             tx.execute(
                 "INSERT INTO handoffs(session_id,request_id,caller_turn_id,helper_turn_id,waits)
